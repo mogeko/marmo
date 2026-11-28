@@ -46,7 +46,7 @@ fn client_endpoint(alpns: &[String]) -> QuicClientEndpoint {
     .expect("client endpoint")
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn echoes_over_bidirectional_streams() {
     let alpns = alpn("h3");
     let server = server_endpoint(&alpns, 4);
@@ -66,6 +66,7 @@ async fn echoes_over_bidirectional_streams() {
         for task in tasks {
             task.await.expect("echo task");
         }
+        connection.wait_closed().await;
     });
 
     let client = client_endpoint(&alpns);
@@ -82,6 +83,7 @@ async fn echoes_over_bidirectional_streams() {
         assert_eq!(&buffer, b"ping");
         stream.shutdown().await.expect("shutdown");
     }
+    drop(streams);
     drop(connection);
     timeout(Duration::from_secs(2), server_task)
         .await
