@@ -16,11 +16,15 @@ copies over [`BoxStream`].
 | `tls` | TLS 1.3 client and server on `rustls` with platform verification |
 | `ws` | WebSocket client and server on `ws-net`, including permessage-deflate |
 | `h2` | HTTP/2 client and server on `h2` |
+| `quic` | QUIC endpoint, stream, and datagram adapters on `quinn` |
 | `relay` | Bidirectional copy with byte counters, idle deadline, and half-close grace |
 
-The concrete adapters are `TlsClient`/`TlsServer`, `WsClient`/`WsServer`, and
-`H2Client`/`H2Server`. TLS, HTTP/2, and WebSocket come from upstream crates;
-nothing is forked.
+The concrete adapters are `TlsClient`/`TlsServer`, `WsClient`/`WsServer`,
+`H2Client`/`H2Server`, and `QuicClientEndpoint`/`QuicServerEndpoint`. TLS,
+HTTP/2, WebSocket, and QUIC come from upstream crates; nothing is forked.
+The QUIC adapter is a root connection manager, not a `Layer`, and applies fixed
+stream, window, datagram, and queue bounds instead of `quinn` defaults
+(ADR-0035).
 
 ## Example
 
