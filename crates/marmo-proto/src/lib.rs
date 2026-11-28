@@ -1,5 +1,5 @@
-//! Wire codecs for SOCKS5, HTTP/1, Shadowsocks 2022, Trojan, VLESS, VMess,
-//! and Mux.Cool.
+//! Wire codecs for SOCKS5, HTTP/1, Shadowsocks 2022, Trojan, TUIC v5, VLESS,
+//! VMess, and Mux.Cool.
 //!
 //! No I/O and no tokio: decoders take bounded bytes and return typed errors so
 //! they can be fuzzed in isolation. See `docs/architecture.md` §8.8.
@@ -22,6 +22,9 @@ pub mod socks5;
 
 /// Trojan codec: password hashes, request headers, and UDP frames.
 pub mod trojan;
+
+/// TUIC v5 command and address codec.
+pub mod tuic;
 
 /// VLESS codec: UUIDs, request and response headers, and UoT frames.
 pub mod vless;

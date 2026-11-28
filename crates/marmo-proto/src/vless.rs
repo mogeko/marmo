@@ -99,6 +99,12 @@ impl Uuid {
         Ok(Self(uuid))
     }
 
+    /// Builds a UUID from its raw bytes.
+    #[must_use]
+    pub fn from_bytes(bytes: [u8; UUID_LEN]) -> Self {
+        Self(bytes)
+    }
+
     /// Returns the raw UUID bytes.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8; UUID_LEN] {

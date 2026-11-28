@@ -65,6 +65,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "tuic"
+path = "fuzz_targets/tuic.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "vless"
 path = "fuzz_targets/vless.rs"
 test = false
