@@ -953,7 +953,7 @@ Open questions:
 
 ## 21. Decision index
 
-Current decisions are ADR-0017 through ADR-0031. Historical decisions from the
+Current decisions are ADR-0017 through ADR-0035. Historical decisions from the
 initial implementation are ADR-0001 through ADR-0016 and remain in
 [`docs/decisions/`](decisions/README.md); their bodies are unchanged.
 
@@ -974,3 +974,7 @@ initial implementation are ADR-0001 through ADR-0016 and remain in
 | [0029](decisions/0029-process-identity.md) | Process identity injection | Accepted |
 | [0030](decisions/0030-dns-resolver.md) | DNS cache and DoH/DoT resolver | Accepted |
 | [0031](decisions/0031-root-http2-multiplexing.md) | Root-level HTTP/2 multiplexing and pooling | Accepted |
+| [0032](decisions/0032-validated-config-api.md) | Validated configuration and runtime limits | Accepted |
+| [0033](decisions/0033-datagram-boundary.md) | Datagram boundary for UDP outbounds | Accepted |
+| [0034](decisions/0034-http1-single-request-policy.md) | HTTP/1 single-request forwarding policy | Accepted |
+| [0035](decisions/0035-quic-endpoint-boundary.md) | QUIC endpoint boundary and `quinn` adapter | Accepted |
