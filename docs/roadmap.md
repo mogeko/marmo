@@ -77,7 +77,7 @@ under ADR-0030, and root HTTP/2 multiplexing/pooling under ADR-0031.
 
 ## Phase 3 — QUIC, TUIC, Hysteria2, gRPC, XHTTP
 
-**Status: in progress.** P3-1 and P3-2 are complete; P3-3 through P3-6 remain.
+**Status: in progress.** P3-1 and P3-2 are complete; P3-3 through P3-8 remain.
 
 | ID | Item | Status | Depends on | Exit criteria | Estimate |
 | --- | --- | --- | --- | --- | --- |
@@ -87,10 +87,17 @@ under ADR-0030, and root HTTP/2 multiplexing/pooling under ADR-0031.
 | P3-4 | Hysteria2 inbound/outbound | Planned | P3-2 | TLS-over-QUIC, UDP relay, Brutal/congestion policy, reference interop | 2–4 d |
 | P3-5 | gRPC transport | Planned | P2-4 | `tonic`/H2 framing, `application/grpc`, trailers, VLESS/VMess interop | 1–2 d |
 | P3-6 | XHTTP transport | Planned (needs ADR) | P2-4; P3-2 for `h3` | `transport.network = "xhttp"`, stream-one first, reference interop, bounded bodies | 2–4 d |
+| P3-7 | TUIC multi-user inbound | Planned | P3-3 | Bounded user table, duplicate-UUID rejection, per-user secret zeroization, constant-time token checks, multi-user auth tests | 1 d |
+| P3-8 | QUIC connection pooling | Planned | P3-2, P3-3 | Bounded physical connections per outbound, per-connection auth and UDP association namespaces, least-loaded selection, reconnect/failover, pool metrics | 2–3 d |
 
 XHTTP is newer than ADR-0002: current Xray releases removed HTTP/2 in favour
 of XHTTP, so it is the compatibility transport to add after the H2 work. It
 needs its own ADR before implementation; `h3` depends on the QUIC adapter.
+
+TUIC v5 is the current protocol version; v4 is the obsolete, incompatible
+generation and is not planned (a new ADR and an embedder requirement would be
+needed). P3-7 and P3-8 are follow-ups to the P3-3 single-connection,
+single-user baseline, not Phase 3 gate items.
 
 **Phase 3 gate:** QUIC adapter bounded and cancellable; TUIC and Hysteria2
 interop against self-hosted reference implementations; gRPC framing/trailer
@@ -136,8 +143,9 @@ P1 core (net, config, relay, limits)
   +--> P2-8 sniffing
   +--> P2-11 DNS resolver
   |
-  +--> P3-1 datagram/QUIC boundary --> P3-2 QUIC --> P3-3 TUIC
+  +--> P3-1 datagram/QUIC boundary --> P3-2 QUIC --> P3-3 TUIC --> P3-7 TUIC multi-user
                                                    --> P3-4 Hysteria2
+                              P3-2 + P3-3 ---------> P3-8 QUIC pooling
   |
   +--> P4-1 TUN --> P4-2 transparent --> P4-3 platform hardening
   |
@@ -152,7 +160,9 @@ P1 core (net, config, relay, limits)
    adapters. P3-3 TUIC and P3-4 Hysteria2 are next.
 3. P3-5 gRPC and P3-6 XHTTP can run in parallel once H2 is stable; XHTTP `h3`
    reuses the QUIC adapter.
-4. Phase 4 TUN/transparent depends on routing and platform work; production-readiness review
+4. P3-7 and P3-8 follow the P3-3 baseline; they raise the user and connection
+   ceilings without changing the TUIC wire format.
+5. Phase 4 TUN/transparent depends on routing and platform work; production-readiness review
    is last; an external audit is optional under the current 0.x policy.
 
 ## Post-1.0 backlog
@@ -194,6 +204,11 @@ crates.io index before anything that depends on it.
 - WireGuard (L3 VPN, not a stream proxy).
 - TLS MITM, fake-IP, subscription formats, GUI, HTTP caching, userspace TCP/IP.
 - VMess legacy CFB is not planned.
+- TUIC v4/v6 compatibility is not planned; v5 is the current published
+  specification. Revisit only with an embedder requirement and a new ADR.
+- TUIC 0-RTT and the sing-box `udp_over_stream` extension are not planned for
+  P3-3; 0-RTT needs a replay-risk decision, and `udp_over_stream` is a non-TUIC
+  extension.
 
 ## Tracking
 
