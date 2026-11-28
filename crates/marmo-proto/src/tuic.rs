@@ -41,6 +41,8 @@ pub const ADDRESS_IPV6: u8 = 0x02;
 pub const MAX_DOMAIN_LEN: usize = 255;
 /// Maximum encoded address length including type and port.
 pub const MAX_ADDRESS_LEN: usize = 1 + 1 + MAX_DOMAIN_LEN + 2;
+/// Maximum fragments marmo accepts for one UDP datagram.
+pub const MAX_FRAGMENTS: u8 = 64;
 /// Length of an `Authenticate` command.
 pub const AUTHENTICATE_LEN: usize = 2 + 16 + 32;
 /// Maximum `Connect` command header length.
@@ -221,7 +223,7 @@ pub fn decode_packet(bytes: &[u8]) -> Result<Option<(PacketHeader, usize)>, Tuic
     let frag_total = bytes[6];
     let frag_id = bytes[7];
     let size = u16::from_be_bytes([bytes[8], bytes[9]]);
-    if frag_total == 0 || frag_id >= frag_total {
+    if frag_total == 0 || frag_total > MAX_FRAGMENTS || frag_id >= frag_total {
         return Err(TuicError::Fragment);
     }
     let Some((address, consumed)) = decode_address(bytes, 10)? else {
@@ -248,7 +250,10 @@ pub fn encode_packet(header: &PacketHeader, payload: &[u8]) -> Result<Vec<u8>, T
     if usize::from(header.size) != payload.len() {
         return Err(TuicError::Size);
     }
-    if header.frag_total == 0 || header.frag_id >= header.frag_total {
+    if header.frag_total == 0
+        || header.frag_total > MAX_FRAGMENTS
+        || header.frag_id >= header.frag_total
+    {
         return Err(TuicError::Fragment);
     }
     if header.frag_id == 0 && header.address.is_none() {
@@ -505,6 +510,21 @@ mod tests {
             ADDRESS_NONE,
         ];
         assert!(matches!(decode_packet(&packet), Err(TuicError::Fragment)));
+
+        let too_many = [
+            VERSION,
+            COMMAND_PACKET,
+            0,
+            1,
+            0,
+            2,
+            65,
+            0,
+            0,
+            0,
+            ADDRESS_NONE,
+        ];
+        assert!(matches!(decode_packet(&too_many), Err(TuicError::Fragment)));
 
         let missing = [
             VERSION,

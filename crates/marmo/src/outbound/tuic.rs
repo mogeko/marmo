@@ -20,6 +20,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio::task::JoinHandle;
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{SecretString, UdpRelayMode};
@@ -380,7 +381,9 @@ impl TuicConnection {
                     let Ok(mut stream) = stream else {
                         break;
                     };
-                    if let Ok(Some(packet)) = read_stream_packet(&mut stream).await {
+                    if let Ok(Ok(Some(packet))) =
+                        timeout(REASSEMBLY_TIMEOUT, read_stream_packet(&mut stream)).await
+                    {
                         self.handle_packet(&packet);
                     }
                 }
