@@ -1,0 +1,214 @@
+//! QUIC endpoint, stream, and datagram adapters on `quinn` (ADR-0035).
+//!
+//! A QUIC endpoint owns one UDP socket and multiplexes connections; each
+//! connection multiplexes streams and unreliable datagrams. The adapter is a
+//! root connection manager, not a [`Layer`](crate::Layer).
+//!
+//! Fixed limits are applied here rather than inherited from `quinn` defaults:
+//! connection windows, datagram buffers, stream counts, idle timeouts, and the
+//! server incoming queue are all bounded.
+
+mod connection;
+mod endpoint;
+mod error;
+mod stream;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use quinn::{IdleTimeout, TransportConfig, VarInt};
+
+pub use connection::QuicConnection;
+pub use endpoint::{QuicClientEndpoint, QuicServerEndpoint};
+pub use error::QuicError;
+pub use stream::{QuicRecvStream, QuicSendStream, QuicStream};
+
+/// Maximum bidirectional and unidirectional streams advertised per connection.
+const MAX_QUIC_STREAMS: u32 = 64;
+/// Maximum QUIC connections owned by one client endpoint.
+const MAX_QUIC_CONNECTIONS: usize = 4;
+/// Maximum handshake attempts queued by a server endpoint.
+const MAX_QUIC_INCOMING: usize = 64;
+/// Default connection idle timeout.
+const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Default handshake deadline.
+const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Per-stream receive window.
+const STREAM_RECEIVE_WINDOW: u32 = 256 * 1024;
+/// Connection-level receive window.
+const CONNECTION_RECEIVE_WINDOW: u32 = 1024 * 1024;
+/// Connection-level send window.
+const SEND_WINDOW: u64 = 1024 * 1024;
+/// Datagram send and receive buffer per connection.
+const DATAGRAM_BUFFER: usize = 256 * 1024;
+/// Bytes buffered per not-yet-accepted incoming handshake.
+const INCOMING_BUFFER: u64 = 64 * 1024;
+/// Bytes buffered for all not-yet-accepted incoming handshakes.
+const INCOMING_BUFFER_TOTAL: u64 = 1024 * 1024;
+/// Maximum ALPN protocols accepted by the adapter.
+const MAX_ALPN_PROTOCOLS: usize = 8;
+
+/// Parameters for a QUIC client endpoint.
+#[derive(Clone, Copy)]
+pub struct QuicClientOptions<'a> {
+    /// TLS server name; it must match the server certificate.
+    pub server_name: &'a str,
+    /// ALPN protocols in preference order; at least one is required.
+    pub alpn: &'a [String],
+    /// Skip certificate verification for a loopback test server.
+    pub insecure: bool,
+    /// PEM or DER client certificate chain.
+    pub client_certificate: Option<&'a str>,
+    /// PEM or DER client private key.
+    pub client_private_key: Option<&'a str>,
+    /// Connection idle timeout; `None` uses 30 seconds.
+    pub idle_timeout: Option<Duration>,
+    /// Handshake deadline; `None` uses 10 seconds.
+    pub handshake_timeout: Option<Duration>,
+}
+
+impl QuicClientOptions<'_> {
+    /// Builds client options with TLS verification enabled and default limits.
+    #[must_use]
+    pub fn new<'a>(server_name: &'a str, alpn: &'a [String]) -> QuicClientOptions<'a> {
+        QuicClientOptions {
+            server_name,
+            alpn,
+            insecure: false,
+            client_certificate: None,
+            client_private_key: None,
+            idle_timeout: None,
+            handshake_timeout: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for QuicClientOptions<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QuicClientOptions")
+            .field("server_name", &self.server_name)
+            .field("alpn", &self.alpn)
+            .field("insecure", &self.insecure)
+            .field(
+                "client_certificate",
+                &self.client_certificate.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "client_private_key",
+                &self.client_private_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("idle_timeout", &self.idle_timeout)
+            .field("handshake_timeout", &self.handshake_timeout)
+            .finish()
+    }
+}
+
+/// Parameters for a QUIC server endpoint.
+#[derive(Clone, Copy)]
+pub struct QuicServerOptions<'a> {
+    /// PEM or DER certificate chain, leaf first.
+    pub certificate: &'a str,
+    /// PEM or DER private key.
+    pub private_key: &'a str,
+    /// ALPN protocols in server preference order; at least one is required.
+    pub alpn: &'a [String],
+    /// PEM or DER client-certificate trust anchors.
+    pub client_ca: Option<&'a str>,
+    /// Client-certificate policy.
+    pub client_auth: crate::tls::ClientAuth,
+    /// Connection idle timeout; `None` uses 30 seconds.
+    pub idle_timeout: Option<Duration>,
+    /// Handshake deadline; `None` uses 10 seconds.
+    pub handshake_timeout: Option<Duration>,
+}
+
+impl QuicServerOptions<'_> {
+    /// Builds server options with client authentication disabled and default
+    /// limits.
+    #[must_use]
+    pub fn new<'a>(
+        certificate: &'a str, private_key: &'a str, alpn: &'a [String],
+    ) -> QuicServerOptions<'a> {
+        QuicServerOptions {
+            certificate,
+            private_key,
+            alpn,
+            client_ca: None,
+            client_auth: crate::tls::ClientAuth::None,
+            idle_timeout: None,
+            handshake_timeout: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for QuicServerOptions<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QuicServerOptions")
+            .field("certificate", &"<redacted>")
+            .field("private_key", &"<redacted>")
+            .field("alpn", &self.alpn)
+            .field("client_ca", &self.client_ca.as_ref().map(|_| "<redacted>"))
+            .field("client_auth", &self.client_auth)
+            .field("idle_timeout", &self.idle_timeout)
+            .field("handshake_timeout", &self.handshake_timeout)
+            .finish()
+    }
+}
+
+fn validate_alpn(alpn: &[String]) -> Result<(), QuicError> {
+    if alpn.is_empty() || alpn.len() > MAX_ALPN_PROTOCOLS {
+        return Err(QuicError::Alpn);
+    }
+    if alpn
+        .iter()
+        .any(|protocol| protocol.is_empty() || protocol.len() > 255)
+    {
+        return Err(QuicError::Alpn);
+    }
+    Ok(())
+}
+
+fn idle_timeout(value: Option<Duration>) -> Result<IdleTimeout, QuicError> {
+    let value = value.unwrap_or(DEFAULT_IDLE_TIMEOUT);
+    if value.is_zero() {
+        return Err(QuicError::Config(
+            "idle timeout must be greater than zero".into(),
+        ));
+    }
+    IdleTimeout::try_from(value)
+        .map_err(|_| QuicError::Config("idle timeout is out of range".into()))
+}
+
+fn transport_config(value: Option<Duration>) -> Result<Arc<TransportConfig>, QuicError> {
+    let mut config = TransportConfig::default();
+    config
+        .max_idle_timeout(Some(idle_timeout(value)?))
+        .max_concurrent_bidi_streams(VarInt::from_u32(MAX_QUIC_STREAMS))
+        .max_concurrent_uni_streams(VarInt::from_u32(MAX_QUIC_STREAMS))
+        .stream_receive_window(VarInt::from_u32(STREAM_RECEIVE_WINDOW))
+        .receive_window(VarInt::from_u32(CONNECTION_RECEIVE_WINDOW))
+        .send_window(SEND_WINDOW)
+        .datagram_receive_buffer_size(Some(DATAGRAM_BUFFER))
+        .datagram_send_buffer_size(DATAGRAM_BUFFER)
+        .keep_alive_interval(None);
+    Ok(Arc::new(config))
+}
+
+fn verify_alpn(connection: &quinn::Connection, expected: &[Vec<u8>]) -> Result<(), QuicError> {
+    let data = connection.handshake_data().ok_or(QuicError::Alpn)?;
+    let data = data
+        .downcast::<quinn::crypto::rustls::HandshakeData>()
+        .map_err(|_| QuicError::Alpn)?;
+    let protocol = data.protocol.as_deref().ok_or(QuicError::Alpn)?;
+    if expected
+        .iter()
+        .any(|candidate| candidate.as_slice() == protocol)
+    {
+        return Ok(());
+    }
+    connection.close(VarInt::from_u32(0), b"alpn mismatch");
+    Err(QuicError::Alpn)
+}
+
+#[cfg(test)]
+mod tests;

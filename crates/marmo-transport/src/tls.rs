@@ -141,28 +141,8 @@ impl TlsClient {
             ));
         }
 
-        let builder = ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13]);
-        let builder = if options.insecure {
-            builder
-                .dangerous()
-                .with_custom_certificate_verifier(Arc::new(NoVerification::default()))
-        } else {
-            use rustls_platform_verifier::BuilderVerifierExt;
-            builder.with_platform_verifier()?
-        };
-        let mut config = match (options.client_certificate, options.client_private_key) {
-            (Some(certificate), Some(private_key)) => {
-                let chain = parse_certificates(certificate)?;
-                let key = parse_private_key(private_key)?;
-                builder.with_client_auth_cert(chain, key)?
-            }
-            (None, None) => builder.with_no_client_auth(),
-            _ => return Err(TlsError::ClientAuth),
-        };
-        config.alpn_protocols = alpn;
-
-        let server_name = ServerName::try_from(options.server_name.to_owned())
-            .map_err(|_| TlsError::ServerName(options.server_name.to_owned()))?;
+        let config = build_client_config(options)?;
+        let server_name = parse_server_name(options.server_name)?;
 
         Ok(Self {
             connector: TlsConnector::from(Arc::new(config)),
@@ -227,15 +207,7 @@ impl std::fmt::Debug for TlsServer {
 impl TlsServer {
     /// Builds a TLS 1.3 server from config values.
     pub fn new(options: &TlsServerOptions<'_>) -> Result<Self, TlsError> {
-        let chain = parse_certificates(options.certificate)?;
-        let key = parse_private_key(options.private_key)?;
-        let verifier = client_verifier(options)?;
-
-        let mut config = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-            .with_client_cert_verifier(verifier)
-            .with_single_cert(chain, key)?;
-        config.alpn_protocols = parse_alpn(options.alpn)?;
-
+        let config = build_server_config(options)?;
         Ok(Self {
             acceptor: TlsAcceptor::from(Arc::new(config)),
             handshake_timeout: options.handshake_timeout,
@@ -339,6 +311,50 @@ impl From<io::Error> for TlsError {
     fn from(error: io::Error) -> Self {
         Self::Handshake(error)
     }
+}
+
+pub(crate) fn build_client_config(
+    options: &TlsClientOptions<'_>,
+) -> Result<ClientConfig, TlsError> {
+    let alpn = parse_alpn(options.alpn)?;
+    let builder = ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13]);
+    let builder = if options.insecure {
+        builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(NoVerification::default()))
+    } else {
+        use rustls_platform_verifier::BuilderVerifierExt;
+        builder.with_platform_verifier()?
+    };
+    let mut config = match (options.client_certificate, options.client_private_key) {
+        (Some(certificate), Some(private_key)) => {
+            let chain = parse_certificates(certificate)?;
+            let key = parse_private_key(private_key)?;
+            builder.with_client_auth_cert(chain, key)?
+        }
+        (None, None) => builder.with_no_client_auth(),
+        _ => return Err(TlsError::ClientAuth),
+    };
+    config.alpn_protocols = alpn;
+    Ok(config)
+}
+
+pub(crate) fn build_server_config(
+    options: &TlsServerOptions<'_>,
+) -> Result<ServerConfig, TlsError> {
+    let chain = parse_certificates(options.certificate)?;
+    let key = parse_private_key(options.private_key)?;
+    let verifier = client_verifier(options)?;
+
+    let mut config = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(chain, key)?;
+    config.alpn_protocols = parse_alpn(options.alpn)?;
+    Ok(config)
+}
+
+pub(crate) fn parse_server_name(name: &str) -> Result<ServerName<'static>, TlsError> {
+    ServerName::try_from(name.to_owned()).map_err(|_| TlsError::ServerName(name.to_owned()))
 }
 
 fn client_verifier(

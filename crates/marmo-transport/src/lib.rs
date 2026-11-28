@@ -6,6 +6,7 @@
 #![deny(unsafe_code)]
 
 pub mod h2;
+pub mod quic;
 mod relay;
 pub mod tls;
 pub mod ws;
@@ -19,6 +20,10 @@ use tokio::io::{AsyncRead, AsyncWrite};
 pub use h2::{
     H2Client, H2ClientConnection, H2ClientOptions, H2Error, H2Server, H2ServerConnection,
     H2ServerOptions,
+};
+pub use quic::{
+    QuicClientEndpoint, QuicClientOptions, QuicConnection, QuicError, QuicRecvStream,
+    QuicSendStream, QuicServerEndpoint, QuicServerOptions, QuicStream,
 };
 pub use relay::{
     RELAY_BUFFER_SIZE, RelayCounters, RelayError, RelayOptions, RelayStats, relay,
