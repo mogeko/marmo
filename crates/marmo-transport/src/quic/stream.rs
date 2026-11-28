@@ -14,11 +14,16 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 pub struct QuicStream {
     send: SendStream,
     recv: RecvStream,
+    closed: bool,
 }
 
 impl QuicStream {
     pub(crate) fn new(send: SendStream, recv: RecvStream) -> Self {
-        Self { send, recv }
+        Self {
+            send,
+            recv,
+            closed: false,
+        }
     }
 }
 
@@ -48,18 +53,32 @@ impl AsyncWrite for QuicStream {
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        AsyncWrite::poll_shutdown(Pin::new(&mut self.get_mut().send), cx)
+        let me = self.get_mut();
+        if me.closed {
+            return Poll::Ready(Ok(()));
+        }
+        match AsyncWrite::poll_shutdown(Pin::new(&mut me.send), cx) {
+            Poll::Ready(Ok(())) => {
+                me.closed = true;
+                Poll::Ready(Ok(()))
+            }
+            other => other,
+        }
     }
 }
 
 /// The send half of a unidirectional QUIC stream.
 pub struct QuicSendStream {
     send: SendStream,
+    closed: bool,
 }
 
 impl QuicSendStream {
     pub(crate) fn new(send: SendStream) -> Self {
-        Self { send }
+        Self {
+            send,
+            closed: false,
+        }
     }
 }
 
@@ -81,7 +100,17 @@ impl AsyncWrite for QuicSendStream {
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        AsyncWrite::poll_shutdown(Pin::new(&mut self.get_mut().send), cx)
+        let me = self.get_mut();
+        if me.closed {
+            return Poll::Ready(Ok(()));
+        }
+        match AsyncWrite::poll_shutdown(Pin::new(&mut me.send), cx) {
+            Poll::Ready(Ok(())) => {
+                me.closed = true;
+                Poll::Ready(Ok(()))
+            }
+            other => other,
+        }
     }
 }
 

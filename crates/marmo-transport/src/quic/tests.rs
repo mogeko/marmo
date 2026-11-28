@@ -110,6 +110,7 @@ async fn half_close_keeps_the_receive_half_open() {
     let mut stream = connection.open_bi().await.expect("open stream");
     stream.write_all(b"ping").await.expect("write");
     stream.shutdown().await.expect("half close");
+    stream.shutdown().await.expect("repeated half close");
     let mut buffer = [0_u8; 4];
     stream.read_exact(&mut buffer).await.expect("read reply");
     assert_eq!(&buffer, b"ping");
@@ -285,6 +286,28 @@ async fn refuses_connections_above_the_server_limit() {
     );
     drop(first);
     server_task.abort();
+}
+
+#[tokio::test]
+async fn wait_idle_finishes_after_endpoint_close() {
+    let alpns = alpn("h3");
+    let server = server_endpoint(&alpns, 1);
+    let address = server.local_addr().expect("server address");
+    let server_task = tokio::spawn(async move {
+        let connection = server.accept().await.expect("accept");
+        connection.wait_closed().await;
+        drop(connection);
+        server.close();
+        server.wait_idle().await;
+    });
+
+    let client = client_endpoint(&alpns);
+    let connection = client.connect(address).await.expect("connect");
+    drop(connection);
+    timeout(Duration::from_secs(2), server_task)
+        .await
+        .expect("wait_idle timeout")
+        .expect("server task");
 }
 
 #[tokio::test]
