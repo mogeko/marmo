@@ -1,0 +1,240 @@
+//! QUIC client and server endpoints (ADR-0035).
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
+use quinn::{ClientConfig, Endpoint, ServerConfig, VarInt};
+use tokio::sync::Semaphore;
+use tokio::time::timeout;
+
+use super::connection::QuicConnection;
+use super::{
+    DEFAULT_HANDSHAKE_TIMEOUT, INCOMING_BUFFER, INCOMING_BUFFER_TOTAL, MAX_QUIC_CONNECTIONS,
+    MAX_QUIC_INCOMING, QuicClientOptions, QuicError, QuicServerOptions, transport_config,
+    validate_alpn, verify_alpn,
+};
+use crate::tls::{self, TlsClientOptions, TlsServerOptions};
+
+struct EndpointInner {
+    endpoint: Endpoint,
+}
+
+impl Drop for EndpointInner {
+    fn drop(&mut self) {
+        self.endpoint.close(VarInt::from_u32(0), b"endpoint closed");
+    }
+}
+
+/// A QUIC endpoint for outgoing connections.
+#[derive(Clone)]
+pub struct QuicClientEndpoint {
+    inner: Arc<EndpointInner>,
+    server_name: String,
+    alpn: Vec<Vec<u8>>,
+    handshake_timeout: Duration,
+    connections: Arc<Semaphore>,
+}
+
+impl QuicClientEndpoint {
+    /// Binds one UDP socket and builds the client TLS and transport
+    /// configuration.
+    ///
+    /// The call must run inside a tokio runtime.
+    pub fn bind(local: SocketAddr, options: QuicClientOptions<'_>) -> Result<Self, QuicError> {
+        validate_alpn(options.alpn)?;
+        let tls = tls::build_client_config(&TlsClientOptions {
+            server_name: options.server_name,
+            alpn: options.alpn,
+            required_alpn: None,
+            insecure: options.insecure,
+            client_certificate: options.client_certificate,
+            client_private_key: options.client_private_key,
+            handshake_timeout: None,
+        })?;
+        let crypto = QuicClientConfig::try_from(tls)
+            .map_err(|error| QuicError::Config(error.to_string()))?;
+        let mut config = ClientConfig::new(Arc::new(crypto));
+        config.transport_config(transport_config(options.idle_timeout)?);
+
+        let mut endpoint = Endpoint::client(local).map_err(QuicError::Bind)?;
+        endpoint.set_default_client_config(config);
+        Ok(Self {
+            inner: Arc::new(EndpointInner { endpoint }),
+            server_name: options.server_name.to_owned(),
+            alpn: options
+                .alpn
+                .iter()
+                .map(|protocol| protocol.as_bytes().to_vec())
+                .collect(),
+            handshake_timeout: handshake_timeout(options.handshake_timeout)?,
+            connections: Arc::new(Semaphore::new(MAX_QUIC_CONNECTIONS)),
+        })
+    }
+
+    /// Dials one connection and verifies the negotiated ALPN protocol.
+    pub async fn connect(&self, remote: SocketAddr) -> Result<QuicConnection, QuicError> {
+        let permit = self
+            .connections
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| QuicError::ConnectionLimit)?;
+        let connecting = self
+            .inner
+            .endpoint
+            .connect(remote, &self.server_name)
+            .map_err(|error| QuicError::Handshake(error.to_string()))?;
+        let connection = timeout(self.handshake_timeout, connecting)
+            .await
+            .map_err(|_| QuicError::Timeout)?
+            .map_err(|error| QuicError::Handshake(error.to_string()))?;
+        verify_alpn(&connection, &self.alpn)?;
+        Ok(QuicConnection::new(connection, Some(permit)))
+    }
+
+    /// The bound UDP address.
+    pub fn local_addr(&self) -> Result<SocketAddr, QuicError> {
+        self.inner.endpoint.local_addr().map_err(QuicError::Io)
+    }
+
+    /// Closes every connection and stops accepting new ones.
+    pub fn close(&self) {
+        self.inner
+            .endpoint
+            .close(VarInt::from_u32(0), b"endpoint closed");
+    }
+
+    /// Waits for every connection to drain after [`close`](Self::close).
+    pub async fn wait_idle(&self) {
+        self.inner.endpoint.wait_idle().await;
+    }
+}
+
+impl std::fmt::Debug for QuicClientEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QuicClientEndpoint")
+            .field("server_name", &self.server_name)
+            .field("alpn", &self.alpn)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A QUIC endpoint for incoming connections.
+#[derive(Clone)]
+pub struct QuicServerEndpoint {
+    inner: Arc<EndpointInner>,
+    alpn: Vec<Vec<u8>>,
+    handshake_timeout: Duration,
+    connections: Arc<Semaphore>,
+}
+
+impl QuicServerEndpoint {
+    /// Binds one UDP socket and builds the server TLS and transport
+    /// configuration.
+    ///
+    /// `max_connections` bounds accepted connections; the caller still applies
+    /// its own admission control.
+    pub fn bind(
+        local: SocketAddr, max_connections: usize, options: QuicServerOptions<'_>,
+    ) -> Result<Self, QuicError> {
+        if max_connections == 0 {
+            return Err(QuicError::Config(
+                "max_connections must be greater than zero".into(),
+            ));
+        }
+        validate_alpn(options.alpn)?;
+        let tls = tls::build_server_config(&TlsServerOptions {
+            certificate: options.certificate,
+            private_key: options.private_key,
+            alpn: options.alpn,
+            client_ca: options.client_ca,
+            client_auth: options.client_auth,
+            handshake_timeout: None,
+        })?;
+        let crypto = QuicServerConfig::try_from(tls)
+            .map_err(|error| QuicError::Config(error.to_string()))?;
+        let mut config = ServerConfig::with_crypto(Arc::new(crypto));
+        config
+            .transport_config(transport_config(options.idle_timeout)?)
+            .max_incoming(MAX_QUIC_INCOMING)
+            .incoming_buffer_size(INCOMING_BUFFER)
+            .incoming_buffer_size_total(INCOMING_BUFFER_TOTAL);
+
+        let endpoint = Endpoint::server(config, local).map_err(QuicError::Bind)?;
+        Ok(Self {
+            inner: Arc::new(EndpointInner { endpoint }),
+            alpn: options
+                .alpn
+                .iter()
+                .map(|protocol| protocol.as_bytes().to_vec())
+                .collect(),
+            handshake_timeout: handshake_timeout(options.handshake_timeout)?,
+            connections: Arc::new(Semaphore::new(max_connections)),
+        })
+    }
+
+    /// Accepts one connection.
+    ///
+    /// When [`max_connections`](Self::bind) is reached, the incoming attempt
+    /// is refused and `ConnectionLimit` is returned.
+    pub async fn accept(&self) -> Result<QuicConnection, QuicError> {
+        let incoming = self
+            .inner
+            .endpoint
+            .accept()
+            .await
+            .ok_or(QuicError::Closed)?;
+        let permit = match self.connections.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                incoming.refuse();
+                return Err(QuicError::ConnectionLimit);
+            }
+        };
+        let connecting = incoming
+            .accept()
+            .map_err(|error| QuicError::Handshake(error.to_string()))?;
+        let connection = timeout(self.handshake_timeout, connecting)
+            .await
+            .map_err(|_| QuicError::Timeout)?
+            .map_err(|error| QuicError::Handshake(error.to_string()))?;
+        verify_alpn(&connection, &self.alpn)?;
+        Ok(QuicConnection::new(connection, Some(permit)))
+    }
+
+    /// The bound UDP address.
+    pub fn local_addr(&self) -> Result<SocketAddr, QuicError> {
+        self.inner.endpoint.local_addr().map_err(QuicError::Io)
+    }
+
+    /// Closes every connection and stops accepting new ones.
+    pub fn close(&self) {
+        self.inner
+            .endpoint
+            .close(VarInt::from_u32(0), b"endpoint closed");
+    }
+
+    /// Waits for every connection to drain after [`close`](Self::close).
+    pub async fn wait_idle(&self) {
+        self.inner.endpoint.wait_idle().await;
+    }
+}
+
+impl std::fmt::Debug for QuicServerEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QuicServerEndpoint")
+            .field("alpn", &self.alpn)
+            .finish_non_exhaustive()
+    }
+}
+
+fn handshake_timeout(value: Option<Duration>) -> Result<Duration, QuicError> {
+    let value = value.unwrap_or(DEFAULT_HANDSHAKE_TIMEOUT);
+    if value.is_zero() {
+        return Err(QuicError::Config(
+            "handshake timeout must be greater than zero".into(),
+        ));
+    }
+    Ok(value)
+}

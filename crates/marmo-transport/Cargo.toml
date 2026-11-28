@@ -13,6 +13,7 @@ authors.workspace = true
 bytes.workspace = true
 h2.workspace = true
 http.workspace = true
+quinn.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
 rustls-platform-verifier.workspace = true
