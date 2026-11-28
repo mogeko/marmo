@@ -198,6 +198,30 @@ impl Default for StreamTransport {
     }
 }
 
+/// QUIC congestion controller.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CongestionControl {
+    /// CUBIC.
+    #[default]
+    Cubic,
+    /// NewReno.
+    NewReno,
+    /// BBR.
+    Bbr,
+}
+
+/// TUIC UDP carriage mode.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UdpRelayMode {
+    /// Unreliable QUIC datagrams.
+    #[default]
+    Native,
+    /// Reliable QUIC unidirectional streams.
+    Quic,
+}
+
 /// L7 stream network.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]

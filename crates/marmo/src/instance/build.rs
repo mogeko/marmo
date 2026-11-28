@@ -24,9 +24,10 @@ use crate::supervisor::Supervisor;
 
 use super::context::{
     InboundConfig, InboundKind, InboundSpec, InboundTlsConfig, OutboundConfig, OutboundSpec,
-    client_transport, outbound_tls_config, server_transport, transport_default_alpn,
+    TuicUser, client_transport, outbound_tls_config, quic_congestion, server_transport,
+    transport_default_alpn,
 };
-use super::serve::BoundInbound;
+use super::serve::{BoundInbound, BoundListener};
 use super::{BindError, BoundInstance, BuildError, Instance, InstanceBuilder};
 
 impl Instance {
@@ -76,6 +77,35 @@ impl Instance {
         let mut bound = Vec::with_capacity(inbounds.len());
         for spec in inbounds {
             let kind = spec.config.build(&spec.tag, &metrics)?;
+            if let InboundKind::Tuic {
+                tls, congestion, ..
+            } = &kind
+            {
+                let endpoint = marmo_transport::quic::QuicServerEndpoint::bind(
+                    spec.listen,
+                    (limits.max_connections as usize).max(1),
+                    tls.quic_options(*congestion),
+                )
+                .map_err(|error| BindError::Inbound {
+                    inbound: spec.tag.to_string(),
+                    address: spec.listen.to_string(),
+                    source: io::Error::other(error.to_string()),
+                })?;
+                let local_addr = endpoint.local_addr().map_err(|error| BindError::Inbound {
+                    inbound: spec.tag.to_string(),
+                    address: spec.listen.to_string(),
+                    source: io::Error::other(error.to_string()),
+                })?;
+                bound.push(BoundInbound {
+                    tag: spec.tag,
+                    kind,
+                    listener: BoundListener::Quic(endpoint),
+                    local_addr,
+                    udp: None,
+                    sniffing: spec.sniffing,
+                });
+                continue;
+            }
             // A `:0` listener needs a port free for both TCP and, for
             // Shadowsocks, UDP. Another process can take the ephemeral port
             // between the two binds, so retry a bounded number of times.
@@ -140,7 +170,7 @@ impl Instance {
             bound.push(BoundInbound {
                 tag: spec.tag,
                 kind,
-                listener,
+                listener: BoundListener::Tcp(listener),
                 local_addr,
                 udp,
                 sniffing: spec.sniffing,
@@ -288,6 +318,25 @@ impl InstanceBuilder {
                     tls: InboundTlsConfig::new(tls),
                     fallback: fallback.clone(),
                 },
+                Inbound::Tuic {
+                    uuid,
+                    password,
+                    tls,
+                    congestion_control,
+                    auth_timeout_s,
+                    ..
+                } => {
+                    let mut tls = InboundTlsConfig::new(tls);
+                    if tls.alpn.is_empty() {
+                        tls.alpn.push("h3".into());
+                    }
+                    InboundConfig::Tuic {
+                        user: Arc::new(TuicUser::new(uuid.clone(), password.clone())),
+                        tls,
+                        congestion: quic_congestion(*congestion_control),
+                        auth_timeout: Duration::from_secs(u64::from(*auth_timeout_s)),
+                    }
+                }
                 Inbound::Vless {
                     uuid,
                     tls,
@@ -390,6 +439,25 @@ impl InstanceBuilder {
                     server: server.clone(),
                     password: Arc::new(PasswordHash::derive(password.expose())),
                     tls: outbound_tls_config(tls, server, tag, None, None)?,
+                },
+                ConfigOutbound::Tuic {
+                    server,
+                    uuid,
+                    password,
+                    tls,
+                    congestion_control,
+                    udp_relay_mode,
+                    heartbeat_s,
+                    ..
+                } => OutboundConfig::Tuic {
+                    server: server.clone(),
+                    uuid: Arc::new(uuid.clone()),
+                    password: Arc::new(password.clone()),
+                    tls: outbound_tls_config(tls, server, tag, Some("h3"), None)?,
+                    congestion: quic_congestion(*congestion_control),
+                    udp_relay_mode: *udp_relay_mode,
+                    heartbeat: (*heartbeat_s != 0)
+                        .then(|| Duration::from_secs(u64::from(*heartbeat_s))),
                 },
                 ConfigOutbound::Vless {
                     server,

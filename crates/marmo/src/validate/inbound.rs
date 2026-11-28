@@ -31,6 +31,17 @@ pub(super) fn validate_inbounds(inbounds: &[RawInbound]) -> Result<(), ConfigErr
         }
 
         validate_sniffing(inbound.sniffing.as_ref(), index)?;
+        if inbound.protocol != RawInboundProtocol::Tuic
+            && (inbound.congestion_control.is_some()
+                || inbound.udp_relay_mode.is_some()
+                || inbound.auth_timeout_s.is_some()
+                || inbound.heartbeat_s.is_some())
+        {
+            return Err(fail(
+                format!("inbounds[{index}]"),
+                "congestion_control, udp_relay_mode, auth_timeout_s, and heartbeat_s only apply to tuic",
+            ));
+        }
 
         match inbound.protocol {
             RawInboundProtocol::Socks5 | RawInboundProtocol::Http => {
@@ -49,6 +60,7 @@ pub(super) fn validate_inbounds(inbounds: &[RawInbound]) -> Result<(), ConfigErr
             }
             RawInboundProtocol::Shadowsocks => validate_shadowsocks_inbound(inbound, index)?,
             RawInboundProtocol::Trojan => validate_trojan_inbound(inbound, index)?,
+            RawInboundProtocol::Tuic => validate_tuic_inbound(inbound, index)?,
             RawInboundProtocol::Vless => validate_vless_inbound(inbound, index)?,
             RawInboundProtocol::Vmess => validate_vmess_inbound(inbound, index)?,
         }
@@ -173,6 +185,67 @@ pub(super) fn validate_trojan_inbound(
                 format!("invalid endpoint '{fallback}'"),
             ));
         }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_tuic_inbound(inbound: &RawInbound, index: usize) -> Result<(), ConfigError> {
+    if inbound.method.is_some()
+        || inbound.transport.is_some()
+        || inbound.fallback.is_some()
+        || inbound.udp_relay_mode.is_some()
+        || inbound.heartbeat_s.is_some()
+    {
+        return Err(fail(
+            format!("inbounds[{index}]"),
+            "tuic does not take method, transport, fallback, udp_relay_mode, or heartbeat_s",
+        ));
+    }
+    let uuid = inbound
+        .uuid
+        .as_deref()
+        .ok_or_else(|| fail(format!("inbounds[{index}].uuid"), "required for tuic"))?;
+    if !valid_uuid(uuid) {
+        return Err(fail(format!("inbounds[{index}].uuid"), "invalid UUID"));
+    }
+    let password = inbound
+        .password
+        .as_deref()
+        .ok_or_else(|| fail(format!("inbounds[{index}].password"), "required for tuic"))?;
+    if password.is_empty() {
+        return Err(fail(
+            format!("inbounds[{index}].password"),
+            "must not be empty",
+        ));
+    }
+    let tls = inbound
+        .tls
+        .as_ref()
+        .ok_or_else(|| fail(format!("inbounds[{index}].tls"), "required for tuic"))?;
+    validate_inbound_tls(tls, index)?;
+    validate_inbound_tls_auth(tls, index)?;
+    validate_tuic_alpn(tls, index)?;
+    if let Some(timeout) = inbound.auth_timeout_s
+        && !(1..=60).contains(&timeout)
+    {
+        return Err(fail(
+            format!("inbounds[{index}].auth_timeout_s"),
+            "must be 1..60",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_tuic_alpn(tls: &crate::config::InboundTls, index: usize) -> Result<(), ConfigError> {
+    let base = format!("inbounds[{index}].tls");
+    validate_alpn(tls.alpn.as_deref(), None, &base)?;
+    if let Some(alpn) = tls.alpn.as_deref()
+        && (alpn.is_empty() || alpn.len() > 8)
+    {
+        return Err(fail(
+            format!("{base}.alpn"),
+            "tuic requires 1..8 ALPN protocols",
+        ));
     }
     Ok(())
 }

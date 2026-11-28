@@ -140,6 +140,57 @@ fn validates_trojan_inbound() {
 }
 
 #[test]
+fn validates_tuic() {
+    let good_inbound = r#"{"inbounds":[{
+            "tag":"tu","protocol":"tuic","listen":"127.0.0.1:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "password":"secret","auth_timeout_s":3,"congestion_control":"bbr",
+            "tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----","alpn":["h3"]}
+        }]}"#;
+    assert!(parse(good_inbound).is_ok());
+
+    let missing_tls = r#"{"inbounds":[{
+            "tag":"tu","protocol":"tuic","listen":"127.0.0.1:443",
+            "uuid":"00000000-0000-0000-0000-000000000001","password":"secret"
+        }]}"#;
+    assert_path(error(missing_tls), "inbounds[0].tls");
+
+    let bad_timeout = r#"{"inbounds":[{
+            "tag":"tu","protocol":"tuic","listen":"127.0.0.1:443",
+            "uuid":"00000000-0000-0000-0000-000000000001","password":"secret","auth_timeout_s":0,
+            "tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"}
+        }]}"#;
+    assert_path(error(bad_timeout), "inbounds[0].auth_timeout_s");
+
+    let empty_alpn = r#"{"inbounds":[{
+            "tag":"tu","protocol":"tuic","listen":"127.0.0.1:443",
+            "uuid":"00000000-0000-0000-0000-000000000001","password":"secret",
+            "tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----","alpn":[]}
+        }]}"#;
+    assert_path(error(empty_alpn), "inbounds[0].tls.alpn");
+
+    let good_outbound = r#"{"outbounds":[{
+            "tag":"tu","protocol":"tuic","server":"proxy.example:443",
+            "uuid":"00000000-0000-0000-0000-000000000001","password":"secret",
+            "tls":{"alpn":["h3"]}
+        }]}"#;
+    assert!(parse(good_outbound).is_ok());
+
+    let missing_outbound_tls = r#"{"outbounds":[{
+            "tag":"tu","protocol":"tuic","server":"proxy.example:443",
+            "uuid":"00000000-0000-0000-0000-000000000001","password":"secret"
+        }]}"#;
+    assert_path(error(missing_outbound_tls), "outbounds[0].tls");
+
+    let tuic_field_on_trojan = r#"{"inbounds":[{
+            "tag":"tj","protocol":"trojan","listen":"127.0.0.1:443","password":"secret",
+            "congestion_control":"bbr",
+            "tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"}
+        }]}"#;
+    assert_path(error(tuic_field_on_trojan), "inbounds[0]");
+}
+
+#[test]
 fn validates_vless_inbound() {
     let good = r#"{"inbounds":[{
             "tag":"vl","protocol":"vless","listen":"127.0.0.1:443",

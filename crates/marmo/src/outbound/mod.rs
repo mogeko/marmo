@@ -19,6 +19,7 @@ pub(crate) mod selector;
 pub(crate) mod shadowsocks;
 pub(crate) mod stream_pool;
 pub(crate) mod trojan;
+pub(crate) mod tuic;
 pub(crate) mod vless;
 pub(crate) mod vmess;
 

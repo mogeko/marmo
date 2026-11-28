@@ -136,6 +136,12 @@ impl QuicConnection {
             .map_err(|error| QuicError::Exporter(format!("{error:?}")))
     }
 
+    /// The peer UDP address.
+    #[must_use]
+    pub fn remote_address(&self) -> std::net::SocketAddr {
+        self.inner.connection.remote_address()
+    }
+
     /// Whether the connection has closed for any reason.
     #[must_use]
     pub fn is_closed(&self) -> bool {

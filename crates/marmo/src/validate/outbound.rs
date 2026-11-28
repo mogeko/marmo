@@ -29,6 +29,18 @@ pub(super) fn validate_outbounds(outbounds: &[RawOutbound]) -> Result<(), Config
             }
         }
 
+        if outbound.protocol != RawOutboundProtocol::Tuic
+            && (outbound.congestion_control.is_some()
+                || outbound.udp_relay_mode.is_some()
+                || outbound.auth_timeout_s.is_some()
+                || outbound.heartbeat_s.is_some())
+        {
+            return Err(fail(
+                format!("outbounds[{index}]"),
+                "congestion_control, udp_relay_mode, auth_timeout_s, and heartbeat_s only apply to tuic",
+            ));
+        }
+
         match outbound.protocol {
             RawOutboundProtocol::Direct => validate_direct(outbound, index)?,
             RawOutboundProtocol::Http => validate_http(outbound, index)?,
@@ -39,6 +51,7 @@ pub(super) fn validate_outbounds(outbounds: &[RawOutbound]) -> Result<(), Config
                 validate_selector(outbound, index, outbounds)?;
             }
             RawOutboundProtocol::Trojan => validate_trojan(outbound, index)?,
+            RawOutboundProtocol::Tuic => validate_tuic(outbound, index)?,
             RawOutboundProtocol::Vless => validate_vless(outbound, index)?,
             RawOutboundProtocol::Vmess => validate_vmess(outbound, index)?,
         }
@@ -246,6 +259,72 @@ pub(super) fn validate_trojan(outbound: &RawOutbound, index: usize) -> Result<()
         .as_ref()
         .ok_or_else(|| fail(format!("outbounds[{index}].tls"), "required for trojan"))?;
     validate_outbound_tls(tls, &server, index)
+}
+
+pub(super) fn validate_tuic(outbound: &RawOutbound, index: usize) -> Result<(), ConfigError> {
+    reject_selector_fields(outbound, index)?;
+    if outbound.method.is_some()
+        || outbound.transport.is_some()
+        || outbound.xudp
+        || outbound.mux
+        || outbound.security.is_some()
+        || outbound.auth_timeout_s.is_some()
+    {
+        return Err(fail(
+            format!("outbounds[{index}]"),
+            "tuic does not take method, transport, xudp, mux, security, or auth_timeout_s",
+        ));
+    }
+    let server_text = outbound
+        .server
+        .as_deref()
+        .ok_or_else(|| fail(format!("outbounds[{index}].server"), "required for tuic"))?;
+    let server = Endpoint::parse(server_text).map_err(|_| {
+        fail(
+            format!("outbounds[{index}].server"),
+            format!("invalid endpoint '{server_text}'"),
+        )
+    })?;
+    let uuid = outbound
+        .uuid
+        .as_deref()
+        .ok_or_else(|| fail(format!("outbounds[{index}].uuid"), "required for tuic"))?;
+    if !valid_uuid(uuid) {
+        return Err(fail(format!("outbounds[{index}].uuid"), "invalid UUID"));
+    }
+    let password = outbound
+        .password
+        .as_deref()
+        .ok_or_else(|| fail(format!("outbounds[{index}].password"), "required for tuic"))?;
+    if password.is_empty() {
+        return Err(fail(
+            format!("outbounds[{index}].password"),
+            "must not be empty",
+        ));
+    }
+    let tls = outbound
+        .tls
+        .as_ref()
+        .ok_or_else(|| fail(format!("outbounds[{index}].tls"), "required for tuic"))?;
+    validate_outbound_tls(tls, &server, index)?;
+    let base = format!("outbounds[{index}].tls");
+    if let Some(alpn) = tls.alpn.as_deref()
+        && (alpn.is_empty() || alpn.len() > 8)
+    {
+        return Err(fail(
+            format!("{base}.alpn"),
+            "tuic requires 1..8 ALPN protocols",
+        ));
+    }
+    if let Some(heartbeat) = outbound.heartbeat_s
+        && heartbeat > 3600
+    {
+        return Err(fail(
+            format!("outbounds[{index}].heartbeat_s"),
+            "must be 0..3600",
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn validate_vless(outbound: &RawOutbound, index: usize) -> Result<(), ConfigError> {

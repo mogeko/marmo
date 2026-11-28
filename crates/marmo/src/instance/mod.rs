@@ -30,7 +30,7 @@ mod context;
 mod error;
 mod serve;
 
-pub(crate) use context::{Context, InboundSpec, OutboundSpec};
+pub(crate) use context::{Context, InboundSpec, OutboundSpec, OutboundTlsConfig, TuicUser};
 pub use error::{BindError, BuildError, ServeError};
 use serve::BoundInbound;
 
