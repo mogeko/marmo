@@ -55,8 +55,8 @@ handling, and configuration storage.
   implicitly. Codecs and policy code are runtime-free, but the I/O layer is
   not runtime-agnostic. See ADR-0017 for the cost of the alternative.
 - **Dependencies**: crates.io dependencies are allowed, including a C
-  toolchain for the crypto provider. TLS, HTTP/2, and WebSocket are upstream
-  crates. See ADR-0018.
+  toolchain for the crypto provider. TLS, HTTP/2, WebSocket, and QUIC are
+  upstream crates. See ADR-0018 and ADR-0035.
 - **License**: MIT OR Apache-2.0 (ADR-0020). Protocol work remains
   clean-room: implement from specifications, never port GPL/AGPL/MPL code, and
   keep fixture provenance.
@@ -77,13 +77,14 @@ Everything else is post-1.0 work (§19):
 | Current | Future |
 | --- | --- |
 | SOCKS5 CONNECT + UDP ASSOCIATE inbound | — |
-| HTTP CONNECT + forward inbound | QUIC, TUIC, Hysteria2 |
+| HTTP CONNECT + forward inbound | TUIC, Hysteria2 |
 | HTTP CONNECT outbound | gRPC and XHTTP transports |
 | Shadowsocks 2022 TCP/UDP | — |
 | Trojan inbound/outbound (TLS, TCP/UDP, fallback) | — |
 | VLESS inbound/outbound (TCP/TLS/WS/H2, TCP/UoT/XUDP, Mux.Cool) | — |
 | VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2) | — |
 | TLS 1.3 client/server, ALPN, mTLS | `http_head` probes, jitter, backoff |
+| QUIC endpoint, stream, and datagram adapters (`quinn`) | TUIC and Hysteria2 over them |
 | manual/RR/random/fallback/least-latency, TCP probes, root-level H2 pooling | — |
 | domain/suffix/keyword/CIDR/port/range/inbound rules; injected domain/IP sets | TUN, transparent proxying |
 | process rules via an injected `ProcessResolver` | Windows-specific process matching |
@@ -202,7 +203,7 @@ depends only on upstream crates and the erased stream boundary.
 | `marmo` | yes | public facade, `Instance`, config, routing, inbounds, outbounds, metrics |
 | `marmo-proto` | yes | HTTP/1, SOCKS5, SS2022, Trojan, VLESS, VMess, Mux.Cool codecs; no I/O, no tokio |
 | `marmo-net` | yes | `Endpoint`, CIDR, `Network` |
-| `marmo-transport` | yes | stream traits, TLS/WS layers, HTTP/2 connection adapters, relay |
+| `marmo-transport` | yes | stream traits, TLS/WS layers, HTTP/2 and QUIC connection adapters, relay |
 
 Four crates. `inbound`, `outbound`, `routing`, and `config` stay inside
 `marmo` because `Instance` wires all of them and splitting would only add
@@ -241,6 +242,11 @@ drops or rejects datagrams under pressure. Replies from unknown sources are not
 an I/O error: a direct association reports `DatagramError::NoReply`, which
 inbound UDP loops treat as "keep waiting" rather than closing the association.
 
+QUIC datagrams are a transport primitive in `marmo-transport::quic` (ADR-0035).
+Protocol adapters still implement this internal `Datagram` boundary, so a TUIC
+or Hysteria2 destination header stays in `marmo` and never becomes a transport
+concern.
+
 ### 8.3 Transport composition
 
 Composition keeps ADR-0004's model for stream layers: a protocol dialer wraps
@@ -253,8 +259,16 @@ Outbound -> protocol -> [tls | ws | tcp] -> base connect
 HTTP/2 is the exception. It is a root connection manager, not a `Layer`
 (ADR-0031): the outbound `H2Pool` owns a small set of TCP + TLS connections and
 opens streams on them, while the inbound accepts every stream on one accepted
-connection. A future QUIC adapter follows the same root-connection shape with
-its own endpoint and connection factories.
+connection. QUIC follows the same root-connection shape (ADR-0035):
+`marmo-transport::quic` owns one UDP endpoint per outbound node or inbound
+listener, and each connection multiplexes bidirectional streams,
+unidirectional streams, and datagrams. The adapter applies fixed bounds rather
+than `quinn`'s defaults: four client connections per endpoint, 64 streams per
+direction per connection, 30 s idle, 256 KiB stream and 1 MiB connection
+windows, 256 KiB datagram buffers, and a 64-entry server incoming queue with a
+1 MiB total handshake buffer. TUIC and Hysteria2 implement their protocol
+framing in `marmo` over these primitives; XHTTP `h3` can reuse the same
+endpoint.
 
 `Dialer` and `Transport` are builders, not per-operation vtables. A stream
 layer implements `Layer` once; the stack is composed at startup and the hot
@@ -537,6 +551,10 @@ and interop suite. `Future` means it is not part of the current release.
 | TUIC | QUIC | — | — | — | — | future |
 | Hysteria2 | QUIC + TLS | — | — | — | — | future |
 
+The QUIC endpoint, stream, and datagram adapter is implemented and tested
+(ADR-0035), but no proxy protocol is carried over it yet; TUIC and Hysteria2
+remain future and keep the matrix rows empty.
+
 VLESS supports TCP, simple UoT, and XUDP over TCP, TLS, WebSocket, and HTTP/2,
 with the strict `transport` object of ADR-0016. Its inbound terminates full
 Mux.Cool for TCP and UDP sessions (ADR-0026); `mux: true` pools outbound TCP
@@ -563,7 +581,7 @@ the same inbound stream budget and outbound HTTP/2 pool as VLESS (ADR-0031).
 | HTTP/1.1 | `httparse` (+ `hyper` only if needed) | the inbound is minimal; no general server |
 | IDN | `idna` | RFC 3492/UTS-46 canonical form for domains and rules |
 | VMess crypto | `md-5`, `sha3`, `hmac`, `chacha20poly1305` | CmdKey, SHAKE128 masks, HMAC KDF, ChaCha body |
-| QUIC (post-1.0) | `quinn` | streams, datagrams, custom congestion control |
+| QUIC | `quinn` | root endpoint, streams, datagrams; default features off (ADR-0035) |
 | DNS (`dns` feature) | `hickory-resolver` | UDP, TCP, DoT, DoH, TTL cache |
 | Config | `serde`, `serde_json`, `serde_path_to_error` | strict parsing, path-aware errors |
 | Errors | `thiserror` | typed errors; `anyhow` only in examples/tests |
@@ -577,8 +595,9 @@ the same inbound stream budget and outbound HTTP/2 pool as VLESS (ADR-0031).
 
 Rules:
 
-- **No forked TLS, HTTP/2, or WebSocket.** When a needed capability is missing
-  upstream, pin a newer version; do not fork a transport into this repository.
+- **No forked TLS, HTTP/2, WebSocket, or QUIC.** When a needed capability is
+  missing upstream, pin a newer version; do not fork a transport into this
+  repository.
 - **The `dns` feature is a capability gate.** It is off by default and enables
   the DNS subsystem and `hickory-resolver`; it does not select a backend or a
   transport implementation. There is no runtime fallback when it is disabled:
@@ -829,7 +848,7 @@ crates/
     examples/              runnable examples
   marmo-proto/             codecs, no I/O
   marmo-net/               endpoints, CIDR, network
-  marmo-transport/         stream traits, Layer adapters, H2 adapters, relay
+  marmo-transport/         stream traits, Layer adapters, H2/QUIC adapters, relay
 fuzz/                      cargo-fuzz crate and corpus
 docs/
   architecture.md          this file
@@ -859,6 +878,10 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
 - HTTP/2 multiplexing is covered at three levels: transport connection tests,
   inbound stream-budget tests, and integration tests that open several proxied
   connections and assert one accepted TCP connection at the HTTP/2 peer.
+- QUIC loopback tests cover concurrent bidirectional streams, unidirectional
+  streams, half-close, datagram echo and oversize rejection, ALPN mismatch,
+  idle timeout, server connection refusal, endpoint close, and `wait_idle`.
+  QUIC framing is `quinn`'s, so P3-2 adds no decoder or fuzz target.
 - `proptest` covers config, endpoint, and routing boundaries.
   `cargo-fuzz` covers every `marmo-proto` decoder, including Mux.Cool metadata
   (nightly only); the Mux.Cool frame reader is covered by unit tests rather

@@ -7,7 +7,7 @@
   security-assurance decisions, and the remaining release checks.
 - Related: ADR-0009 (clean-room), ADR-0018 (dependencies and crypto),
   ADR-0020 (license), ADR-0028 (injected rule sets), ADR-0029 (process
-  identity injection), ADR-0030 (DNS resolver).
+  identity injection), ADR-0030 (DNS resolver), ADR-0035 (QUIC endpoint).
 
 ## 1. Threat model
 
@@ -28,13 +28,13 @@ Adversaries:
 
 Out of scope: a compromised embedder process, OS/kernel bugs, physical access,
 side-channel and micro-architectural attacks, traffic analysis, and protocols
-not implemented in this revision (QUIC, TUIC, Hysteria2).
+not implemented in this revision (TUIC, Hysteria2).
 
 ## 2. Implemented controls
 
 - **Transport parsers are upstream.** TLS is `rustls`; HTTP/2 is `h2`;
-  WebSocket is `ws-net`. The library owns configuration and adapters, not the
-  protocol state machines.
+  WebSocket is `ws-net`; QUIC is `quinn`. The library owns configuration and
+  adapters, not the protocol state machines.
 - **Bounded input.** Config is capped at 4 MiB. HTTP heads, protocol headers,
   UDP packets, WebSocket messages, and HTTP/2 frames have fixed bounds checked
   before allocation or copying.
@@ -51,6 +51,21 @@ not implemented in this revision (QUIC, TUIC, Hysteria2).
   bypass the connection cap without bound (ADR-0031). Mux.Cool has its own
   per-instance logical-session budget in addition to the 128-session physical
   cap.
+- **QUIC.** The adapter uses `quinn` 0.11 with default features disabled and
+  `aws-lc-rs` only; `ring` is not enabled. TLS 1.3, certificate verification,
+  client auth, and ALPN reuse the `rustls` path. ALPN is required and
+  verified, datagrams are capped at the negotiated size and never fragmented,
+  and per-connection state is bounded: 64 bidirectional and 64 unidirectional
+  streams, 256 KiB stream and 1 MiB connection receive windows, 1 MiB send
+  window, 256 KiB datagram buffers, and 30 s idle. A server endpoint bounds
+  accepted connections, its incoming queue to 64 entries, and total handshake
+  buffering to 1 MiB. The adapter adds no task beyond `quinn`'s driver.
+- **QUIC dependency review (2026-11-29).** `quinn` 0.11.12,
+  `quinn-proto` 0.11.19, and `quinn-udp` 0.5.16 are MIT OR Apache-2.0. They
+  contain `unsafe` and build scripts; the review is limited to the adapter
+  boundary and the fixed limits above. `quinn` also depends on `tracing`
+  unconditionally, but the library installs no subscriber and logs no payload,
+  credential, or peer identity.
 - **Secrets.** Credential-bearing public types (passwords, UUIDs,
   certificates, keys, and Shadowsocks request/response state) have redacted
   `Debug`; owned derived keys are zeroized, and UUID/password comparisons are
@@ -120,6 +135,7 @@ not implemented in this revision (QUIC, TUIC, Hysteria2).
 | Fuzzing | Keep the short bounded CI smoke for every decoder target and maintain the committed corpus. |
 | Interop | Keep reference-server interop outside CI and record results in `docs/protocols/`. |
 | TLS | Re-check `rustls` verification, TLS 1.3 floor, ALPN, and mTLS on dependency upgrades. |
+| QUIC | Review `quinn` on upgrades; keep default features off, `ring` out of the graph, ALPN verified, and every window/buffer/queue bounded. |
 | HTTP/1 | Keep the request/forward/CONNECT parser fuzzed and bounded as it evolves. |
 | Cancellation | Audit every `select!` branch and keep drop-mid-await tests for protocol state machines. |
 | Resource bounds | Re-check every queue, table, and cache on new features; no unbounded per-peer state. |
@@ -148,8 +164,10 @@ not implemented in this revision (QUIC, TUIC, Hysteria2).
 
 - No external independent audit of the Rust tree exists. This is an accepted
   risk for the 0.x line, not evidence of absence of unknown defects; see §3.1.
-- `rustls`, `h2`, `ws-net`, `tokio`, and `aws-lc-rs` are external trust
-  anchors; their advisories are covered by Dependabot and `cargo-audit`.
+- `rustls`, `h2`, `ws-net`, `quinn`, `tokio`, and `aws-lc-rs` are external
+  trust anchors; their advisories are covered by Dependabot and `cargo-audit`.
+  A QUIC connection close fails every stream on it, and QUIC datagrams are
+  unreliable and may be dropped under send-buffer pressure by design.
 - Side channels were not measured.
 - Direct UDP paths reject replies from destinations they have not sent to, but
   an attacker able to spoof an allowed source IP/port can still inject a reply.
@@ -180,9 +198,11 @@ not implemented in this revision (QUIC, TUIC, Hysteria2).
    TCP/UoT/XUDP/WS/H2.
 4. Review the `rustls` configuration: verification, TLS 1.3 floor, ALPN, mTLS,
    platform verifier, and the loopback-only `insecure` path.
-5. Review the DNS resolver: explicit upstreams, TLS trust, cache bounds,
+5. Review the QUIC adapter boundary: `quinn` feature graph, ALPN, idle and
+   handshake deadlines, stream and datagram bounds, and incoming-queue limits.
+6. Review the DNS resolver: explicit upstreams, TLS trust, cache bounds,
    deadline, fallback policy, and the absence of query names in logs.
-6. Run `cargo audit` and the copyleft check; record the dependency tree and
+7. Run `cargo audit` and the copyleft check; record the dependency tree and
    provider version.
-7. Confirm the release text says "internal audit only; no external audit" and
+8. Confirm the release text says "internal audit only; no external audit" and
    record any new accepted risk in §3.1.

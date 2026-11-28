@@ -3,6 +3,21 @@
 All notable changes to marmo are recorded here. The project is pre-1.0; APIs
 and behavior may change between minor releases.
 
+## Unreleased
+
+- Add a bounded QUIC endpoint, stream, and datagram adapter in
+  `marmo-transport` on `quinn` 0.11 (ADR-0035). Default features are disabled
+  so `aws-lc-rs` remains the only crypto provider; the adapter sets fixed
+  stream, window, datagram, idle, handshake, and incoming-queue bounds instead
+  of inheriting `quinn` defaults. TLS configuration reuses the existing
+  `rustls` build path, and the client verifies the negotiated ALPN protocol.
+- Close the P3-1/P3-2 roadmap items. TUIC and Hysteria2 remain future work;
+  `quinn` adds a transitive `tracing` dependency, but the library still
+  installs no subscriber and records no payloads.
+- Add QUIC loopback tests for concurrent streams, unidirectional streams,
+  half-close, datagram echo and oversize rejection, ALPN mismatch, idle
+  timeout, connection refusal, and endpoint close.
+
 ## 0.0.4 - 2026-11-25
 
 - Second internal security audit hardening: fixed a remote UTF-8 suffix-slice

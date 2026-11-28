@@ -13,7 +13,7 @@
 | 0 | Decisions, workspace, CI, baseline | Complete |
 | 1 | Minimal usable proxy | Complete |
 | 2 | Full protocol/transport set, routing depth, selectors, DNS | Complete |
-| 3 | QUIC, TUIC, Hysteria2, gRPC, XHTTP | Not started |
+| 3 | QUIC, TUIC, Hysteria2, gRPC, XHTTP | In progress |
 | 4 | TUN/transparent, platform hardening, production-readiness review | Not started |
 
 Phase 2 is closed; Phase 3 is the only remaining implementation phase before
@@ -77,13 +77,12 @@ under ADR-0030, and root HTTP/2 multiplexing/pooling under ADR-0031.
 
 ## Phase 3 — QUIC, TUIC, Hysteria2, gRPC, XHTTP
 
-**Status: not started.** Phase 2 is closed; Phase 3 can start with the
-datagram/endpoint boundary.
+**Status: in progress.** P3-1 and P3-2 are complete; P3-3 through P3-6 remain.
 
 | ID | Item | Status | Depends on | Exit criteria | Estimate |
 | --- | --- | --- | --- | --- | --- |
-| P3-1 | Datagram/QUIC endpoint boundary | Planned | P1-2 | `Datagram`/endpoint abstraction, bounded queues, cancellation tests | 1–2 d |
-| P3-2 | QUIC transport adapter (`quinn`) | Planned | P3-1 | Stream and datagram adapters, ALPN, idle/close, loopback tests | 2–3 d |
+| P3-1 | Datagram/QUIC endpoint boundary | Done | P1-2 | `Datagram`/endpoint abstraction, bounded queues, cancellation tests (ADR-0033, ADR-0035) | 1–2 d |
+| P3-2 | QUIC transport adapter (`quinn`) | Done | P3-1 | Stream and datagram adapters, ALPN, idle/close, loopback tests (ADR-0035) | 2–3 d |
 | P3-3 | TUIC inbound/outbound | Planned | P3-2 | Auth, stream/datagram relay, congestion config, reference interop | 2–3 d |
 | P3-4 | Hysteria2 inbound/outbound | Planned | P3-2 | TLS-over-QUIC, UDP relay, Brutal/congestion policy, reference interop | 2–4 d |
 | P3-5 | gRPC transport | Planned | P2-4 | `tonic`/H2 framing, `application/grpc`, trailers, VLESS/VMess interop | 1–2 d |
@@ -147,10 +146,12 @@ P1 core (net, config, relay, limits)
 
 ## Critical path
 
-1. Settle P3-1 datagram/endpoint boundary.
-2. Build P3-2 QUIC, then P3-3 TUIC and P3-4 Hysteria2.
+1. P3-1 is closed: ADR-0033 defines the datagram boundary and ADR-0035 the
+   QUIC endpoint boundary.
+2. P3-2 is closed: `marmo-transport::quic` provides bounded stream and datagram
+   adapters. P3-3 TUIC and P3-4 Hysteria2 are next.
 3. P3-5 gRPC and P3-6 XHTTP can run in parallel once H2 is stable; XHTTP `h3`
-   follows P3-2.
+   reuses the QUIC adapter.
 4. Phase 4 TUN/transparent depends on routing and platform work; production-readiness review
    is last; an external audit is optional under the current 0.x policy.
 
