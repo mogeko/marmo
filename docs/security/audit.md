@@ -7,7 +7,8 @@
   security-assurance decisions, and the remaining release checks.
 - Related: ADR-0009 (clean-room), ADR-0018 (dependencies and crypto),
   ADR-0020 (license), ADR-0028 (injected rule sets), ADR-0029 (process
-  identity injection), ADR-0030 (DNS resolver), ADR-0035 (QUIC endpoint).
+  identity injection), ADR-0030 (DNS resolver), ADR-0035 (QUIC endpoint),
+  ADR-0036 (TUIC v5).
 
 ## 1. Threat model
 
@@ -28,7 +29,7 @@ Adversaries:
 
 Out of scope: a compromised embedder process, OS/kernel bugs, physical access,
 side-channel and micro-architectural attacks, traffic analysis, and protocols
-not implemented in this revision (TUIC, Hysteria2).
+not implemented in this revision (Hysteria2, gRPC, XHTTP).
 
 ## 2. Implemented controls
 
@@ -60,6 +61,16 @@ not implemented in this revision (TUIC, Hysteria2).
   window, 256 KiB datagram buffers, and 30 s idle. A server endpoint bounds
   accepted connections, its incoming queue to 64 entries, and total handshake
   buffering to 1 MiB. The adapter adds no task beyond `quinn`'s driver.
+- **TUIC v5.** Authentication uses the TLS exporter with the UUID label and
+  password context; the UUID and 32-byte token are compared in constant time,
+  and the whole QUIC connection closes on a mismatch or a 1–60 s authentication
+  timeout. Relay tasks are gated on authentication. The codec bounds addresses,
+  commands, fragments (64), reassembled payloads (65,535 bytes), incomplete
+  reassemblies (64), associations (128 per connection), and queued packets (16
+  per association). Native UDP uses QUIC datagrams; quic-mode UDP uses bounded
+  unidirectional streams. The authenticated direct full-cone path accepts
+  replies from any source by design; routed outbounds retain source filtering.
+  Passwords are `SecretString`, never logged, and zeroized on drop.
 - **QUIC dependency review (2026-11-29).** `quinn` 0.11.12,
   `quinn-proto` 0.11.19, and `quinn-udp` 0.5.16 are MIT OR Apache-2.0. They
   contain `unsafe` and build scripts; the review is limited to the adapter
@@ -138,6 +149,7 @@ not implemented in this revision (TUIC, Hysteria2).
 | Interop | Keep reference-server interop outside CI and record results in `docs/protocols/`. |
 | TLS | Re-check `rustls` verification, TLS 1.3 floor, ALPN, and mTLS on dependency upgrades. |
 | QUIC | Review `quinn` on upgrades; keep default features off, `ring` out of the graph, ALPN verified, and every window/buffer/queue bounded. |
+| TUIC | Keep authentication constant-time and connection-gated; audit fragment/association bounds; document the authenticated full-cone direct exception; keep reference interop current. |
 | HTTP/1 | Keep the request/forward/CONNECT parser fuzzed and bounded as it evolves. |
 | Cancellation | Audit every `select!` branch and keep drop-mid-await tests for protocol state machines. |
 | Resource bounds | Re-check every queue, table, and cache on new features; no unbounded per-peer state. |
@@ -170,6 +182,11 @@ not implemented in this revision (TUIC, Hysteria2).
   trust anchors; their advisories are covered by Dependabot and `cargo-audit`.
   A QUIC connection close fails every stream on it, and QUIC datagrams are
   unreliable and may be dropped under send-buffer pressure by design.
+- An authenticated TUIC direct association accepts UDP replies from any source
+  (TUIC Full Cone). An off-path sender that learns the association's UDP port
+  can inject a packet into that client association. This is the intended
+  protocol behavior, bounded by the authenticated association and target caps;
+  routed outbounds do not use this exception.
 - Side channels were not measured.
 - Direct UDP paths reject replies from destinations they have not sent to, but
   an attacker able to spoof an allowed source IP/port can still inject a reply.
@@ -202,9 +219,11 @@ not implemented in this revision (TUIC, Hysteria2).
    platform verifier, and the loopback-only `insecure` path.
 5. Review the QUIC adapter boundary: `quinn` feature graph, ALPN, idle and
    handshake deadlines, stream and datagram bounds, and incoming-queue limits.
-6. Review the DNS resolver: explicit upstreams, TLS trust, cache bounds,
+6. Review TUIC authentication, gated relay tasks, fragment/association bounds,
+   and the authenticated full-cone direct exception; rerun sing-box interop.
+7. Review the DNS resolver: explicit upstreams, TLS trust, cache bounds,
    deadline, fallback policy, and the absence of query names in logs.
-7. Run `cargo audit` and the copyleft check; record the dependency tree and
+8. Run `cargo audit` and the copyleft check; record the dependency tree and
    provider version.
-8. Confirm the release text says "internal audit only; no external audit" and
+9. Confirm the release text says "internal audit only; no external audit" and
    record any new accepted risk in §3.1.

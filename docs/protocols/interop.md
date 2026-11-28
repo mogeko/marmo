@@ -32,6 +32,7 @@ Rules:
 | VLESS | V2Ray | 5.53 | both | HTTP/2 `PUT` | yes | yes | opt-in | pass |
 | VMess | Xray-core | 26.11.9 | both | TCP, TLS + WebSocket | yes | yes | yes | pass |
 | Mux.Cool | Xray-core | 26.11.9 | both | carried by VLESS and VMess | yes | yes | yes | pass |
+| TUIC v5 | sing-box | 1.14.6 | both | QUIC + TLS, native/quic UDP | yes | yes | — | pass |
 
 ## HTTP/1 and SOCKS5
 
@@ -104,6 +105,21 @@ Details are in [`vless.md`](vless.md).
   loopback suite; reference interop used the default AES-128-GCM path.
 
 Details are in [`vmess.md`](vmess.md).
+
+## TUIC v5
+
+Checked 2026-11-29 against a self-hosted sing-box 1.14.6 on macOS arm64,
+using the fixture ECDSA certificate over loopback and `insecure: true` on the
+marmo client only:
+
+- sing-box TUIC client -> marmo TUIC inbound: TCP passed, native UDP passed,
+  `udp_relay_mode = "quic"` UDP passed.
+- marmo TUIC outbound -> sing-box TUIC inbound: TCP passed, native UDP passed,
+  quic-mode UDP passed.
+- The test target was a loopback TCP HTTP server and a loopback UDP echo
+  server; no public server or real credential was used.
+- The reference binary and its configuration were temporary and are not
+  committed.
 
 ## Mux.Cool
 

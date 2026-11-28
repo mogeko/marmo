@@ -14,16 +14,18 @@ pre-1.0.
 ## Features
 
 - **Inbounds:** SOCKS5 (CONNECT and UDP ASSOCIATE), HTTP CONNECT and forward
-  proxying, Shadowsocks 2022, Trojan, VLESS, and VMess (AEAD, TCP/UDP,
-  Mux.Cool termination).
+  proxying, Shadowsocks 2022, Trojan, VLESS, VMess (AEAD, TCP/UDP, Mux.Cool
+  termination), and TUIC v5 over QUIC.
 - **Outbounds:** direct, HTTP CONNECT, Shadowsocks 2022, Trojan, VLESS, VMess,
-  and selectors with manual, round-robin, random, fallback, and least-latency
-  strategies plus health probes.
-- **Transports:** TCP, TLS 1.3 (`rustls`), WebSocket (`ws-net`), and HTTP/2
-  (`h2`). VLESS supports TCP, simple UoT, XUDP, and Mux.Cool; VMess supports
-  TCP, direct UDP, and Mux.Cool. `mux: true` enables client-side pooling for
-  both, over TCP, TLS, WebSocket, and HTTP/2. HTTP/2 connections also carry
-  many streams per connection and are pooled for both protocols (ADR-0031).
+  TUIC v5, and selectors with manual, round-robin, random, fallback, and
+  least-latency strategies plus health probes.
+- **Transports:** TCP, TLS 1.3 (`rustls`), WebSocket (`ws-net`), HTTP/2 (`h2`),
+  and QUIC (`quinn`). VLESS supports TCP, simple UoT, XUDP, and Mux.Cool; VMess
+  supports TCP, direct UDP, and Mux.Cool. `mux: true` enables client-side
+  pooling for both, over TCP, TLS, WebSocket, and HTTP/2. HTTP/2 connections
+  also carry many streams per connection and are pooled for both protocols
+  (ADR-0031). TUIC supports TCP, native QUIC datagram UDP, and quic-mode
+  stream UDP (ADR-0036).
 - **Routing:** exact, suffix, keyword, and injected domain sets; IP CIDR and
   injected IP sets; destination port and port ranges; network; inbound tag;
   and injected process identity.
