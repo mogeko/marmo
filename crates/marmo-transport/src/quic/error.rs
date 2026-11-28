@@ -49,6 +49,9 @@ pub enum QuicError {
     /// A fixed or caller-supplied QUIC parameter was invalid.
     #[error("invalid QUIC configuration: {0}")]
     Config(String),
+    /// The TLS session could not export keying material.
+    #[error("QUIC keying-material export failed: {0}")]
+    Exporter(String),
     /// The network operation failed.
     #[error(transparent)]
     Io(#[from] io::Error),

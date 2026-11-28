@@ -70,11 +70,24 @@ pub(crate) struct DirectDatagram {
     ipv4: bool,
     dialer: Dialer,
     targets: HashSet<SocketAddr>,
+    accept_any_source: bool,
 }
 
 impl DirectDatagram {
     /// Binds a direct socket of the requested family.
     pub(crate) async fn new(dialer: Dialer, ipv4: bool) -> io::Result<Self> {
+        Self::bind(dialer, ipv4, false).await
+    }
+
+    /// Binds a direct socket that accepts replies from any source.
+    ///
+    /// Only an authenticated TUIC inbound association may use this mode; the
+    /// destination set still bounds outgoing fan-out.
+    pub(crate) async fn new_any_source(dialer: Dialer, ipv4: bool) -> io::Result<Self> {
+        Self::bind(dialer, ipv4, true).await
+    }
+
+    async fn bind(dialer: Dialer, ipv4: bool, accept_any_source: bool) -> io::Result<Self> {
         let bind = if ipv4 {
             SocketAddr::from(([0, 0, 0, 0], 0))
         } else {
@@ -85,6 +98,7 @@ impl DirectDatagram {
             ipv4,
             dialer,
             targets: HashSet::new(),
+            accept_any_source,
         })
     }
 }
@@ -126,7 +140,7 @@ impl Datagram for DirectDatagram {
                     .recv_from(buffer)
                     .await
                     .map_err(DatagramError::Io)?;
-                if self.targets.contains(&source) {
+                if self.accept_any_source || self.targets.contains(&source) {
                     return Ok((length, Endpoint::from(source)));
                 }
                 // Ignore replies from a source this association never sent to.
@@ -227,6 +241,31 @@ mod tests {
             .expect("reply");
         assert_eq!(&buffer[..length], b"pong");
         assert_eq!(source, target_endpoint);
+    }
+
+    #[tokio::test]
+    async fn any_source_accepts_an_unknown_reply() {
+        let mut direct = DirectDatagram::new_any_source(Dialer::default(), true)
+            .await
+            .expect("direct");
+        let local = direct.socket.local_addr().expect("local");
+        let injector = UdpSocket::bind(("127.0.0.1", 0)).await.expect("injector");
+        let loopback = SocketAddr::from(([127, 0, 0, 1], local.port()));
+        injector
+            .send_to(b"injected", loopback)
+            .await
+            .expect("inject");
+
+        let mut buffer = [0_u8; 16];
+        let (length, source) = timeout(Duration::from_secs(1), direct.recv_from(&mut buffer))
+            .await
+            .expect("reply timeout")
+            .expect("reply");
+        assert_eq!(&buffer[..length], b"injected");
+        assert_eq!(
+            source.port(),
+            injector.local_addr().expect("injector").port()
+        );
     }
 
     #[tokio::test]

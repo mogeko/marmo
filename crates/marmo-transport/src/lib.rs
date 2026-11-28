@@ -22,8 +22,8 @@ pub use h2::{
     H2ServerOptions,
 };
 pub use quic::{
-    QuicClientEndpoint, QuicClientOptions, QuicConnection, QuicError, QuicRecvStream,
-    QuicSendStream, QuicServerEndpoint, QuicServerOptions, QuicStream,
+    QuicClientEndpoint, QuicClientOptions, QuicCongestion, QuicConnection, QuicError,
+    QuicRecvStream, QuicSendStream, QuicServerEndpoint, QuicServerOptions, QuicStream,
 };
 pub use relay::{
     RELAY_BUFFER_SIZE, RelayCounters, RelayError, RelayOptions, RelayStats, relay,

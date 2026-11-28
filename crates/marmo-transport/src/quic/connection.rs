@@ -126,6 +126,16 @@ impl QuicConnection {
         self.inner.connection.max_datagram_size()
     }
 
+    /// Exports TLS keying material for this connection.
+    pub fn export_keying_material(
+        &self, output: &mut [u8], label: &[u8], context: &[u8],
+    ) -> Result<(), QuicError> {
+        self.inner
+            .connection
+            .export_keying_material(output, label, context)
+            .map_err(|error| QuicError::Exporter(format!("{error:?}")))
+    }
+
     /// Whether the connection has closed for any reason.
     #[must_use]
     pub fn is_closed(&self) -> bool {

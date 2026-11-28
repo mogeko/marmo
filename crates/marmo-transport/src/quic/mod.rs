@@ -48,6 +48,18 @@ const INCOMING_BUFFER_TOTAL: u64 = 1024 * 1024;
 /// Maximum ALPN protocols accepted by the adapter.
 const MAX_ALPN_PROTOCOLS: usize = 8;
 
+/// A QUIC congestion controller.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum QuicCongestion {
+    /// CUBIC, the `quinn` default.
+    #[default]
+    Cubic,
+    /// NewReno.
+    NewReno,
+    /// BBR.
+    Bbr,
+}
+
 /// Parameters for a QUIC client endpoint.
 #[derive(Clone, Copy)]
 pub struct QuicClientOptions<'a> {
@@ -65,6 +77,8 @@ pub struct QuicClientOptions<'a> {
     pub idle_timeout: Option<Duration>,
     /// Handshake deadline; `None` uses 10 seconds.
     pub handshake_timeout: Option<Duration>,
+    /// Congestion controller; `None` uses CUBIC.
+    pub congestion: Option<QuicCongestion>,
 }
 
 impl QuicClientOptions<'_> {
@@ -79,6 +93,7 @@ impl QuicClientOptions<'_> {
             client_private_key: None,
             idle_timeout: None,
             handshake_timeout: None,
+            congestion: None,
         }
     }
 }
@@ -99,6 +114,7 @@ impl std::fmt::Debug for QuicClientOptions<'_> {
             )
             .field("idle_timeout", &self.idle_timeout)
             .field("handshake_timeout", &self.handshake_timeout)
+            .field("congestion", &self.congestion)
             .finish()
     }
 }
@@ -120,6 +136,8 @@ pub struct QuicServerOptions<'a> {
     pub idle_timeout: Option<Duration>,
     /// Handshake deadline; `None` uses 10 seconds.
     pub handshake_timeout: Option<Duration>,
+    /// Congestion controller; `None` uses CUBIC.
+    pub congestion: Option<QuicCongestion>,
 }
 
 impl QuicServerOptions<'_> {
@@ -137,6 +155,7 @@ impl QuicServerOptions<'_> {
             client_auth: crate::tls::ClientAuth::None,
             idle_timeout: None,
             handshake_timeout: None,
+            congestion: None,
         }
     }
 }
@@ -151,6 +170,7 @@ impl std::fmt::Debug for QuicServerOptions<'_> {
             .field("client_auth", &self.client_auth)
             .field("idle_timeout", &self.idle_timeout)
             .field("handshake_timeout", &self.handshake_timeout)
+            .field("congestion", &self.congestion)
             .finish()
     }
 }
@@ -179,7 +199,9 @@ fn idle_timeout(value: Option<Duration>) -> Result<IdleTimeout, QuicError> {
         .map_err(|_| QuicError::Config("idle timeout is out of range".into()))
 }
 
-fn transport_config(value: Option<Duration>) -> Result<Arc<TransportConfig>, QuicError> {
+fn transport_config(
+    value: Option<Duration>, congestion: Option<QuicCongestion>,
+) -> Result<Arc<TransportConfig>, QuicError> {
     let mut config = TransportConfig::default();
     config
         .max_idle_timeout(Some(idle_timeout(value)?))
@@ -191,6 +213,13 @@ fn transport_config(value: Option<Duration>) -> Result<Arc<TransportConfig>, Qui
         .datagram_receive_buffer_size(Some(DATAGRAM_BUFFER))
         .datagram_send_buffer_size(DATAGRAM_BUFFER)
         .keep_alive_interval(None);
+    let factory: Arc<dyn quinn::congestion::ControllerFactory + Send + Sync> =
+        match congestion.unwrap_or_default() {
+            QuicCongestion::Cubic => Arc::new(quinn::congestion::CubicConfig::default()),
+            QuicCongestion::NewReno => Arc::new(quinn::congestion::NewRenoConfig::default()),
+            QuicCongestion::Bbr => Arc::new(quinn::congestion::BbrConfig::default()),
+        };
+    config.congestion_controller_factory(factory);
     Ok(Arc::new(config))
 }
 

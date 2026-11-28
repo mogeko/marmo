@@ -25,6 +25,7 @@ fn server_endpoint(alpns: &[String], max_connections: usize) -> QuicServerEndpoi
             client_auth: crate::tls::ClientAuth::None,
             idle_timeout: None,
             handshake_timeout: None,
+            congestion: None,
         },
     )
     .expect("server endpoint")
@@ -41,6 +42,7 @@ fn client_endpoint(alpns: &[String]) -> QuicClientEndpoint {
             client_private_key: None,
             idle_timeout: None,
             handshake_timeout: None,
+            congestion: None,
         },
     )
     .expect("client endpoint")
@@ -234,6 +236,7 @@ async fn idle_timeout_closes_the_connection() {
             client_auth: crate::tls::ClientAuth::None,
             idle_timeout: idle,
             handshake_timeout: None,
+            congestion: None,
         },
     )
     .expect("server endpoint");
@@ -253,6 +256,7 @@ async fn idle_timeout_closes_the_connection() {
             client_private_key: None,
             idle_timeout: idle,
             handshake_timeout: None,
+            congestion: None,
         },
     )
     .expect("client endpoint");
