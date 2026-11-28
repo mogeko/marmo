@@ -65,7 +65,9 @@ not implemented in this revision (TUIC, Hysteria2).
   contain `unsafe` and build scripts; the review is limited to the adapter
   boundary and the fixed limits above. `quinn` also depends on `tracing`
   unconditionally, but the library installs no subscriber and logs no payload,
-  credential, or peer identity.
+  credential, or peer identity. `ring` may appear in `Cargo.lock` as an
+  optional `quinn-proto` dependency; the enabled graph must not contain it, so
+  `cargo tree -i ring` must stay empty.
 - **Secrets.** Credential-bearing public types (passwords, UUIDs,
   certificates, keys, and Shadowsocks request/response state) have redacted
   `Debug`; owned derived keys are zeroized, and UUID/password comparisons are
