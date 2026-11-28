@@ -265,6 +265,32 @@ async fn idle_timeout_closes_the_connection() {
 }
 
 #[tokio::test]
+async fn client_endpoint_bounds_connections() {
+    let alpns = alpn("h3");
+    let server = server_endpoint(&alpns, MAX_QUIC_CONNECTIONS);
+    let address = server.local_addr().expect("server address");
+    let server_task = tokio::spawn(async move {
+        let mut connections = Vec::new();
+        for _ in 0..MAX_QUIC_CONNECTIONS {
+            connections.push(server.accept().await.expect("accept"));
+        }
+        std::future::pending::<()>().await;
+    });
+
+    let client = client_endpoint(&alpns);
+    let mut connections = Vec::new();
+    for _ in 0..MAX_QUIC_CONNECTIONS {
+        connections.push(client.connect(address).await.expect("connect"));
+    }
+    assert!(matches!(
+        client.connect(address).await,
+        Err(QuicError::ConnectionLimit)
+    ));
+    drop(connections);
+    server_task.abort();
+}
+
+#[tokio::test]
 async fn refuses_connections_above_the_server_limit() {
     let alpns = alpn("h3");
     let server = server_endpoint(&alpns, 1);
