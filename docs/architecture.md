@@ -976,7 +976,7 @@ Open questions:
 
 ## 21. Decision index
 
-Current decisions are ADR-0017 through ADR-0035. Historical decisions from the
+Current decisions are ADR-0017 through ADR-0036. Historical decisions from the
 initial implementation are ADR-0001 through ADR-0016 and remain in
 [`docs/decisions/`](decisions/README.md); their bodies are unchanged.
 
@@ -1001,3 +1001,4 @@ initial implementation are ADR-0001 through ADR-0016 and remain in
 | [0033](decisions/0033-datagram-boundary.md) | Datagram boundary for UDP outbounds | Accepted |
 | [0034](decisions/0034-http1-single-request-policy.md) | HTTP/1 single-request forwarding policy | Accepted |
 | [0035](decisions/0035-quic-endpoint-boundary.md) | QUIC endpoint boundary and `quinn` adapter | Accepted |
+| [0036](decisions/0036-tuic-v5.md) | TUIC v5 inbound and outbound | Accepted |
