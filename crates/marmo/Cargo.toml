@@ -23,6 +23,7 @@ aho-corasick.workspace = true
 base64.workspace = true
 bytes.workspace = true
 getrandom.workspace = true
+http.workspace = true
 hickory-resolver = { workspace = true, optional = true }
 marmo-net = { workspace = true, features = ["serde"] }
 marmo-proto.workspace = true

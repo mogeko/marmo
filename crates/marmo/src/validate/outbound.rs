@@ -40,6 +40,17 @@ pub(super) fn validate_outbounds(outbounds: &[RawOutbound]) -> Result<(), Config
                 "congestion_control, udp_relay_mode, auth_timeout_s, and heartbeat_s only apply to tuic",
             ));
         }
+        if outbound.protocol != RawOutboundProtocol::Hysteria2
+            && (outbound.congestion.is_some()
+                || outbound.bandwidth.is_some()
+                || outbound.udp.is_some()
+                || outbound.masquerade.is_some())
+        {
+            return Err(fail(
+                format!("outbounds[{index}]"),
+                "congestion, bandwidth, udp, and masquerade only apply to hysteria2",
+            ));
+        }
 
         match outbound.protocol {
             RawOutboundProtocol::Direct => validate_direct(outbound, index)?,
@@ -52,6 +63,7 @@ pub(super) fn validate_outbounds(outbounds: &[RawOutbound]) -> Result<(), Config
             }
             RawOutboundProtocol::Trojan => validate_trojan(outbound, index)?,
             RawOutboundProtocol::Tuic => validate_tuic(outbound, index)?,
+            RawOutboundProtocol::Hysteria2 => validate_hysteria2(outbound, index)?,
             RawOutboundProtocol::Vless => validate_vless(outbound, index)?,
             RawOutboundProtocol::Vmess => validate_vmess(outbound, index)?,
         }
@@ -322,6 +334,77 @@ pub(super) fn validate_tuic(outbound: &RawOutbound, index: usize) -> Result<(), 
         return Err(fail(
             format!("outbounds[{index}].heartbeat_s"),
             "must be 0..3600",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_hysteria2(outbound: &RawOutbound, index: usize) -> Result<(), ConfigError> {
+    reject_selector_fields(outbound, index)?;
+    if outbound.method.is_some()
+        || outbound.uuid.is_some()
+        || outbound.transport.is_some()
+        || outbound.xudp
+        || outbound.mux
+        || outbound.security.is_some()
+        || outbound.udp.is_some()
+        || outbound.masquerade.is_some()
+        || outbound.auth_timeout_s.is_some()
+        || outbound.heartbeat_s.is_some()
+        || outbound.congestion_control.is_some()
+        || outbound.udp_relay_mode.is_some()
+    {
+        return Err(fail(
+            format!("outbounds[{index}]"),
+            "hysteria2 does not take method, uuid, transport, xudp, mux, security, udp, masquerade, auth_timeout_s, heartbeat_s, congestion_control, or udp_relay_mode",
+        ));
+    }
+    let server_text = outbound.server.as_deref().ok_or_else(|| {
+        fail(
+            format!("outbounds[{index}].server"),
+            "required for hysteria2",
+        )
+    })?;
+    let server = Endpoint::parse(server_text).map_err(|_| {
+        fail(
+            format!("outbounds[{index}].server"),
+            format!("invalid endpoint '{server_text}'"),
+        )
+    })?;
+    let password = outbound.password.as_deref().ok_or_else(|| {
+        fail(
+            format!("outbounds[{index}].password"),
+            "required for hysteria2",
+        )
+    })?;
+    if password.is_empty() {
+        return Err(fail(
+            format!("outbounds[{index}].password"),
+            "must not be empty",
+        ));
+    }
+    let tls = outbound
+        .tls
+        .as_ref()
+        .ok_or_else(|| fail(format!("outbounds[{index}].tls"), "required for hysteria2"))?;
+    validate_outbound_tls(tls, &server, index)?;
+    if let Some(alpn) = tls.alpn.as_deref()
+        && (alpn.is_empty() || alpn.len() > 8)
+    {
+        return Err(fail(
+            format!("outbounds[{index}].tls.alpn"),
+            "hysteria2 requires 1..8 ALPN protocols",
+        ));
+    }
+    if outbound.congestion == Some(crate::config::Hysteria2Congestion::Brutal)
+        && outbound
+            .bandwidth
+            .as_ref()
+            .is_none_or(|bandwidth| bandwidth.up_bps == 0 && bandwidth.down_bps == 0)
+    {
+        return Err(fail(
+            format!("outbounds[{index}].bandwidth"),
+            "brutal requires a positive up_bps or down_bps",
         ));
     }
     Ok(())

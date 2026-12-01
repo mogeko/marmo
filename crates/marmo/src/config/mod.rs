@@ -17,9 +17,10 @@ mod typed;
 
 pub(crate) use raw::{RawConfig, RawInbound, RawInboundProtocol, RawOutbound, RawOutboundProtocol};
 pub use schema::{
-    ClientAuth, CongestionControl, Dns, DnsProtocol, DnsServer, DnsTls, HealthCheck, InboundTls,
-    Limits, Process, Route, Rule, SniffProtocol, Sniffing, Strategy, StreamNetwork,
-    StreamTransport, Tls, UdpRelayMode, VmessSecurity,
+    Bandwidth, ClientAuth, CongestionControl, Dns, DnsProtocol, DnsServer, DnsTls, HealthCheck,
+    Hysteria2Congestion, InboundTls, Limits, Masquerade, MasqueradeKind, Process, Route, Rule,
+    SniffProtocol, Sniffing, Strategy, StreamNetwork, StreamTransport, Tls, UdpRelayMode,
+    VmessSecurity,
 };
 pub use secret::SecretString;
 pub use typed::{Inbound, Outbound};

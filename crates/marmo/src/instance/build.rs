@@ -24,8 +24,8 @@ use crate::supervisor::Supervisor;
 
 use super::context::{
     InboundConfig, InboundKind, InboundSpec, InboundTlsConfig, OutboundConfig, OutboundSpec,
-    TuicUser, client_transport, outbound_tls_config, quic_congestion, server_transport,
-    transport_default_alpn,
+    TuicUser, client_transport, hysteria2_congestion, outbound_tls_config, quic_congestion,
+    server_transport, transport_default_alpn,
 };
 use super::serve::{BoundInbound, BoundListener};
 use super::{BindError, BoundInstance, BuildError, Instance, InstanceBuilder};
@@ -77,14 +77,23 @@ impl Instance {
         let mut bound = Vec::with_capacity(inbounds.len());
         for spec in inbounds {
             let kind = spec.config.build(&spec.tag, &metrics)?;
-            if let InboundKind::Tuic {
-                tls, congestion, ..
-            } = &kind
-            {
+            let quic = match &kind {
+                InboundKind::Tuic {
+                    tls, congestion, ..
+                } => Some((tls, congestion, None)),
+                InboundKind::Hysteria2 {
+                    tls,
+                    congestion,
+                    brutal_rate,
+                    ..
+                } => Some((tls, congestion, Some(Arc::clone(brutal_rate)))),
+                _ => None,
+            };
+            if let Some((tls, congestion, brutal_rate)) = quic {
                 let endpoint = marmo_transport::quic::QuicServerEndpoint::bind(
                     spec.listen,
                     (limits.max_connections as usize).max(1),
-                    tls.quic_options(*congestion),
+                    tls.quic_options(*congestion, brutal_rate),
                 )
                 .map_err(|error| BindError::Inbound {
                     inbound: spec.tag.to_string(),
@@ -337,6 +346,26 @@ impl InstanceBuilder {
                         auth_timeout: Duration::from_secs(u64::from(*auth_timeout_s)),
                     }
                 }
+                Inbound::Hysteria2 {
+                    password,
+                    tls,
+                    congestion,
+                    udp,
+                    masquerade,
+                    ..
+                } => {
+                    let mut tls = InboundTlsConfig::new(tls);
+                    if tls.alpn.is_empty() {
+                        tls.alpn.push("h3".into());
+                    }
+                    InboundConfig::Hysteria2 {
+                        password: Arc::new(password.clone()),
+                        tls,
+                        congestion: hysteria2_congestion(*congestion),
+                        udp: *udp,
+                        masquerade: masquerade.clone(),
+                    }
+                }
                 Inbound::Vless {
                     uuid,
                     tls,
@@ -458,6 +487,20 @@ impl InstanceBuilder {
                     udp_relay_mode: *udp_relay_mode,
                     heartbeat: (*heartbeat_s != 0)
                         .then(|| Duration::from_secs(u64::from(*heartbeat_s))),
+                },
+                ConfigOutbound::Hysteria2 {
+                    server,
+                    password,
+                    tls,
+                    congestion,
+                    bandwidth,
+                    ..
+                } => OutboundConfig::Hysteria2 {
+                    server: server.clone(),
+                    password: Arc::new(password.clone()),
+                    tls: outbound_tls_config(tls, server, tag, Some("h3"), None)?,
+                    congestion: hysteria2_congestion(*congestion),
+                    bandwidth: *bandwidth,
                 },
                 ConfigOutbound::Vless {
                     server,

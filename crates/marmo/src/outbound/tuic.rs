@@ -81,10 +81,10 @@ impl Outbound for TuicOutbound {
         if self.runtime.get().is_some() {
             return Vec::new();
         }
-        let options = self.tls.quic_options(None, self.congestion);
+        let options = self.tls.quic_options(None, self.congestion, None);
         let endpoint = QuicClientEndpoint::bind(SocketAddr::from(([0_u16; 8], 0)), options)
             .or_else(|_| {
-                let options = self.tls.quic_options(None, self.congestion);
+                let options = self.tls.quic_options(None, self.congestion, None);
                 QuicClientEndpoint::bind(SocketAddr::from(([0, 0, 0, 0], 0)), options)
             });
         let Ok(endpoint) = endpoint else {

@@ -42,6 +42,17 @@ pub(super) fn validate_inbounds(inbounds: &[RawInbound]) -> Result<(), ConfigErr
                 "congestion_control, udp_relay_mode, auth_timeout_s, and heartbeat_s only apply to tuic",
             ));
         }
+        if inbound.protocol != RawInboundProtocol::Hysteria2
+            && (inbound.congestion.is_some()
+                || inbound.bandwidth.is_some()
+                || inbound.udp.is_some()
+                || inbound.masquerade.is_some())
+        {
+            return Err(fail(
+                format!("inbounds[{index}]"),
+                "congestion, bandwidth, udp, and masquerade only apply to hysteria2",
+            ));
+        }
 
         match inbound.protocol {
             RawInboundProtocol::Socks5 | RawInboundProtocol::Http => {
@@ -61,6 +72,7 @@ pub(super) fn validate_inbounds(inbounds: &[RawInbound]) -> Result<(), ConfigErr
             RawInboundProtocol::Shadowsocks => validate_shadowsocks_inbound(inbound, index)?,
             RawInboundProtocol::Trojan => validate_trojan_inbound(inbound, index)?,
             RawInboundProtocol::Tuic => validate_tuic_inbound(inbound, index)?,
+            RawInboundProtocol::Hysteria2 => validate_hysteria2_inbound(inbound, index)?,
             RawInboundProtocol::Vless => validate_vless_inbound(inbound, index)?,
             RawInboundProtocol::Vmess => validate_vmess_inbound(inbound, index)?,
         }
@@ -246,6 +258,95 @@ fn validate_tuic_alpn(tls: &crate::config::InboundTls, index: usize) -> Result<(
             format!("{base}.alpn"),
             "tuic requires 1..8 ALPN protocols",
         ));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_hysteria2_inbound(
+    inbound: &RawInbound, index: usize,
+) -> Result<(), ConfigError> {
+    if inbound.method.is_some()
+        || inbound.uuid.is_some()
+        || inbound.transport.is_some()
+        || inbound.fallback.is_some()
+        || inbound.sniffing.is_some()
+        || inbound.bandwidth.is_some()
+    {
+        return Err(fail(
+            format!("inbounds[{index}]"),
+            "hysteria2 does not take method, uuid, transport, fallback, sniffing, or bandwidth",
+        ));
+    }
+    let password = inbound.password.as_deref().ok_or_else(|| {
+        fail(
+            format!("inbounds[{index}].password"),
+            "required for hysteria2",
+        )
+    })?;
+    if password.is_empty() {
+        return Err(fail(
+            format!("inbounds[{index}].password"),
+            "must not be empty",
+        ));
+    }
+    let tls = inbound
+        .tls
+        .as_ref()
+        .ok_or_else(|| fail(format!("inbounds[{index}].tls"), "required for hysteria2"))?;
+    validate_inbound_tls(tls, index)?;
+    validate_inbound_tls_auth(tls, index)?;
+    validate_hysteria2_alpn(tls, index)?;
+    if let Some(masquerade) = inbound.masquerade.as_ref() {
+        validate_masquerade(masquerade, &format!("inbounds[{index}].masquerade"))?;
+    }
+    Ok(())
+}
+
+pub(super) fn validate_hysteria2_alpn(
+    tls: &crate::config::InboundTls, index: usize,
+) -> Result<(), ConfigError> {
+    let base = format!("inbounds[{index}].tls");
+    validate_alpn(tls.alpn.as_deref(), None, &base)?;
+    if let Some(alpn) = tls.alpn.as_deref()
+        && (alpn.is_empty() || alpn.len() > 8)
+    {
+        return Err(fail(
+            format!("{base}.alpn"),
+            "hysteria2 requires 1..8 ALPN protocols",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_masquerade(
+    masquerade: &crate::config::Masquerade, base: &str,
+) -> Result<(), ConfigError> {
+    if masquerade.content.len() > 64 * 1024 {
+        return Err(fail(format!("{base}.content"), "must be at most 64 KiB"));
+    }
+    if !(100..=599).contains(&masquerade.status_code) {
+        return Err(fail(format!("{base}.status_code"), "must be 100..599"));
+    }
+    if masquerade.headers.len() > 16 {
+        return Err(fail(format!("{base}.headers"), "too many headers"));
+    }
+    for (name, value) in &masquerade.headers {
+        if name.len() > 64 || !is_http_token(name) {
+            return Err(fail(
+                format!("{base}.headers.{name}"),
+                "invalid header name",
+            ));
+        }
+        if value.len() > 1024
+            || value
+                .bytes()
+                .any(|byte| byte != b'\t' && !(0x20..=0x7e).contains(&byte))
+        {
+            return Err(fail(
+                format!("{base}.headers.{name}"),
+                "invalid header value",
+            ));
+        }
     }
     Ok(())
 }

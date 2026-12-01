@@ -10,6 +10,7 @@ mod config;
 mod deadline;
 mod direct;
 pub mod dns;
+mod hysteria2;
 mod inbound;
 mod instance;
 mod limits;
@@ -28,10 +29,11 @@ mod vless;
 mod vmess;
 
 pub use config::{
-    ClientAuth, Config, ConfigBuilder, ConfigError, CongestionControl, Dns, DnsProtocol, DnsServer,
-    DnsTls, HealthCheck, Inbound, InboundTls, Limits, MAX_CONFIG_BYTES, Outbound, Process, Route,
-    Rule, SecretString, SniffProtocol, Sniffing, Strategy, StreamNetwork, StreamTransport, Tls,
-    UdpRelayMode, VmessSecurity,
+    Bandwidth, ClientAuth, Config, ConfigBuilder, ConfigError, CongestionControl, Dns, DnsProtocol,
+    DnsServer, DnsTls, HealthCheck, Hysteria2Congestion, Inbound, InboundTls, Limits,
+    MAX_CONFIG_BYTES, Masquerade, MasqueradeKind, Outbound, Process, Route, Rule, SecretString,
+    SniffProtocol, Sniffing, Strategy, StreamNetwork, StreamTransport, Tls, UdpRelayMode,
+    VmessSecurity,
 };
 pub use instance::{
     BindError, BoundAddr, BoundInstance, BuildError, Instance, InstanceBuilder, InstanceHandle,

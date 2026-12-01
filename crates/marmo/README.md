@@ -15,24 +15,26 @@ pre-1.0.
 
 - **Inbounds:** SOCKS5 (CONNECT and UDP ASSOCIATE), HTTP CONNECT and forward
   proxying, Shadowsocks 2022, Trojan, VLESS, VMess (AEAD, TCP/UDP, Mux.Cool
-  termination), and TUIC v5 over QUIC.
+  termination), TUIC v5, and Hysteria2 over QUIC.
 - **Outbounds:** direct, HTTP CONNECT, Shadowsocks 2022, Trojan, VLESS, VMess,
-  TUIC v5, and selectors with manual, round-robin, random, fallback, and
-  least-latency strategies plus health probes.
+  TUIC v5, Hysteria2, and selectors with manual, round-robin, random, fallback,
+  and least-latency strategies plus health probes.
 - **Transports:** TCP, TLS 1.3 (`rustls`), WebSocket (`ws-net`), HTTP/2 (`h2`),
   and QUIC (`quinn`). VLESS supports TCP, simple UoT, XUDP, and Mux.Cool; VMess
   supports TCP, direct UDP, and Mux.Cool. `mux: true` enables client-side
   pooling for both, over TCP, TLS, WebSocket, and HTTP/2. HTTP/2 connections
   also carry many streams per connection and are pooled for both protocols
   (ADR-0031). TUIC supports TCP, native QUIC datagram UDP, and quic-mode
-  stream UDP (ADR-0036).
+  stream UDP (ADR-0036). Hysteria2 supports HTTP/3 authentication, TCP, UDP,
+  static-string masquerade, and a bounded Brutal-compatible controller
+  (ADR-0037).
 - **Routing:** exact, suffix, keyword, and injected domain sets; IP CIDR and
   injected IP sets; destination port and port ranges; network; inbound tag;
   and injected process identity.
 - **Limits:** global connection cap plus handshake, idle, and half-close
   timeouts.
-- **Metrics:** connection, HTTP/2 stream, byte, timeout, UDP-session,
-  health-probe, and DNS counters with an optional `MetricsSink`.
+- **Metrics:** connection, HTTP/2/TUIC/Hysteria2 stream, byte, timeout,
+  UDP-session, health-probe, and DNS counters with an optional `MetricsSink`.
 - **DNS (`dns` feature, off by default):** a bounded TTL cache, UDP/TCP/DoT/DoH
   upstreams, explicit fallback, and an injectable resolver.
 
