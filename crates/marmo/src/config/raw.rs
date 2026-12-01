@@ -4,8 +4,9 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use super::{
-    ConfigError, CongestionControl, Dns, HealthCheck, InboundTls, Limits, MAX_CONFIG_BYTES,
-    Process, Route, Sniffing, Strategy, StreamTransport, Tls, UdpRelayMode, VmessSecurity,
+    Bandwidth, ConfigError, CongestionControl, Dns, HealthCheck, Hysteria2Congestion, InboundTls,
+    Limits, MAX_CONFIG_BYTES, Masquerade, Process, Route, Sniffing, Strategy, StreamTransport, Tls,
+    UdpRelayMode, VmessSecurity,
 };
 
 /// The strict JSON document.
@@ -76,6 +77,18 @@ pub(crate) struct RawInbound {
     /// TUIC heartbeat interval.
     #[serde(default)]
     pub heartbeat_s: Option<u16>,
+    /// Hysteria2 congestion controller.
+    #[serde(default)]
+    pub congestion: Option<Hysteria2Congestion>,
+    /// Hysteria2 bandwidth policy.
+    #[serde(default)]
+    pub bandwidth: Option<Bandwidth>,
+    /// Hysteria2 UDP relay switch.
+    #[serde(default)]
+    pub udp: Option<bool>,
+    /// Hysteria2 static masquerade response.
+    #[serde(default)]
+    pub masquerade: Option<Masquerade>,
 }
 
 impl Drop for RawInbound {
@@ -103,6 +116,8 @@ pub(crate) enum RawInboundProtocol {
     Trojan,
     /// TUIC v5.
     Tuic,
+    /// Hysteria2.
+    Hysteria2,
     /// VLESS.
     Vless,
     /// VMess AEAD.
@@ -165,6 +180,18 @@ pub(crate) struct RawOutbound {
     /// TUIC heartbeat interval.
     #[serde(default)]
     pub heartbeat_s: Option<u16>,
+    /// Hysteria2 congestion controller.
+    #[serde(default)]
+    pub congestion: Option<Hysteria2Congestion>,
+    /// Hysteria2 bandwidth policy.
+    #[serde(default)]
+    pub bandwidth: Option<Bandwidth>,
+    /// Hysteria2 UDP relay switch.
+    #[serde(default)]
+    pub udp: Option<bool>,
+    /// Hysteria2 static masquerade response.
+    #[serde(default)]
+    pub masquerade: Option<Masquerade>,
 }
 
 impl Drop for RawOutbound {
@@ -194,6 +221,8 @@ pub(crate) enum RawOutboundProtocol {
     Trojan,
     /// TUIC v5.
     Tuic,
+    /// Hysteria2.
+    Hysteria2,
     /// VLESS.
     Vless,
     /// VMess AEAD.

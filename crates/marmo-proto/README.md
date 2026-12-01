@@ -16,6 +16,7 @@ panicking. That is what makes each codec fuzzable in isolation.
 | `shadowsocks` | Shadowsocks 2022 AEAD seal/open, key derivation, address codec, UDP packets, replay window |
 | `trojan` | Password hash, request header, and UDP frames |
 | `tuic` | TUIC v5 commands, addresses, authentication message, and UDP fragments |
+| `hysteria2` | Hysteria2 TCP request/response and UDP datagram framing |
 | `vless` | UUID, request and response headers, UoT frames, and address codec |
 | `vmess` | AEAD request/response headers, chunk framing, and key schedule |
 | `mux` | Mux.Cool metadata and frame headers for VMess and VLESS |

@@ -2,6 +2,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
@@ -12,8 +13,8 @@ use tokio::time::timeout;
 use super::connection::QuicConnection;
 use super::{
     DEFAULT_HANDSHAKE_TIMEOUT, INCOMING_BUFFER, INCOMING_BUFFER_TOTAL, MAX_QUIC_CONNECTIONS,
-    MAX_QUIC_INCOMING, QuicClientOptions, QuicError, QuicServerOptions, transport_config,
-    validate_alpn, verify_alpn,
+    MAX_QUIC_INCOMING, QuicClientOptions, QuicCongestion, QuicError, QuicServerOptions,
+    transport_config, validate_alpn, verify_alpn,
 };
 use crate::tls::{self, TlsClientOptions, TlsServerOptions};
 
@@ -35,6 +36,7 @@ pub struct QuicClientEndpoint {
     alpn: Vec<Vec<u8>>,
     handshake_timeout: Duration,
     connections: Arc<Semaphore>,
+    brutal: Option<Arc<AtomicU64>>,
 }
 
 impl QuicClientEndpoint {
@@ -55,8 +57,13 @@ impl QuicClientEndpoint {
         })?;
         let crypto = QuicClientConfig::try_from(tls)
             .map_err(|error| QuicError::Config(error.to_string()))?;
+        let brutal = brutal_rate(options.congestion, options.brutal_rate.clone());
         let mut config = ClientConfig::new(Arc::new(crypto));
-        config.transport_config(transport_config(options.idle_timeout, options.congestion)?);
+        config.transport_config(transport_config(
+            options.idle_timeout,
+            options.congestion,
+            brutal.clone(),
+        )?);
 
         let mut endpoint = Endpoint::client(local).map_err(QuicError::Bind)?;
         endpoint.set_default_client_config(config);
@@ -70,6 +77,7 @@ impl QuicClientEndpoint {
                 .collect(),
             handshake_timeout: handshake_timeout(options.handshake_timeout)?,
             connections: Arc::new(Semaphore::new(MAX_QUIC_CONNECTIONS)),
+            brutal,
         })
     }
 
@@ -90,7 +98,11 @@ impl QuicClientEndpoint {
             .map_err(|_| QuicError::Timeout)?
             .map_err(|error| QuicError::Handshake(error.to_string()))?;
         verify_alpn(&connection, &self.alpn)?;
-        Ok(QuicConnection::new(connection, Some(permit)))
+        Ok(QuicConnection::new(
+            connection,
+            Some(permit),
+            self.brutal.clone(),
+        ))
     }
 
     /// The bound UDP address.
@@ -127,6 +139,7 @@ pub struct QuicServerEndpoint {
     alpn: Vec<Vec<u8>>,
     handshake_timeout: Duration,
     connections: Arc<Semaphore>,
+    brutal: Option<Arc<AtomicU64>>,
 }
 
 impl QuicServerEndpoint {
@@ -154,9 +167,14 @@ impl QuicServerEndpoint {
         })?;
         let crypto = QuicServerConfig::try_from(tls)
             .map_err(|error| QuicError::Config(error.to_string()))?;
+        let brutal = brutal_rate(options.congestion, options.brutal_rate.clone());
         let mut config = ServerConfig::with_crypto(Arc::new(crypto));
         config
-            .transport_config(transport_config(options.idle_timeout, options.congestion)?)
+            .transport_config(transport_config(
+                options.idle_timeout,
+                options.congestion,
+                brutal.clone(),
+            )?)
             .max_incoming(MAX_QUIC_INCOMING)
             .incoming_buffer_size(INCOMING_BUFFER)
             .incoming_buffer_size_total(INCOMING_BUFFER_TOTAL);
@@ -171,6 +189,7 @@ impl QuicServerEndpoint {
                 .collect(),
             handshake_timeout: handshake_timeout(options.handshake_timeout)?,
             connections: Arc::new(Semaphore::new(max_connections)),
+            brutal,
         })
     }
 
@@ -200,7 +219,11 @@ impl QuicServerEndpoint {
             .map_err(|_| QuicError::Timeout)?
             .map_err(|error| QuicError::Handshake(error.to_string()))?;
         verify_alpn(&connection, &self.alpn)?;
-        Ok(QuicConnection::new(connection, Some(permit)))
+        Ok(QuicConnection::new(
+            connection,
+            Some(permit),
+            self.brutal.clone(),
+        ))
     }
 
     /// The bound UDP address.
@@ -237,4 +260,11 @@ fn handshake_timeout(value: Option<Duration>) -> Result<Duration, QuicError> {
         ));
     }
     Ok(value)
+}
+
+fn brutal_rate(
+    congestion: Option<QuicCongestion>, rate: Option<Arc<AtomicU64>>,
+) -> Option<Arc<AtomicU64>> {
+    (congestion == Some(QuicCongestion::Brutal))
+        .then(|| rate.unwrap_or_else(|| Arc::new(AtomicU64::new(0))))
 }

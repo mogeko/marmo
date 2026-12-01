@@ -77,15 +77,16 @@ Everything else is post-1.0 work (§19):
 | Current | Future |
 | --- | --- |
 | SOCKS5 CONNECT + UDP ASSOCIATE inbound | — |
-| HTTP CONNECT + forward inbound | Hysteria2 |
+| HTTP CONNECT + forward inbound | — |
 | HTTP CONNECT outbound | gRPC and XHTTP transports |
 | Shadowsocks 2022 TCP/UDP | — |
 | Trojan inbound/outbound (TLS, TCP/UDP, fallback) | — |
 | VLESS inbound/outbound (TCP/TLS/WS/H2, TCP/UoT/XUDP, Mux.Cool) | — |
 | VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2) | — |
 | TLS 1.3 client/server, ALPN, mTLS | `http_head` probes, jitter, backoff |
-| QUIC endpoint, stream, and datagram adapters (`quinn`) | Hysteria2 over them |
+| QUIC endpoint, stream, and datagram adapters (`quinn`) | XHTTP `h3` later |
 | TUIC v5 inbound/outbound over QUIC | TUIC multi-user and connection pooling (P3-7/P3-8) |
+| Hysteria2 inbound/outbound over QUIC | Brutal parity, Salamander, multi-user, injected masquerade (P3-9..P3-12) |
 | manual/RR/random/fallback/least-latency, TCP probes, root-level H2 pooling | — |
 | domain/suffix/keyword/CIDR/port/range/inbound rules; injected domain/IP sets | TUN, transparent proxying |
 | process rules via an injected `ProcessResolver` | Windows-specific process matching |
@@ -147,7 +148,7 @@ flavors; no design decision may assume a work-stealing scheduler.
 | --- | --- | --- | --- |
 | core | `marmo` | limits, errors, metrics, config | protocols, sockets |
 | net | `marmo-net` | addresses, endpoints, network | proxy protocols |
-| transport | `marmo-transport` | stream/datagram adapters: TLS, WebSocket, HTTP/2, QUIC, relay | routing, config |
+| transport | `marmo-transport` | stream/datagram adapters: TLS, WebSocket, HTTP/2, HTTP/3 auth, QUIC, relay | routing, config |
 | protocol | `marmo-proto` | wire codecs (header encode/decode, auth, per-connection state) | routing, config, listeners |
 | inbound | `marmo` | accept loops, protocol handshakes, connection metadata | outbound selection |
 | outbound | `marmo` | dialers, protocol handshakes, groups, health checks | inbound parsing |
@@ -268,7 +269,7 @@ than `quinn`'s defaults: four client connections per endpoint, 64 streams per
 direction per connection, 30 s idle, 256 KiB stream and 1 MiB connection
 windows, 256 KiB datagram buffers, and a 64-entry server incoming queue with a
 1 MiB total handshake buffer. TUIC implements its protocol framing in `marmo`
-over these primitives; Hysteria2 will do the same, and XHTTP `h3` can reuse the
+over these primitives; Hysteria2 does the same, and XHTTP `h3` can reuse the
 same endpoint.
 
 TUIC v5 is the first protocol over that endpoint (ADR-0036). A TUIC inbound is
@@ -277,6 +278,13 @@ endpoint, and `BoundAddr.network` reports `Udp`. One accepted QUIC connection
 counts against `max_connections`; each TUIC TCP stream and UDP association is
 bounded separately. `tls.alpn` defaults to `h3` when absent, and the
 `congestion_control` option selects CUBIC, NewReno, or BBR.
+
+Hysteria2 authenticates with one HTTP/3 `POST /auth` request through the
+`marmo-transport::h3` adapter (`h3` + `h3-quinn`), keeps the HTTP/3 state alive
+while the same QUIC connection carries TCP streams and datagrams, and falls
+back to a static string or 404 for unauthenticated requests. Its `congestion`
+option adds a bounded fixed-rate Brutal-compatible controller on top of BBR,
+CUBIC, and NewReno.
 
 `Dialer` and `Transport` are builders, not per-operation vtables. A stream
 layer implements `Layer` once; the stack is composed at startup and the hot
@@ -431,6 +439,10 @@ stream is reset without closing the shared connection (ADR-0031).
   streams. An authenticated direct association uses a full-cone socket that
   accepts replies from any source, while routed outbounds keep their own source
   policy. Fragments are reassembled under fixed count, size, and timeout bounds.
+- Hysteria2 uses a per-connection UDP session table capped at 128 sessions.
+  Session IDs are 32-bit and carried in QUIC datagrams; fragments are bounded
+  to 64 per packet, 64 KiB of reassembly, 5 s, and 64 incomplete packets. An
+  authenticated direct session uses the same bounded full-cone socket as TUIC.
 - SOCKS5, Trojan, VLESS, VMess, and Mux.Cool UDP associations are per-stream
   rather than table entries. Routing runs per datagram; the first accepted
   datagram selects the outbound tag, and later datagrams that select a
@@ -563,12 +575,14 @@ and interop suite. `Future` means it is not part of the current release.
 | VLESS | TCP/TLS/WS/H2 | yes | yes | yes | yes | supported |
 | VMess | TCP/TLS/WS/H2 | yes | yes | yes | yes | supported |
 | TUIC | QUIC | yes | yes | yes | yes | supported |
-| Hysteria2 | QUIC + TLS | — | — | — | — | future |
+| Hysteria2 | QUIC + TLS | yes | yes | yes | yes | supported |
 
 The QUIC endpoint, stream, and datagram adapter is implemented and tested
 (ADR-0035). TUIC v5 uses it for TCP, native UDP, and quic-mode UDP (ADR-0036);
 TUIC multi-user and connection pooling are follow-ups (P3-7/P3-8). Hysteria2
-remains future.
+uses HTTP/3 authentication and QUIC datagrams (ADR-0037); Brutal parity,
+Salamander, multi-user authentication, and the injected masquerade provider are
+follow-ups (P3-9..P3-12).
 
 VLESS supports TCP, simple UoT, and XUDP over TCP, TLS, WebSocket, and HTTP/2,
 with the strict `transport` object of ADR-0016. Its inbound terminates full
@@ -596,7 +610,9 @@ the same inbound stream budget and outbound HTTP/2 pool as VLESS (ADR-0031).
 | HTTP/1.1 | `httparse` (+ `hyper` only if needed) | the inbound is minimal; no general server |
 | IDN | `idna` | RFC 3492/UTS-46 canonical form for domains and rules |
 | VMess crypto | `md-5`, `sha3`, `hmac`, `chacha20poly1305` | CmdKey, SHAKE128 masks, HMAC KDF, ChaCha body |
-| QUIC | `quinn` | root endpoint, streams, datagrams; CUBIC/NewReno/BBR; default features off (ADR-0035, ADR-0036) |
+| QUIC | `quinn` | root endpoint, streams, datagrams; CUBIC/NewReno/BBR/Brutal approximation; default features off (ADR-0035, ADR-0036, ADR-0037) |
+| QUIC controller internals | `quinn-proto` | `RttEstimator` and controller trait for Brutal; default features off |
+| HTTP/3 auth | `h3`, `h3-quinn` | Hysteria2 HTTP/3 request/response (ADR-0037) |
 | DNS (`dns` feature) | `hickory-resolver` | UDP, TCP, DoT, DoH, TTL cache |
 | Config | `serde`, `serde_json`, `serde_path_to_error` | strict parsing, path-aware errors |
 | Errors | `thiserror` | typed errors; `anyhow` only in examples/tests |
@@ -610,9 +626,9 @@ the same inbound stream budget and outbound HTTP/2 pool as VLESS (ADR-0031).
 
 Rules:
 
-- **No forked TLS, HTTP/2, WebSocket, or QUIC.** When a needed capability is
-  missing upstream, pin a newer version; do not fork a transport into this
-  repository.
+- **No forked TLS, HTTP/2, HTTP/3, WebSocket, or QUIC.** When a needed
+  capability is missing upstream, pin a newer version; do not fork a transport
+  into this repository.
 - **The `dns` feature is a capability gate.** It is off by default and enables
   the DNS subsystem and `hickory-resolver`; it does not select a backend or a
   transport implementation. There is no runtime fallback when it is disabled:
@@ -901,6 +917,9 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
   full-cone replies, bad credentials, authentication timeout, and config
   validation. The TUIC codec has a fuzz target in the CI smoke; reference
   interop is recorded in `docs/protocols/interop.md`.
+- Hysteria2 tests cover HTTP/3 auth success and failure, static masquerade,
+  TCP, UDP, fragmentation, and config validation. The Hysteria2 codec has a
+  fuzz target; reference interop is recorded in `docs/protocols/interop.md`.
 - `proptest` covers config, endpoint, and routing boundaries.
   `cargo-fuzz` covers every `marmo-proto` decoder, including Mux.Cool metadata
   (nightly only); the Mux.Cool frame reader is covered by unit tests rather
@@ -925,9 +944,9 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
 - Counters currently cover accepted/active/rejected/closed connections,
   task panics, HTTP/2 stream accepted/active/rejected/closed, bytes per
   direction, handshake and relay timeouts, UDP sessions, health
-  probes/failures, DNS queries/cache hits/fallbacks/failures, and TUIC stream
-  and UDP-association counters. Rule-hit and dropped-datagram counters are
-  planned with P5-4.
+  probes/failures, DNS queries/cache hits/fallbacks/failures, and TUIC and
+  Hysteria2 stream/UDP-session counters. Rule-hit and dropped-datagram counters
+  are planned with P5-4.
 - Optional `MetricsSink` for embedders; no Prometheus dependency in the core.
 - The library records no payloads, credentials, SNI, or DNS query names. A
   `MetricsSink` implementation is trusted embedder code and must preserve the
@@ -953,6 +972,11 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
 - TUIC's full-cone direct path accepts UDP replies from any source for an
   authenticated association. This is the intended protocol behavior, bounded by
   the association and destination caps; routed outbounds keep source filtering.
+- Hysteria2 authentication is one HTTP/3 request with a constant-time
+  credential comparison; proxy streams/datagrams are refused until it
+  succeeds. Static masquerade content is inline and bounded, and HTTP/3 field
+  sections/headers are bounded by the adapter. The full-cone direct policy is
+  the same as TUIC.
 - DNS answers are untrusted input. The resolver bounds the address list,
   in-flight queries, cache entries, and the total deadline; TLS verification
   uses the platform store or an explicit inline CA, and plaintext fallback is
@@ -991,6 +1015,9 @@ The current release line is `0.0.4`. The dependency-ordered work list is in
 | Ecosystem churn in `rustls`/`quinn`/`h2` | adapters isolate versions; pin minor ranges |
 | TUIC full-cone direct replies | only authenticated associations; 128 associations and 128 destinations per association; routed outbounds keep source filtering |
 | TUIC single-connection ceiling | 64/64 stream bound; P3-8 adds bounded connection pooling |
+| Hysteria2 HTTP/3 dependency and handoff | h3/h3-quinn adapter is isolated; a handoff test proves the QUIC connection survives auth |
+| Hysteria2 Brutal approximation | fixed-rate window is documented as approximate; P3-9 tracks quic-go parity |
+| Hysteria2 masquerade fingerprinting | static string or 404 in P3-4; P3-12 adds injected file/proxy content |
 | DNS dependency churn and MSRV | `hickory-resolver` 0.26.3 is pinned and feature-gated; ADR-0030 records the MSRV bump and review |
 | External audit | accepted risk for the 0.x line; revisit before a 1.0 production-readiness claim or an embedder requirement |
 
@@ -999,11 +1026,11 @@ Open questions:
 - Whether a second runtime is required by an actual embedder (revisit ADR-0017
   only with a named embedder and a budget).
 - Whether to publish crates individually or only `marmo` at 1.0.
-- Whether Hysteria2's Brutal controller fits `quinn`'s controller trait.
+- Whether the fixed-rate Brutal approximation is sufficient for Hysteria2 deployments (P3-9).
 
 ## 21. Decision index
 
-Current decisions are ADR-0017 through ADR-0036. Historical decisions from the
+Current decisions are ADR-0017 through ADR-0037. Historical decisions from the
 initial implementation are ADR-0001 through ADR-0016 and remain in
 [`docs/decisions/`](decisions/README.md); their bodies are unchanged.
 
@@ -1029,3 +1056,4 @@ initial implementation are ADR-0001 through ADR-0016 and remain in
 | [0034](decisions/0034-http1-single-request-policy.md) | HTTP/1 single-request forwarding policy | Accepted |
 | [0035](decisions/0035-quic-endpoint-boundary.md) | QUIC endpoint boundary and `quinn` adapter | Accepted |
 | [0036](decisions/0036-tuic-v5.md) | TUIC v5 inbound and outbound | Accepted |
+| [0037](decisions/0037-hysteria2.md) | Hysteria2 inbound and outbound | Accepted |

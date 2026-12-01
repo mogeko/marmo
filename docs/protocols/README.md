@@ -33,6 +33,7 @@ Rules:
 | [socks5.md](socks5.md) | Live: RFC 1928 CONNECT/UDP, fixtures, bounds, interop |
 | [trojan.md](trojan.md) | Live: TLS framing, UDP, fallback, interop |
 | [tuic.md](tuic.md) | Live: TUIC v5 auth, TCP/UDP framing, fragmentation, bounds |
+| [hysteria2.md](hysteria2.md) | Live: HTTP/3 auth, TCP/UDP framing, masquerade, bounds |
 | [vless.md](vless.md) | Live: TCP/UoT/XUDP/Mux.Cool framing, transport object, limits |
 | [vmess.md](vmess.md) | Live: AEAD schedule, chunks, UDP, Mux.Cool, interop |
 

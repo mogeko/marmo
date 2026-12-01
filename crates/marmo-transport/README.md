@@ -16,6 +16,7 @@ copies over [`BoxStream`].
 | `tls` | TLS 1.3 client and server on `rustls` with platform verification |
 | `ws` | WebSocket client and server on `ws-net`, including permessage-deflate |
 | `h2` | HTTP/2 client and server on `h2` |
+| `h3` | Minimal HTTP/3 request adapter for Hysteria2 authentication |
 | `quic` | QUIC endpoint, stream, and datagram adapters on `quinn` |
 | `relay` | Bidirectional copy with byte counters, idle deadline, and half-close grace |
 

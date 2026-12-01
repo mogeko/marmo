@@ -2,6 +2,7 @@
 
 pub(crate) mod h2;
 pub(crate) mod http;
+pub(crate) mod hysteria2;
 pub(crate) mod mux;
 pub(crate) mod shadowsocks;
 pub(crate) mod shadowsocks_udp;

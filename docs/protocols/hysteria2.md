@@ -1,0 +1,116 @@
+# Hysteria2
+
+- Source: [`HyNetworks/hysteria/PROTOCOL.md`](https://github.com/HyNetworks/hysteria/blob/master/PROTOCOL.md),
+  Hysteria 2.0.0 / protocol v4, consulted 2026-12-01.
+- Transport: QUIC (RFC 9000) with the unreliable datagram extension.
+- Scope: Hysteria2 only. Hysteria1, Salamander, port hopping, ACLs, sniffing,
+  and an in-library file/reverse-proxy masquerade are not part of P3-4.
+
+## Authentication
+
+The client sends one HTTP/3 request after the QUIC/TLS handshake:
+
+```text
+:method POST
+:path /auth
+:host hysteria
+Hysteria-Auth: <credential>
+Hysteria-CC-RX: <bytes per second>
+Hysteria-Padding: <opaque>
+```
+
+A successful server response is:
+
+```text
+:status 233 HyOK
+Hysteria-UDP: true|false
+Hysteria-CC-RX: <uint|auto>
+Hysteria-Padding: <opaque>
+```
+
+The password is compared in constant time. A failed authentication receives
+the configured static-string masquerade response, or `404` when none is
+configured. The HTTP/3 state is kept alive while the same QUIC connection
+carries proxy traffic.
+
+## TCP
+
+A TCP relay uses one bidirectional QUIC stream:
+
+```text
+varint 0x401 | varint address length | address | varint padding length | padding
+```
+
+`address` is UTF-8 `host:port`. The server replies with:
+
+```text
+status u8 | varint message length | message | varint padding length | padding
+```
+
+Status `0x00` means OK and is followed by relayed bytes; `0x01` is an error.
+Address and padding are bounded at 512 and 1024 bytes; messages at 1024 bytes.
+
+## UDP
+
+UDP packets travel in QUIC datagrams:
+
+```text
+Session ID u32 | Packet ID u16 | Fragment ID u8 | Fragment Count u8 |
+Address length varint | Address string | Payload
+```
+
+- Session IDs are client-chosen and scoped to one QUIC connection.
+- Fragment count is 1–64; all fragments share a Packet ID.
+- The server uses one session socket per Session ID; replies carry the source
+  address and use the same session ID.
+- No explicit close frame exists; sessions expire by idle timeout.
+- An authenticated direct session uses a bounded full-cone socket; routed
+  outbounds retain their own source filtering.
+
+## Congestion
+
+The client sends its receive rate in `Hysteria-CC-RX`; the server may return
+its own receive rate, `0`, or `auto`. marmo supports BBR, CUBIC, NewReno, and a
+fixed-rate Brutal-compatible controller. The Brutal controller computes its
+window from `rate × SRTT`, ignores loss, and is updated after authentication.
+It is an approximation of quic-go's separate pacer and loss compensation;
+exact pacing parity is P3-9.
+
+## Bounds
+
+| Bound | Value |
+| --- | --- |
+| Address string | 512 bytes |
+| TCP padding | 1024 bytes |
+| TCP response message | 1024 bytes |
+| UDP sessions | 128 per connection |
+| UDP fragments | 64 |
+| Reassembled UDP payload | 65,535 bytes |
+| Incomplete reassemblies | 64 per connection |
+| Reassembly timeout | 5 s |
+| Queued UDP packets | 16 per session |
+| TCP streams | 64 per connection plus the instance budget |
+
+## Masquerade
+
+P3-4 supports an inline static response:
+
+```json
+"masquerade": {
+  "type": "string",
+  "content": "hello",
+  "status_code": 200,
+  "headers": { "content-type": "text/plain" }
+}
+```
+
+Content is at most 64 KiB, status is 100–599, and headers are bounded (16
+entries, name ≤64 bytes, value ≤1024 bytes). No file or upstream proxy is
+accessed by the library. P3-12 adds an injected provider for embedder-owned
+content.
+
+## Interop
+
+Loopback tests cover HTTP/3 auth success and failure, static masquerade, TCP,
+UDP, and fragmentation. Reference interop is recorded in
+[`interop.md`](interop.md); it is not a CI job.

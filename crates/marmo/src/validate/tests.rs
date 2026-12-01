@@ -191,6 +191,49 @@ fn validates_tuic() {
 }
 
 #[test]
+fn validates_hysteria2() {
+    let good_inbound = r#"{"inbounds":[{
+            "tag":"hy","protocol":"hysteria2","listen":"127.0.0.1:443",
+            "password":"secret","congestion":"brutal","udp":true,
+            "masquerade":{"type":"string","content":"hello","status_code":200},
+            "tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----","alpn":["h3"]}
+        }]}"#;
+    assert!(parse(good_inbound).is_ok());
+
+    let missing_tls = r#"{"inbounds":[{
+            "tag":"hy","protocol":"hysteria2","listen":"127.0.0.1:443","password":"secret"
+        }]}"#;
+    assert_path(error(missing_tls), "inbounds[0].tls");
+
+    let bad_masquerade = r#"{"inbounds":[{
+            "tag":"hy","protocol":"hysteria2","listen":"127.0.0.1:443","password":"secret",
+            "masquerade":{"type":"string","status_code":99},
+            "tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"}
+        }]}"#;
+    assert_path(error(bad_masquerade), "inbounds[0].masquerade.status_code");
+
+    let good_outbound = r#"{"outbounds":[{
+            "tag":"hy","protocol":"hysteria2","server":"proxy.example:443","password":"secret",
+            "congestion":"bbr","bandwidth":{"up_bps":1000,"down_bps":2000},
+            "tls":{"alpn":["h3"]}
+        }]}"#;
+    assert!(parse(good_outbound).is_ok());
+
+    let brutal_without_bandwidth = r#"{"outbounds":[{
+            "tag":"hy","protocol":"hysteria2","server":"proxy.example:443","password":"secret",
+            "congestion":"brutal","tls":{"alpn":["h3"]}
+        }]}"#;
+    assert_path(error(brutal_without_bandwidth), "outbounds[0].bandwidth");
+
+    let tuic_field_on_hysteria2 = r#"{"inbounds":[{
+            "tag":"hy","protocol":"hysteria2","listen":"127.0.0.1:443","password":"secret",
+            "congestion_control":"bbr",
+            "tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"}
+        }]}"#;
+    assert_path(error(tuic_field_on_hysteria2), "inbounds[0]");
+}
+
+#[test]
 fn validates_vless_inbound() {
     let good = r#"{"inbounds":[{
             "tag":"vl","protocol":"vless","listen":"127.0.0.1:443",

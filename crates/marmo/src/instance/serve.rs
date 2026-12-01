@@ -340,7 +340,7 @@ async fn serve_tcp_inbound(
                             )
                             .await;
                         }
-                        InboundKind::Tuic { .. } => {}
+                        InboundKind::Tuic { .. } | InboundKind::Hysteria2 { .. } => {}
                         InboundKind::Vless { uuid, layers, h2 } => {
                             if let Some(options) = h2 {
                                 inbound::vless::serve_h2(
@@ -427,14 +427,6 @@ async fn serve_quic_inbound(
     tag: Arc<str>, kind: InboundKind, endpoint: marmo_transport::quic::QuicServerEndpoint,
     sniffing: Option<Policy>, context: Arc<Context>,
 ) -> Result<(), ServeError> {
-    let InboundKind::Tuic {
-        user, auth_timeout, ..
-    } = kind
-    else {
-        return Err(ServeError::Task(
-            "non-TUIC inbound used a QUIC listener".into(),
-        ));
-    };
     let token = context.supervisor.token();
     let mut connections = JoinSet::new();
     let mut reap = interval(Duration::from_secs(1));
@@ -456,24 +448,52 @@ async fn serve_quic_inbound(
                         continue;
                     };
                     context.metrics.record(MetricEvent::ConnectionAccepted);
-                    let tag = Arc::clone(&tag);
-                    let user = Arc::clone(&user);
+                    let task_tag = Arc::clone(&tag);
                     let task_context = Arc::clone(&context);
                     let guard = ConnectionGuard(Arc::clone(&context.metrics));
                     let connection_token = token.child_token();
+                    let connection_kind = kind.clone();
                     let _ = connections.spawn_on(async move {
                         let _permit = permit;
                         let _guard = guard;
-                        inbound::tuic::serve_connection(
-                            connection,
-                            task_context,
-                            tag,
-                            user,
-                            auth_timeout,
-                            sniffing,
-                            connection_token,
-                        )
-                        .await;
+                        match connection_kind {
+                            InboundKind::Tuic {
+                                user,
+                                auth_timeout,
+                                ..
+                            } => {
+                                inbound::tuic::serve_connection(
+                                    connection,
+                                    task_context,
+                                    task_tag,
+                                    user,
+                                    auth_timeout,
+                                    sniffing,
+                                    connection_token,
+                                )
+                                .await;
+                            }
+                            InboundKind::Hysteria2 {
+                                password,
+                                udp,
+                                masquerade,
+                                brutal_rate,
+                                ..
+                            } => {
+                                inbound::hysteria2::serve_connection(
+                                    connection,
+                                    task_context,
+                                    task_tag,
+                                    password,
+                                    udp,
+                                    masquerade,
+                                    brutal_rate,
+                                    connection_token,
+                                )
+                                .await;
+                            }
+                            _ => {}
+                        }
                     }, &runtime);
                 }
                 Err(marmo_transport::quic::QuicError::ConnectionLimit) => {

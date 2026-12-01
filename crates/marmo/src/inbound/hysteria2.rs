@@ -1,0 +1,452 @@
+//! Hysteria2 inbound: HTTP/3 authentication, TCP streams, and UDP datagrams.
+
+use std::collections::HashMap;
+use std::io;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use http::{HeaderName, HeaderValue, StatusCode};
+use marmo_net::{Endpoint, Network};
+use marmo_proto::hysteria2::{
+    MAX_FRAGMENTS, MAX_UDP_PAYLOAD, TCP_STATUS_ERROR, TCP_STATUS_OK, UdpMessage, auth_matches,
+    decode_udp_message, encode_tcp_response, encode_udp_message,
+};
+use marmo_transport::h3::{self, H3Reply, H3Response};
+use marmo_transport::quic::{QuicConnection, QuicStream};
+use tokio::io::AsyncWriteExt;
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
+
+use crate::config::Masquerade;
+use crate::deadline::Deadline;
+use crate::hysteria2::read_tcp_request;
+use crate::instance::Context;
+use crate::metrics::MetricEvent;
+use crate::outbound::datagram::{BoxDatagram, DatagramError, DirectDatagram};
+use crate::routing::{Action, Metadata};
+
+const MAX_ASSOCIATIONS: usize = 128;
+const ASSOCIATION_QUEUE: usize = 16;
+const MAX_INCOMPLETE: usize = 64;
+const REASSEMBLY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Serves one authenticated Hysteria2 QUIC connection.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn serve_connection(
+    connection: QuicConnection, context: Arc<Context>, inbound: Arc<str>,
+    password: Arc<crate::config::SecretString>, udp: bool, masquerade: Option<Masquerade>,
+    brutal_rate: Arc<AtomicU64>, token: CancellationToken,
+) {
+    let authenticated = Arc::new(AtomicBool::new(false));
+    let auth = {
+        let authenticated = Arc::clone(&authenticated);
+        let password = password.expose().to_owned();
+        let masquerade = masquerade.clone();
+        let rate_connection = connection.clone();
+        let brutal_rate = Arc::clone(&brutal_rate);
+        move |request: &http::Request<()>| {
+            let success = request.uri().path() == "/auth"
+                && request
+                    .headers()
+                    .get("hysteria-auth")
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|value| auth_matches(&password, value));
+            if success {
+                authenticated.store(true, Ordering::Release);
+                if let Some(rate) = request
+                    .headers()
+                    .get("hysteria-cc-rx")
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.parse::<u64>().ok())
+                {
+                    brutal_rate.store(rate, Ordering::Relaxed);
+                    rate_connection.set_bandwidth(rate);
+                }
+                H3Reply::empty(
+                    http::Response::builder()
+                        .status(StatusCode::from_u16(233).expect("233"))
+                        .header("hysteria-udp", if udp { "true" } else { "false" })
+                        .header("hysteria-cc-rx", "auto")
+                        .body(())
+                        .expect("response"),
+                )
+            } else {
+                masquerade_reply(masquerade.as_ref())
+            }
+        }
+    };
+    let guard = match timeout(
+        context.limits.handshake_timeout,
+        h3::serve(connection.clone(), auth),
+    )
+    .await
+    {
+        Ok(Ok(guard)) => guard,
+        Ok(Err(_)) | Err(_) => {
+            context.metrics.record(MetricEvent::HandshakeTimeout);
+            connection.close(0, b"HTTP/3 authentication failed");
+            return;
+        }
+    };
+    if !authenticated.load(Ordering::Acquire) {
+        // Keep the HTTP/3 state long enough for the masquerade response to
+        // reach the peer; dropping the guard closes the QUIC connection.
+        let _ = timeout(Duration::from_secs(2), connection.wait_closed()).await;
+        drop(guard);
+        return;
+    }
+
+    let source = Endpoint::from(connection.remote_address());
+    let state = Arc::new(ConnectionState::default());
+    let mut tasks = JoinSet::new();
+    loop {
+        tokio::select! {
+            _ = token.cancelled() => break,
+            stream = connection.accept_bi() => {
+                let Ok(stream) = stream else { break };
+                let Some(permit) = context.supervisor.try_acquire_stream() else {
+                    context.metrics.record(MetricEvent::Hysteria2StreamRejected);
+                    continue;
+                };
+                context.metrics.record(MetricEvent::Hysteria2StreamAccepted);
+                let guard = Hysteria2StreamGuard(Arc::clone(&context.metrics));
+                let context = Arc::clone(&context);
+                let inbound = Arc::clone(&inbound);
+                let source = source.clone();
+                let stream_token = token.child_token();
+                let deadline = Deadline::after(
+                    context.limits.handshake_timeout,
+                    Arc::clone(&context.metrics),
+                );
+                let _ = tasks.spawn(async move {
+                    let _permit = permit;
+                    let _guard = guard;
+                    handle_tcp(stream, context, inbound, source, deadline, stream_token).await;
+                });
+            }
+            datagram = connection.read_datagram() => {
+                let Ok(datagram) = datagram else { break };
+                if !udp {
+                    continue;
+                }
+                state.handle_datagram(
+                    &connection,
+                    &context,
+                    &inbound,
+                    &source,
+                    &token,
+                    datagram,
+                ).await;
+            }
+        }
+    }
+
+    token.cancel();
+    connection.close(0, b"connection closed");
+    let grace = context.limits.shutdown_grace;
+    let drain = async { while tasks.join_next().await.is_some() {} };
+    if timeout(grace, drain).await.is_err() {
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
+    }
+    drop(guard);
+}
+
+fn masquerade_reply(masquerade: Option<&Masquerade>) -> H3Reply {
+    let Some(masquerade) = masquerade else {
+        let response = http::Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(())
+            .expect("response");
+        return H3Reply::empty(response);
+    };
+    let status = StatusCode::from_u16(masquerade.status_code).unwrap_or(StatusCode::OK);
+    let mut builder = http::Response::builder().status(status);
+    for (name, value) in &masquerade.headers {
+        if let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(value),
+        ) {
+            builder = builder.header(name, value);
+        }
+    }
+    let response: H3Response = builder.body(()).unwrap_or_else(|_| {
+        http::Response::builder()
+            .status(StatusCode::OK)
+            .body(())
+            .expect("response")
+    });
+    H3Reply {
+        response,
+        body: masquerade.content.as_bytes().to_vec(),
+    }
+}
+
+async fn handle_tcp(
+    mut stream: QuicStream, context: Arc<Context>, inbound: Arc<str>, source: Endpoint,
+    deadline: Deadline, token: CancellationToken,
+) {
+    let target = match deadline.run(read_tcp_request(&mut stream)).await {
+        Ok(Ok(target)) => target,
+        Ok(Err(_)) | Err(_) => return,
+    };
+    let metadata = Metadata {
+        network: Network::Tcp,
+        source,
+        destination: target.clone(),
+        domain: target.domain(),
+        inbound: Some(&inbound),
+        process: None,
+    };
+    let action = context.route(metadata).await;
+    let connected = match context.connect(action, &target).await {
+        Ok(connected) => connected,
+        Err(error) => {
+            let response =
+                encode_tcp_response(TCP_STATUS_ERROR, &error.to_string(), &[]).unwrap_or_default();
+            let _ = stream.write_all(&response).await;
+            return;
+        }
+    };
+    let response = encode_tcp_response(TCP_STATUS_OK, "", &[]).unwrap_or_default();
+    if stream.write_all(&response).await.is_err() {
+        return;
+    }
+    context
+        .relay_streams(Box::new(stream), connected.stream, &token)
+        .await;
+}
+
+type AssociationSender = mpsc::Sender<(Endpoint, Vec<u8>)>;
+
+#[derive(Default)]
+struct ConnectionState {
+    associations: Mutex<HashMap<u32, AssociationSender>>,
+    reassemblies: Mutex<HashMap<(u32, u16), Reassembly>>,
+}
+
+impl ConnectionState {
+    async fn handle_datagram(
+        self: &Arc<Self>, connection: &QuicConnection, context: &Arc<Context>, inbound: &Arc<str>,
+        source: &Endpoint, token: &CancellationToken, bytes: Bytes,
+    ) {
+        let Ok(Some(message)) = decode_udp_message(&bytes) else {
+            return;
+        };
+        self.handle_message(connection, context, inbound, source, token, message)
+            .await;
+    }
+
+    async fn handle_message(
+        self: &Arc<Self>, connection: &QuicConnection, context: &Arc<Context>, inbound: &Arc<str>,
+        source: &Endpoint, token: &CancellationToken, message: UdpMessage,
+    ) {
+        let session = message.session_id;
+        let Some((target, payload)) = self.reassemble(message) else {
+            return;
+        };
+        let sender = {
+            let associations = self
+                .associations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            associations.get(&session).cloned()
+        };
+        if let Some(sender) = sender {
+            let _ = sender.try_send((target, payload));
+            return;
+        }
+
+        let metadata = Metadata {
+            network: Network::Udp,
+            source: source.clone(),
+            destination: target.clone(),
+            domain: target.domain(),
+            inbound: Some(inbound),
+            process: None,
+        };
+        let action = context.route(metadata).await;
+        if matches!(action, Action::Reject(_)) {
+            return;
+        }
+        let ipv4 = target.ip().map(|ip| ip.is_ipv4()).unwrap_or(true);
+        let datagram: Option<BoxDatagram> = if matches!(action, Action::Direct) {
+            DirectDatagram::new_any_source(context.dialer.clone(), ipv4)
+                .await
+                .ok()
+                .map(|datagram| Box::new(datagram) as BoxDatagram)
+        } else {
+            context
+                .udp_outbound(action, ipv4, &target)
+                .await
+                .unwrap_or_default()
+        };
+        let Some(datagram) = datagram else {
+            return;
+        };
+        let (sender, receiver) = mpsc::channel(ASSOCIATION_QUEUE);
+        {
+            let mut associations = self
+                .associations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if associations.len() >= MAX_ASSOCIATIONS {
+                return;
+            }
+            associations.insert(session, sender.clone());
+        }
+        context
+            .metrics
+            .record(MetricEvent::Hysteria2AssociationOpened);
+        let connection = connection.clone();
+        let token = token.child_token();
+        let state = Arc::clone(self);
+        drop(tokio::spawn(async move {
+            serve_association(connection, session, datagram, receiver, token).await;
+            state.remove(session);
+        }));
+        let _ = sender.try_send((target, payload));
+    }
+
+    fn reassemble(&self, message: UdpMessage) -> Option<(Endpoint, Vec<u8>)> {
+        if message.fragment_count == 1 {
+            return Some((message.address, message.payload));
+        }
+        let key = (message.session_id, message.packet_id);
+        let mut reassemblies = self
+            .reassemblies
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        reassemblies.retain(|_, value| value.created.elapsed() < REASSEMBLY_TIMEOUT);
+        let entry = reassemblies.entry(key).or_insert_with(|| Reassembly {
+            address: Some(message.address.clone()),
+            total: message.fragment_count,
+            parts: vec![None; usize::from(message.fragment_count)],
+            bytes: 0,
+            created: Instant::now(),
+        });
+        if entry.total != message.fragment_count || message.fragment_id >= entry.total {
+            return None;
+        }
+        let index = usize::from(message.fragment_id);
+        if entry.parts[index].is_some() {
+            return None;
+        }
+        entry.bytes += message.payload.len();
+        if entry.bytes > MAX_UDP_PAYLOAD {
+            reassemblies.remove(&key);
+            return None;
+        }
+        entry.parts[index] = Some(message.payload);
+        if entry.parts.iter().any(Option::is_none) {
+            if reassemblies.len() > MAX_INCOMPLETE {
+                reassemblies.remove(&key);
+            }
+            return None;
+        }
+        let entry = reassemblies.remove(&key)?;
+        let address = entry.address?;
+        let mut payload = Vec::with_capacity(entry.bytes);
+        for part in entry.parts {
+            payload.extend_from_slice(part.as_deref().unwrap_or_default());
+        }
+        Some((address, payload))
+    }
+
+    fn remove(&self, session: u32) {
+        self.associations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&session);
+    }
+}
+
+async fn serve_association(
+    connection: QuicConnection, session: u32, mut datagram: BoxDatagram,
+    mut receiver: mpsc::Receiver<(Endpoint, Vec<u8>)>, token: CancellationToken,
+) {
+    let mut buffer = vec![0_u8; MAX_UDP_PAYLOAD];
+    let mut packet_id = 0_u16;
+    loop {
+        tokio::select! {
+            _ = token.cancelled() => break,
+            request = receiver.recv() => {
+                let Some((target, payload)) = request else { break };
+                if datagram.send_to(&target, &payload).await.is_err() {
+                    break;
+                }
+            }
+            received = datagram.recv_from(&mut buffer) => {
+                match received {
+                    Ok((length, source)) => {
+                        packet_id = packet_id.wrapping_add(1);
+                        if send_reply(&connection, session, packet_id, &source, &buffer[..length])
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(DatagramError::NoReply) => continue,
+                    Err(DatagramError::Io(_)) => break,
+                }
+            }
+        }
+    }
+}
+
+async fn send_reply(
+    connection: &QuicConnection, session: u32, packet_id: u16, source: &Endpoint, payload: &[u8],
+) -> io::Result<()> {
+    let maximum = connection
+        .max_datagram_size()
+        .ok_or_else(|| io::Error::other("QUIC datagrams are not supported"))?;
+    let address = source.to_string();
+    let header = 8 + address.len() + 2;
+    let chunk = maximum.saturating_sub(header).max(1);
+    let total = payload.len().div_ceil(chunk).max(1);
+    if total > usize::from(MAX_FRAGMENTS) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Hysteria2 reply needs too many fragments",
+        ));
+    }
+    for fragment in 0..total {
+        let start = fragment * chunk;
+        let end = (start + chunk).min(payload.len());
+        let message = UdpMessage {
+            session_id: session,
+            packet_id,
+            fragment_id: fragment as u8,
+            fragment_count: total as u8,
+            address: source.clone(),
+            payload: payload[start..end].to_vec(),
+        };
+        let encoded =
+            encode_udp_message(&message).map_err(|error| io::Error::other(error.to_string()))?;
+        connection
+            .send_datagram(Bytes::from(encoded))
+            .map_err(|error| io::Error::other(error.to_string()))?;
+    }
+    Ok(())
+}
+
+struct Reassembly {
+    address: Option<Endpoint>,
+    total: u8,
+    parts: Vec<Option<Vec<u8>>>,
+    bytes: usize,
+    created: Instant,
+}
+
+struct Hysteria2StreamGuard(Arc<crate::metrics::Metrics>);
+
+impl Drop for Hysteria2StreamGuard {
+    fn drop(&mut self) {
+        self.0.record(MetricEvent::Hysteria2StreamClosed);
+    }
+}

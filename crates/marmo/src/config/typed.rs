@@ -7,8 +7,8 @@ use marmo_proto::vless::Uuid;
 use super::raw::{RawConfig, RawInbound, RawInboundProtocol, RawOutbound, RawOutboundProtocol};
 use super::secret::SecretString;
 use super::{
-    ConfigError, ConfigInner, CongestionControl, HealthCheck, InboundTls, Sniffing, Strategy,
-    StreamTransport, Tls, UdpRelayMode, VmessSecurity,
+    Bandwidth, ConfigError, ConfigInner, CongestionControl, HealthCheck, Hysteria2Congestion,
+    InboundTls, Masquerade, Sniffing, Strategy, StreamTransport, Tls, UdpRelayMode, VmessSecurity,
 };
 
 /// A validated inbound listener.
@@ -84,6 +84,23 @@ pub enum Inbound {
         /// Opt-in sniffing policy.
         sniffing: Option<Sniffing>,
     },
+    /// Hysteria2 over QUIC.
+    Hysteria2 {
+        /// Unique, non-empty tag.
+        tag: String,
+        /// Bound UDP listen endpoint.
+        listen: Endpoint,
+        /// Authentication string; redacted and zeroized.
+        password: SecretString,
+        /// TLS termination settings.
+        tls: InboundTls,
+        /// QUIC congestion controller.
+        congestion: Hysteria2Congestion,
+        /// Whether UDP relay is enabled.
+        udp: bool,
+        /// Static HTTP/3 masquerade response.
+        masquerade: Option<Masquerade>,
+    },
     /// VLESS over TLS.
     Vless {
         /// Unique, non-empty tag.
@@ -126,6 +143,7 @@ impl Inbound {
             | Self::Shadowsocks { tag, .. }
             | Self::Trojan { tag, .. }
             | Self::Tuic { tag, .. }
+            | Self::Hysteria2 { tag, .. }
             | Self::Vless { tag, .. }
             | Self::Vmess { tag, .. } => tag,
         }
@@ -140,6 +158,7 @@ impl Inbound {
             | Self::Shadowsocks { listen, .. }
             | Self::Trojan { listen, .. }
             | Self::Tuic { listen, .. }
+            | Self::Hysteria2 { listen, .. }
             | Self::Vless { listen, .. }
             | Self::Vmess { listen, .. } => listen,
         }
@@ -156,6 +175,7 @@ impl Inbound {
             | Self::Tuic { sniffing, .. }
             | Self::Vless { sniffing, .. }
             | Self::Vmess { sniffing, .. } => sniffing.as_ref(),
+            Self::Hysteria2 { .. } => None,
         }
     }
 
@@ -179,6 +199,7 @@ impl Inbound {
             }
             RawInboundProtocol::Trojan => Self::trojan_from_raw(raw, index, tag, listen, sniffing),
             RawInboundProtocol::Tuic => Self::tuic_from_raw(raw, index, tag, listen, sniffing),
+            RawInboundProtocol::Hysteria2 => Self::hysteria2_from_raw(raw, index, tag, listen),
             RawInboundProtocol::Vless => Self::vless_from_raw(raw, index, tag, listen, sniffing),
             RawInboundProtocol::Vmess => Ok(Self::Vmess {
                 tag,
@@ -259,6 +280,27 @@ impl Inbound {
         })
     }
 
+    fn hysteria2_from_raw(
+        raw: &RawInbound, index: usize, tag: String, listen: Endpoint,
+    ) -> Result<Self, ConfigError> {
+        let password = conversion_secret_text(
+            raw.password.as_deref(),
+            format!("inbounds[{index}].password"),
+        )?;
+        let tls = raw.tls.clone().ok_or_else(|| {
+            conversion_error(format!("inbounds[{index}].tls"), "required for hysteria2")
+        })?;
+        Ok(Self::Hysteria2 {
+            tag,
+            listen,
+            password,
+            tls,
+            congestion: raw.congestion.unwrap_or_default(),
+            udp: raw.udp.unwrap_or(true),
+            masquerade: raw.masquerade.clone(),
+        })
+    }
+
     fn vless_from_raw(
         raw: &RawInbound, index: usize, tag: String, listen: Endpoint, sniffing: Option<Sniffing>,
     ) -> Result<Self, ConfigError> {
@@ -292,6 +334,10 @@ impl Inbound {
             udp_relay_mode: None,
             auth_timeout_s: None,
             heartbeat_s: None,
+            congestion: None,
+            bandwidth: None,
+            udp: None,
+            masquerade: None,
         };
         match self {
             Self::Socks5 { .. } => raw.protocol = RawInboundProtocol::Socks5,
@@ -328,6 +374,21 @@ impl Inbound {
                 raw.tls = Some(tls.clone());
                 raw.congestion_control = Some(*congestion_control);
                 raw.auth_timeout_s = Some(*auth_timeout_s);
+            }
+            Self::Hysteria2 {
+                password,
+                tls,
+                congestion,
+                udp,
+                masquerade,
+                ..
+            } => {
+                raw.protocol = RawInboundProtocol::Hysteria2;
+                raw.password = Some(password.expose().to_owned());
+                raw.tls = Some(tls.clone());
+                raw.congestion = Some(*congestion);
+                raw.udp = Some(*udp);
+                raw.masquerade = masquerade.clone();
             }
             Self::Vless {
                 uuid,
@@ -426,6 +487,21 @@ pub enum Outbound {
         /// Heartbeat interval in seconds; `0` disables it.
         heartbeat_s: u16,
     },
+    /// Hysteria2 over QUIC.
+    Hysteria2 {
+        /// Unique, non-empty tag.
+        tag: String,
+        /// Proxy server endpoint.
+        server: Endpoint,
+        /// Authentication string; redacted and zeroized.
+        password: SecretString,
+        /// TLS client settings.
+        tls: Tls,
+        /// QUIC congestion controller.
+        congestion: Hysteria2Congestion,
+        /// Bandwidth policy in bytes per second.
+        bandwidth: Bandwidth,
+    },
     /// VLESS.
     Vless {
         /// Unique, non-empty tag.
@@ -473,6 +549,7 @@ impl Outbound {
             | Self::Shadowsocks { tag, .. }
             | Self::Trojan { tag, .. }
             | Self::Tuic { tag, .. }
+            | Self::Hysteria2 { tag, .. }
             | Self::Vless { tag, .. }
             | Self::Vmess { tag, .. } => tag,
         }
@@ -517,6 +594,19 @@ impl Outbound {
                 tls: raw.tls.clone().ok_or_else(|| {
                     conversion_error(format!("outbounds[{index}].tls"), "required for trojan")
                 })?,
+            }),
+            RawOutboundProtocol::Hysteria2 => Ok(Self::Hysteria2 {
+                tag: raw.tag.clone(),
+                server: conversion_server(raw, index)?,
+                password: conversion_secret_text(
+                    raw.password.as_deref(),
+                    format!("outbounds[{index}].password"),
+                )?,
+                tls: raw.tls.clone().ok_or_else(|| {
+                    conversion_error(format!("outbounds[{index}].tls"), "required for hysteria2")
+                })?,
+                congestion: raw.congestion.unwrap_or_default(),
+                bandwidth: raw.bandwidth.unwrap_or_default(),
             }),
             RawOutboundProtocol::Tuic => Ok(Self::Tuic {
                 tag: raw.tag.clone(),
@@ -593,6 +683,21 @@ impl Outbound {
                 let mut raw = Self::server_raw(tag, RawOutboundProtocol::Trojan, server);
                 raw.password = Some(password.expose().to_owned());
                 raw.tls = Some(tls.clone());
+                raw
+            }
+            Self::Hysteria2 {
+                tag,
+                server,
+                password,
+                tls,
+                congestion,
+                bandwidth,
+            } => {
+                let mut raw = Self::server_raw(tag, RawOutboundProtocol::Hysteria2, server);
+                raw.password = Some(password.expose().to_owned());
+                raw.tls = Some(tls.clone());
+                raw.congestion = Some(*congestion);
+                raw.bandwidth = Some(*bandwidth);
                 raw
             }
             Self::Tuic {
@@ -691,6 +796,10 @@ impl Outbound {
             udp_relay_mode: None,
             auth_timeout_s: None,
             heartbeat_s: None,
+            congestion: None,
+            bandwidth: None,
+            udp: None,
+            masquerade: None,
         }
     }
 

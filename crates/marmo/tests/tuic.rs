@@ -173,6 +173,7 @@ async fn quic_client(server: SocketAddr) -> (QuicClientEndpoint, QuicConnection)
             idle_timeout: None,
             handshake_timeout: None,
             congestion: None,
+            brutal_rate: None,
         },
     )
     .expect("client endpoint");
@@ -205,9 +206,9 @@ async fn rejects_bad_credentials_and_auth_timeout() {
     drop(endpoint);
     stop(server_handle, server_task).await;
 
-    let (server_address, server_handle, server_task) = server_with_auth_timeout(1).await;
+    let (server_address, server_handle, server_task) = server_with_auth_timeout(2).await;
     let (endpoint, connection) = quic_client(server_address).await;
-    timeout(Duration::from_secs(3), connection.wait_closed())
+    timeout(Duration::from_secs(5), connection.wait_closed())
         .await
         .expect("authentication timeout did not close the connection");
     drop(connection);

@@ -31,6 +31,8 @@ bytes = "1"
 chacha20poly1305 = { version = "0.11", default-features = false }
 getrandom = "0.4"
 h2 = "0.4"
+h3 = "0.0.8"
+h3-quinn = "0.0.10"
 # Optional dependency of the `marmo` DNS feature (ADR-0030).
 hickory-resolver = { version = "0.26.3", default-features = false, features = [
     "tokio",

@@ -110,6 +110,66 @@ fn parses_tuic_inbound_and_outbound() {
 }
 
 #[test]
+fn parses_hysteria2_inbound_and_outbound() {
+    let text = r#"{
+      "inbounds": [{
+        "tag": "hy2-in",
+        "protocol": "hysteria2",
+        "listen": "127.0.0.1:443",
+        "password": "secret",
+        "congestion": "brutal",
+        "udp": false,
+        "masquerade": {
+          "type": "string",
+          "content": "hello",
+          "status_code": 200,
+          "headers": { "content-type": "text/plain" }
+        },
+        "tls": {
+          "certificate": "-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----",
+          "private_key": "-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"
+        }
+      }],
+      "outbounds": [{
+        "tag": "hy2-out",
+        "protocol": "hysteria2",
+        "server": "proxy.example:443",
+        "password": "secret",
+        "congestion": "bbr",
+        "bandwidth": { "up_bps": 1000, "down_bps": 2000 },
+        "tls": { "alpn": ["h3"] }
+      }]
+    }"#;
+    let config = Config::from_json(text).expect("parse");
+    let Inbound::Hysteria2 {
+        congestion,
+        udp,
+        masquerade,
+        ..
+    } = &config.inbounds()[0]
+    else {
+        panic!("expected hysteria2 inbound");
+    };
+    assert_eq!(*congestion, Hysteria2Congestion::Brutal);
+    assert!(!udp);
+    assert_eq!(
+        masquerade.as_ref().map(|value| value.content.as_str()),
+        Some("hello")
+    );
+    let Outbound::Hysteria2 {
+        congestion,
+        bandwidth,
+        ..
+    } = &config.outbounds()[0]
+    else {
+        panic!("expected hysteria2 outbound");
+    };
+    assert_eq!(*congestion, Hysteria2Congestion::Bbr);
+    assert_eq!(bandwidth.up_bps, 1000);
+    assert_eq!(bandwidth.down_bps, 2000);
+}
+
+#[test]
 fn parses_defaults() {
     let config = Config::from_json("{}").expect("parse");
     assert_eq!(config.version(), 2);

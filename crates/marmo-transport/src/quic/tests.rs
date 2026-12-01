@@ -26,6 +26,7 @@ fn server_endpoint(alpns: &[String], max_connections: usize) -> QuicServerEndpoi
             idle_timeout: None,
             handshake_timeout: None,
             congestion: None,
+            brutal_rate: None,
         },
     )
     .expect("server endpoint")
@@ -43,6 +44,7 @@ fn client_endpoint(alpns: &[String]) -> QuicClientEndpoint {
             idle_timeout: None,
             handshake_timeout: None,
             congestion: None,
+            brutal_rate: None,
         },
     )
     .expect("client endpoint")
@@ -237,6 +239,7 @@ async fn idle_timeout_closes_the_connection() {
             idle_timeout: idle,
             handshake_timeout: None,
             congestion: None,
+            brutal_rate: None,
         },
     )
     .expect("server endpoint");
@@ -257,6 +260,7 @@ async fn idle_timeout_closes_the_connection() {
             idle_timeout: idle,
             handshake_timeout: None,
             congestion: None,
+            brutal_rate: None,
         },
     )
     .expect("client endpoint");

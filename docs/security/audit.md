@@ -8,7 +8,7 @@
 - Related: ADR-0009 (clean-room), ADR-0018 (dependencies and crypto),
   ADR-0020 (license), ADR-0028 (injected rule sets), ADR-0029 (process
   identity injection), ADR-0030 (DNS resolver), ADR-0035 (QUIC endpoint),
-  ADR-0036 (TUIC v5).
+  ADR-0036 (TUIC v5), ADR-0037 (Hysteria2).
 
 ## 1. Threat model
 
@@ -29,7 +29,7 @@ Adversaries:
 
 Out of scope: a compromised embedder process, OS/kernel bugs, physical access,
 side-channel and micro-architectural attacks, traffic analysis, and protocols
-not implemented in this revision (Hysteria2, gRPC, XHTTP).
+not implemented in this revision (Hysteria1, gRPC, XHTTP).
 
 ## 2. Implemented controls
 
@@ -71,8 +71,15 @@ not implemented in this revision (Hysteria2, gRPC, XHTTP).
   unidirectional streams. The authenticated direct full-cone path accepts
   replies from any source by design; routed outbounds retain source filtering.
   Passwords are `SecretString`, never logged, and zeroized on drop.
+- **Hysteria2.** Authentication is one HTTP/3 request with a constant-time
+  credential comparison; no proxy stream or datagram is accepted before it.
+  The adapter bounds HTTP/3 fields and the static masquerade content/headers.
+  TCP addresses/padding/messages and UDP fragments/sessions are bounded;
+  authenticated direct sessions use the same full-cone policy as TUIC. No
+  library filesystem or reverse-proxy I/O is performed.
 - **QUIC dependency review (2026-11-29).** `quinn` 0.11.12,
-  `quinn-proto` 0.11.19, and `quinn-udp` 0.5.16 are MIT OR Apache-2.0. They
+  `quinn-proto` 0.11.19, and `quinn-udp` 0.5.16 are MIT OR Apache-2.0;
+  `h3` 0.0.8 and `h3-quinn` 0.0.10 are MIT. They
   contain `unsafe` and build scripts; the review is limited to the adapter
   boundary and the fixed limits above. `quinn` also depends on `tracing`
   unconditionally, but the library installs no subscriber and logs no payload,
@@ -150,6 +157,7 @@ not implemented in this revision (Hysteria2, gRPC, XHTTP).
 | TLS | Re-check `rustls` verification, TLS 1.3 floor, ALPN, and mTLS on dependency upgrades. |
 | QUIC | Review `quinn` on upgrades; keep default features off, `ring` out of the graph, ALPN verified, and every window/buffer/queue bounded. |
 | TUIC | Keep authentication constant-time and connection-gated; audit fragment/association bounds; document the authenticated full-cone direct exception; keep reference interop current. |
+| Hysteria2 | Review `h3`/`h3-quinn` and `quinn-proto` on upgrades; keep HTTP/3 field/masquerade bounds, auth-gated relay, fragmentation bounds, and reference interop current. |
 | HTTP/1 | Keep the request/forward/CONNECT parser fuzzed and bounded as it evolves. |
 | Cancellation | Audit every `select!` branch and keep drop-mid-await tests for protocol state machines. |
 | Resource bounds | Re-check every queue, table, and cache on new features; no unbounded per-peer state. |
@@ -186,7 +194,12 @@ not implemented in this revision (Hysteria2, gRPC, XHTTP).
   (TUIC Full Cone). An off-path sender that learns the association's UDP port
   can inject a packet into that client association. This is the intended
   protocol behavior, bounded by the authenticated association and target caps;
-  routed outbounds do not use this exception.
+  routed outbounds do not use this exception. Hysteria2 uses the same policy.
+- Hysteria2 static masquerade is easy to fingerprint compared with a real
+  site; the injected provider (P3-12) must define its own file/proxy and SSRF
+  policy outside the library.
+- Hysteria2 Brutal is a fixed-rate approximation, not quic-go's pacer/loss
+  compensation; P3-9 tracks parity.
 - Side channels were not measured.
 - Direct UDP paths reject replies from destinations they have not sent to, but
   an attacker able to spoof an allowed source IP/port can still inject a reply.
@@ -221,9 +234,11 @@ not implemented in this revision (Hysteria2, gRPC, XHTTP).
    handshake deadlines, stream and datagram bounds, and incoming-queue limits.
 6. Review TUIC authentication, gated relay tasks, fragment/association bounds,
    and the authenticated full-cone direct exception; rerun sing-box interop.
-7. Review the DNS resolver: explicit upstreams, TLS trust, cache bounds,
+7. Review Hysteria2 HTTP/3 auth/handoff, masquerade bounds, UDP session/fragment
+   bounds, and Brutal policy; rerun Hysteria reference interop.
+8. Review the DNS resolver: explicit upstreams, TLS trust, cache bounds,
    deadline, fallback policy, and the absence of query names in logs.
-8. Run `cargo audit` and the copyleft check; record the dependency tree and
+9. Run `cargo audit` and the copyleft check; record the dependency tree and
    provider version.
-9. Confirm the release text says "internal audit only; no external audit" and
+10. Confirm the release text says "internal audit only; no external audit" and
    record any new accepted risk in §3.1.

@@ -9,22 +9,25 @@ proxy protocols, rule-based routing, and latency-aware outbound selection.
 
 - Inbounds: SOCKS5 (CONNECT and UDP ASSOCIATE), HTTP CONNECT and forward
   proxying, Shadowsocks 2022, Trojan, VLESS, VMess (AEAD, TCP/UDP, Mux.Cool
-  termination), and TUIC v5 over QUIC.
+  termination), TUIC v5, and Hysteria2 over QUIC.
 - Outbounds: direct, HTTP CONNECT, Shadowsocks 2022, Trojan, VLESS, VMess,
-  TUIC v5, and selectors with manual, round-robin, random, fallback, and
-  least-latency strategies.
+  TUIC v5, Hysteria2, and selectors with manual, round-robin, random,
+  fallback, and least-latency strategies.
 - Transports: TCP, TLS 1.3 (`rustls`), WebSocket (`ws-net`), HTTP/2 (`h2`), and
   QUIC (`quinn`). VLESS supports TCP, simple UoT, XUDP, and Mux.Cool; VMess
   supports TCP, direct UDP, and Mux.Cool. `mux: true` enables client-side
   pooling for both, over TCP, TLS, WebSocket, and HTTP/2. HTTP/2 connections
   are pooled and carry many streams per connection (ADR-0031). TUIC supports
   TCP, native QUIC datagram UDP, and quic-mode stream UDP (ADR-0036).
+  Hysteria2 supports HTTP/3 authentication, TCP, and QUIC-datagram UDP, with
+  static-string masquerade and a bounded Brutal-compatible controller
+  (ADR-0037).
 - Routing: exact/suffix/keyword domains, IP CIDR, port and port ranges,
   network, and inbound tags; large domain/IP sets and process identity are
   supplied by the embedder through injected providers.
 - Limits: global connection cap plus handshake, idle, and half-close timeouts.
-- Metrics: connection, HTTP/2 and TUIC stream, byte, timeout, UDP-session,
-  TUIC association, health-probe, and DNS counters with an optional
+- Metrics: connection, HTTP/2/TUIC/Hysteria2 stream, byte, timeout,
+  UDP-session, association, health-probe, and DNS counters with an optional
   `MetricsSink`.
 - Optional DNS (`dns` feature): a bounded TTL cache, UDP/TCP/DoT/DoH upstreams,
   explicit fallback, and an injectable `DnsResolver` override.
@@ -35,9 +38,9 @@ proxy protocols, rule-based routing, and latency-aware outbound selection.
 | Crate             | Purpose                                                                  |
 | ----------------- | ------------------------------------------------------------------------ |
 | `marmo`           | Public facade: `Instance`, config, routing, inbounds, outbounds, metrics |
-| `marmo-proto`     | HTTP/1, SOCKS5, SS2022, Trojan, TUIC v5, VLESS, VMess, Mux; no I/O |
+| `marmo-proto`     | HTTP/1, SOCKS5, SS2022, Trojan, TUIC v5, Hysteria2, VLESS, VMess, Mux; no I/O |
 | `marmo-net`       | `Endpoint`, CIDR, and `Network`                                          |
-| `marmo-transport` | Stream layers, HTTP/2 and QUIC adapters, and the relay                    |
+| `marmo-transport` | Stream layers, HTTP/2, HTTP/3 auth, QUIC adapters, and the relay          |
 
 ## Example
 

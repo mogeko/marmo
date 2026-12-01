@@ -8,12 +8,14 @@
 //! connection windows, datagram buffers, stream counts, idle timeouts, and the
 //! server incoming queue are all bounded.
 
+mod brutal;
 mod connection;
 mod endpoint;
 mod error;
 mod stream;
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use quinn::{IdleTimeout, TransportConfig, VarInt};
@@ -58,10 +60,12 @@ pub enum QuicCongestion {
     NewReno,
     /// BBR.
     Bbr,
+    /// Fixed-rate, loss-insensitive Brutal-compatible control.
+    Brutal,
 }
 
 /// Parameters for a QUIC client endpoint.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct QuicClientOptions<'a> {
     /// TLS server name; it must match the server certificate.
     pub server_name: &'a str,
@@ -79,6 +83,8 @@ pub struct QuicClientOptions<'a> {
     pub handshake_timeout: Option<Duration>,
     /// Congestion controller; `None` uses CUBIC.
     pub congestion: Option<QuicCongestion>,
+    /// Shared rate used when `congestion` is `Brutal`.
+    pub brutal_rate: Option<Arc<AtomicU64>>,
 }
 
 impl QuicClientOptions<'_> {
@@ -94,6 +100,7 @@ impl QuicClientOptions<'_> {
             idle_timeout: None,
             handshake_timeout: None,
             congestion: None,
+            brutal_rate: None,
         }
     }
 }
@@ -115,12 +122,13 @@ impl std::fmt::Debug for QuicClientOptions<'_> {
             .field("idle_timeout", &self.idle_timeout)
             .field("handshake_timeout", &self.handshake_timeout)
             .field("congestion", &self.congestion)
+            .field("brutal_rate", &self.brutal_rate)
             .finish()
     }
 }
 
 /// Parameters for a QUIC server endpoint.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct QuicServerOptions<'a> {
     /// PEM or DER certificate chain, leaf first.
     pub certificate: &'a str,
@@ -138,6 +146,8 @@ pub struct QuicServerOptions<'a> {
     pub handshake_timeout: Option<Duration>,
     /// Congestion controller; `None` uses CUBIC.
     pub congestion: Option<QuicCongestion>,
+    /// Shared rate used when `congestion` is `Brutal`.
+    pub brutal_rate: Option<Arc<AtomicU64>>,
 }
 
 impl QuicServerOptions<'_> {
@@ -156,6 +166,7 @@ impl QuicServerOptions<'_> {
             idle_timeout: None,
             handshake_timeout: None,
             congestion: None,
+            brutal_rate: None,
         }
     }
 }
@@ -171,6 +182,7 @@ impl std::fmt::Debug for QuicServerOptions<'_> {
             .field("idle_timeout", &self.idle_timeout)
             .field("handshake_timeout", &self.handshake_timeout)
             .field("congestion", &self.congestion)
+            .field("brutal_rate", &self.brutal_rate)
             .finish()
     }
 }
@@ -201,6 +213,7 @@ fn idle_timeout(value: Option<Duration>) -> Result<IdleTimeout, QuicError> {
 
 fn transport_config(
     value: Option<Duration>, congestion: Option<QuicCongestion>,
+    brutal_rate: Option<Arc<AtomicU64>>,
 ) -> Result<Arc<TransportConfig>, QuicError> {
     let mut config = TransportConfig::default();
     config
@@ -218,6 +231,10 @@ fn transport_config(
             QuicCongestion::Cubic => Arc::new(quinn::congestion::CubicConfig::default()),
             QuicCongestion::NewReno => Arc::new(quinn::congestion::NewRenoConfig::default()),
             QuicCongestion::Bbr => Arc::new(quinn::congestion::BbrConfig::default()),
+            QuicCongestion::Brutal => {
+                let rate = brutal_rate.unwrap_or_else(|| Arc::new(AtomicU64::new(0)));
+                Arc::new(brutal::BrutalConfig::new(rate))
+            }
         };
     config.congestion_controller_factory(factory);
     Ok(Arc::new(config))

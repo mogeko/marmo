@@ -40,6 +40,16 @@ pub struct MetricsSnapshot {
     pub tuic_streams_closed: u64,
     /// TUIC UDP associations opened.
     pub tuic_associations_opened: u64,
+    /// Hysteria2 streams accepted after stream admission.
+    pub hysteria2_streams_accepted: u64,
+    /// Hysteria2 streams currently active.
+    pub hysteria2_streams_active: u64,
+    /// Hysteria2 streams rejected by the stream budget.
+    pub hysteria2_streams_rejected: u64,
+    /// Hysteria2 streams whose handler finished.
+    pub hysteria2_streams_closed: u64,
+    /// Hysteria2 UDP sessions opened.
+    pub hysteria2_associations_opened: u64,
     /// Bytes relayed from clients to outbounds.
     pub bytes_client_to_remote: u64,
     /// Bytes relayed from outbounds to clients.
@@ -90,6 +100,14 @@ pub enum MetricEvent<'a> {
     TuicStreamRejected,
     /// A TUIC UDP association was created.
     TuicAssociationOpened,
+    /// A Hysteria2 stream passed stream admission.
+    Hysteria2StreamAccepted,
+    /// A Hysteria2 stream handler finished.
+    Hysteria2StreamClosed,
+    /// The Hysteria2 stream budget rejected a stream.
+    Hysteria2StreamRejected,
+    /// A Hysteria2 UDP session was created.
+    Hysteria2AssociationOpened,
     /// Bytes copied in both relay directions.
     BytesRelayed {
         /// Client to outbound.
@@ -142,6 +160,10 @@ struct Inner {
     tuic_rejected: AtomicU64,
     tuic_closed: AtomicU64,
     tuic_associations: AtomicU64,
+    hysteria2_accepted: AtomicU64,
+    hysteria2_rejected: AtomicU64,
+    hysteria2_closed: AtomicU64,
+    hysteria2_associations: AtomicU64,
     client_to_remote: AtomicU64,
     remote_to_client: AtomicU64,
     timeouts_handshake: AtomicU64,
@@ -171,6 +193,10 @@ impl Metrics {
                 tuic_rejected: AtomicU64::new(0),
                 tuic_closed: AtomicU64::new(0),
                 tuic_associations: AtomicU64::new(0),
+                hysteria2_accepted: AtomicU64::new(0),
+                hysteria2_rejected: AtomicU64::new(0),
+                hysteria2_closed: AtomicU64::new(0),
+                hysteria2_associations: AtomicU64::new(0),
                 client_to_remote: AtomicU64::new(0),
                 remote_to_client: AtomicU64::new(0),
                 timeouts_handshake: AtomicU64::new(0),
@@ -220,6 +246,24 @@ impl Metrics {
             }
             MetricEvent::TuicAssociationOpened => {
                 self.inner.tuic_associations.fetch_add(1, Ordering::Relaxed);
+            }
+            MetricEvent::Hysteria2StreamAccepted => {
+                self.inner
+                    .hysteria2_accepted
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            MetricEvent::Hysteria2StreamClosed => {
+                self.inner.hysteria2_closed.fetch_add(1, Ordering::Relaxed);
+            }
+            MetricEvent::Hysteria2StreamRejected => {
+                self.inner
+                    .hysteria2_rejected
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            MetricEvent::Hysteria2AssociationOpened => {
+                self.inner
+                    .hysteria2_associations
+                    .fetch_add(1, Ordering::Relaxed);
             }
             MetricEvent::BytesRelayed {
                 client_to_remote,
@@ -280,6 +324,8 @@ impl Metrics {
         let h2_closed = self.inner.h2_closed.load(Ordering::Relaxed);
         let tuic_accepted = self.inner.tuic_accepted.load(Ordering::Relaxed);
         let tuic_closed = self.inner.tuic_closed.load(Ordering::Relaxed);
+        let hysteria2_accepted = self.inner.hysteria2_accepted.load(Ordering::Relaxed);
+        let hysteria2_closed = self.inner.hysteria2_closed.load(Ordering::Relaxed);
         MetricsSnapshot {
             connections_accepted: accepted,
             connections_active: accepted.saturating_sub(closed),
@@ -295,6 +341,14 @@ impl Metrics {
             tuic_streams_rejected: self.inner.tuic_rejected.load(Ordering::Relaxed),
             tuic_streams_closed: tuic_closed,
             tuic_associations_opened: self.inner.tuic_associations.load(Ordering::Relaxed),
+            hysteria2_streams_accepted: hysteria2_accepted,
+            hysteria2_streams_active: hysteria2_accepted.saturating_sub(hysteria2_closed),
+            hysteria2_streams_rejected: self.inner.hysteria2_rejected.load(Ordering::Relaxed),
+            hysteria2_streams_closed: hysteria2_closed,
+            hysteria2_associations_opened: self
+                .inner
+                .hysteria2_associations
+                .load(Ordering::Relaxed),
             bytes_client_to_remote: self.inner.client_to_remote.load(Ordering::Relaxed),
             bytes_remote_to_client: self.inner.remote_to_client.load(Ordering::Relaxed),
             timeouts_handshake: self.inner.timeouts_handshake.load(Ordering::Relaxed),
@@ -360,6 +414,11 @@ mod tests {
         metrics.record(MetricEvent::TuicStreamClosed);
         metrics.record(MetricEvent::TuicStreamRejected);
         metrics.record(MetricEvent::TuicAssociationOpened);
+        metrics.record(MetricEvent::Hysteria2StreamAccepted);
+        metrics.record(MetricEvent::Hysteria2StreamAccepted);
+        metrics.record(MetricEvent::Hysteria2StreamClosed);
+        metrics.record(MetricEvent::Hysteria2StreamRejected);
+        metrics.record(MetricEvent::Hysteria2AssociationOpened);
         metrics.record(MetricEvent::BytesRelayed {
             client_to_remote: 10,
             remote_to_client: 20,
@@ -389,6 +448,11 @@ mod tests {
         assert_eq!(snapshot.tuic_streams_rejected, 1);
         assert_eq!(snapshot.tuic_streams_closed, 1);
         assert_eq!(snapshot.tuic_associations_opened, 1);
+        assert_eq!(snapshot.hysteria2_streams_accepted, 2);
+        assert_eq!(snapshot.hysteria2_streams_active, 1);
+        assert_eq!(snapshot.hysteria2_streams_rejected, 1);
+        assert_eq!(snapshot.hysteria2_streams_closed, 1);
+        assert_eq!(snapshot.hysteria2_associations_opened, 1);
         assert_eq!(snapshot.bytes_client_to_remote, 10);
         assert_eq!(snapshot.bytes_remote_to_client, 20);
         assert_eq!(snapshot.timeouts_handshake, 1);
@@ -398,6 +462,6 @@ mod tests {
         assert_eq!(snapshot.health_failures, 1);
         assert_eq!(snapshot.dns_fallbacks, 1);
         assert_eq!(snapshot.dns_failures, 1);
-        assert_eq!(sink.0.load(Ordering::Relaxed), 21);
+        assert_eq!(sink.0.load(Ordering::Relaxed), 26);
     }
 }
