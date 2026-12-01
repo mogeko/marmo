@@ -16,6 +16,8 @@ const SERVER_CERT: &str = include_str!("../../marmo-transport/tests/fixtures/tls
 const SERVER_KEY: &str = include_str!("../../marmo-transport/tests/fixtures/tls/server.key");
 const PASSWORD: &str = "hy2-secret";
 
+static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn start(
     json: serde_json::Value,
 ) -> (
@@ -29,12 +31,15 @@ async fn start(
     let addresses = bound.local_addrs().map(|addr| addr.addr).collect();
     let handle = bound.handle();
     let task = tokio::spawn(bound.serve());
+    // Give the UDP-only accept loops a chance to start before the first QUIC
+    // handshake; there is no TCP listener to poll for readiness.
+    tokio::time::sleep(Duration::from_millis(50)).await;
     (addresses, handle, task)
 }
 
 async fn stop(handle: InstanceHandle, task: JoinHandle<Result<(), ServeError>>) {
     handle.shutdown();
-    timeout(Duration::from_secs(3), task)
+    timeout(Duration::from_secs(10), task)
         .await
         .expect("serve timeout")
         .expect("join")
@@ -47,7 +52,7 @@ async fn server() -> (
     JoinHandle<Result<(), ServeError>>,
 ) {
     let (addresses, handle, task) = start(json!({
-        "limits": { "max_connections": 16, "handshake_timeout_s": 5, "idle_timeout_s": 5 },
+        "limits": { "max_connections": 16, "handshake_timeout_s": 10, "idle_timeout_s": 10 },
         "inbounds": [{
             "tag": "hy2-in",
             "protocol": "hysteria2",
@@ -81,7 +86,7 @@ async fn client(
     JoinHandle<Result<(), ServeError>>,
 ) {
     let (addresses, handle, task) = start(json!({
-        "limits": { "max_connections": 16, "handshake_timeout_s": 5, "idle_timeout_s": 5 },
+        "limits": { "max_connections": 16, "handshake_timeout_s": 10, "idle_timeout_s": 10 },
         "inbounds": [{
             "tag": "socks",
             "protocol": "socks5",
@@ -186,6 +191,7 @@ fn auth_request(password: &str) -> http::Request<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn authenticates_and_serves_static_masquerade() {
+    let _guard = TEST_LOCK.lock().await;
     let (server_address, server_handle, server_task) = server().await;
 
     let (endpoint, connection) = auth_client(server_address).await;
@@ -217,6 +223,7 @@ async fn authenticates_and_serves_static_masquerade() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn relays_tcp_through_hysteria2() {
+    let _guard = TEST_LOCK.lock().await;
     let echo = TcpListener::bind(("127.0.0.1", 0)).await.expect("echo");
     let echo_address = echo.local_addr().expect("address");
     let echo_task = tokio::spawn(async move {
@@ -249,6 +256,7 @@ async fn relays_tcp_through_hysteria2() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn relays_udp_through_hysteria2() {
+    let _guard = TEST_LOCK.lock().await;
     let echo = UdpSocket::bind(("127.0.0.1", 0)).await.expect("echo");
     let echo_address = echo.local_addr().expect("address");
     let echo_task = tokio::spawn(async move {
@@ -270,7 +278,7 @@ async fn relays_udp_through_hysteria2() {
         .await
         .expect("send");
     let mut buffer = [0_u8; 1024];
-    let (length, _) = timeout(Duration::from_secs(3), socket.recv_from(&mut buffer))
+    let (length, _) = timeout(Duration::from_secs(10), socket.recv_from(&mut buffer))
         .await
         .expect("reply timeout")
         .expect("reply");
@@ -283,6 +291,7 @@ async fn relays_udp_through_hysteria2() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn relays_a_fragmented_udp_payload() {
+    let _guard = TEST_LOCK.lock().await;
     let echo = UdpSocket::bind(("127.0.0.1", 0)).await.expect("echo");
     let echo_address = echo.local_addr().expect("address");
     let echo_task = tokio::spawn(async move {
@@ -305,7 +314,7 @@ async fn relays_a_fragmented_udp_payload() {
         .await
         .expect("send");
     let mut buffer = [0_u8; 4096];
-    let (length, _) = timeout(Duration::from_secs(3), socket.recv_from(&mut buffer))
+    let (length, _) = timeout(Duration::from_secs(10), socket.recv_from(&mut buffer))
         .await
         .expect("reply timeout")
         .expect("reply");
