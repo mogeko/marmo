@@ -72,6 +72,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "hysteria2"
+path = "fuzz_targets/hysteria2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "vless"
 path = "fuzz_targets/vless.rs"
 test = false
