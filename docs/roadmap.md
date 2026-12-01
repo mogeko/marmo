@@ -77,7 +77,7 @@ under ADR-0030, and root HTTP/2 multiplexing/pooling under ADR-0031.
 
 ## Phase 3 — QUIC, TUIC, Hysteria2, gRPC, XHTTP
 
-**Status: in progress.** P3-1, P3-2, and P3-3 are complete; P3-4 through P3-8
+**Status: in progress.** P3-1, P3-2, and P3-3 are complete; P3-4 through P3-11
 remain.
 
 | ID | Item | Status | Depends on | Exit criteria | Estimate |
@@ -85,11 +85,14 @@ remain.
 | P3-1 | Datagram/QUIC endpoint boundary | Done | P1-2 | `Datagram`/endpoint abstraction, bounded queues, cancellation tests (ADR-0033, ADR-0035) | 1–2 d |
 | P3-2 | QUIC transport adapter (`quinn`) | Done | P3-1 | Stream and datagram adapters, ALPN, idle/close, loopback tests (ADR-0035) | 2–3 d |
 | P3-3 | TUIC inbound/outbound | Done | P3-2 | Auth, stream/datagram relay, congestion config, reference interop (ADR-0036) | 4–6 d |
-| P3-4 | Hysteria2 inbound/outbound | Planned | P3-2 | TLS-over-QUIC, UDP relay, Brutal/congestion policy, reference interop | 2–4 d |
+| P3-4 | Hysteria2 inbound/outbound | Planned | P3-2 | HTTP/3 auth, TLS-over-QUIC, TCP/UDP relay, bounded Brutal policy, reference interop (ADR-0037) | 4–6 d |
 | P3-5 | gRPC transport | Planned | P2-4 | `tonic`/H2 framing, `application/grpc`, trailers, VLESS/VMess interop | 1–2 d |
 | P3-6 | XHTTP transport | Planned (needs ADR) | P2-4; P3-2 for `h3` | `transport.network = "xhttp"`, stream-one first, reference interop, bounded bodies | 2–4 d |
 | P3-7 | TUIC multi-user inbound | Planned | P3-3 | Bounded user table, duplicate-UUID rejection, per-user secret zeroization, constant-time token checks, multi-user auth tests | 1 d |
 | P3-8 | QUIC connection pooling | Planned | P3-2, P3-3 | Bounded physical connections per outbound, per-connection auth and UDP association namespaces, least-loaded selection, reconnect/failover, pool metrics | 2–3 d |
+| P3-9 | Hysteria2 Brutal pacing parity | Planned | P3-4 | Match quic-go window multiplier, pacer, and loss compensation, or record why the bounded approximation is sufficient | 1–2 d |
+| P3-10 | Hysteria2 Salamander obfuscation | Planned | P3-4 | BLAKE2b-256 key/salt packet wrapper, bounded buffers, reference interop | 1–2 d |
+| P3-11 | Hysteria2 multi-user authentication | Planned | P3-4 | Bounded user table, auth IDs, duplicate rejection, secret zeroization, multi-user tests | 1 d |
 
 XHTTP is newer than ADR-0002: current Xray releases removed HTTP/2 in favour
 of XHTTP, so it is the compatibility transport to add after the H2 work. It
@@ -99,6 +102,12 @@ TUIC v5 is the current protocol version; v4 is the obsolete, incompatible
 generation and is not planned (a new ADR and an embedder requirement would be
 needed). P3-7 and P3-8 are follow-ups to the P3-3 single-connection,
 single-user baseline, not Phase 3 gate items.
+
+Hysteria2 core lands in P3-4 under ADR-0037. Salamander obfuscation (P3-10),
+multi-user authentication (P3-11), and exact Brutal pacing parity (P3-9) are
+follow-ups. Port hopping, ACLs, sniffing, and a full HTTP/3 masquerade site are
+deployment features outside the library; an embedder may provide them around
+the library.
 
 **Phase 3 gate:** QUIC adapter bounded and cancellable; TUIC and Hysteria2
 interop against self-hosted reference implementations; gRPC framing/trailer
@@ -145,7 +154,9 @@ P1 core (net, config, relay, limits)
   +--> P2-11 DNS resolver
   |
   +--> P3-1 datagram/QUIC boundary --> P3-2 QUIC --> P3-3 TUIC --> P3-7 TUIC multi-user
-                                                   --> P3-4 Hysteria2
+                                                   --> P3-4 Hysteria2 --> P3-9 Brutal parity
+                                                                     --> P3-10 Salamander
+                                                                     --> P3-11 Hysteria2 multi-user
                               P3-2 + P3-3 ---------> P3-8 QUIC pooling
   |
   +--> P4-1 TUN --> P4-2 transparent --> P4-3 platform hardening
@@ -163,7 +174,9 @@ P1 core (net, config, relay, limits)
    reuses the QUIC adapter.
 4. P3-7 and P3-8 follow the P3-3 baseline; they raise the user and connection
    ceilings without changing the TUIC wire format.
-5. Phase 4 TUN/transparent depends on routing and platform work; production-readiness review
+5. P3-9 through P3-11 follow the P3-4 Hysteria2 baseline; they add exact
+   congestion parity, obfuscation, and multi-user authentication.
+6. Phase 4 TUN/transparent depends on routing and platform work; production-readiness review
    is last; an external audit is optional under the current 0.x policy.
 
 ## Post-1.0 backlog
@@ -210,6 +223,9 @@ crates.io index before anything that depends on it.
 - TUIC 0-RTT and the sing-box `udp_over_stream` extension are not planned for
   P3-3; 0-RTT needs a replay-risk decision, and `udp_over_stream` is a non-TUIC
   extension.
+- Hysteria2 port hopping, ACLs, sniffing, and a full HTTP/3 masquerade site are
+  deployment features outside the embeddable library; P3-4 provides the core
+  relay and a 404 fallback.
 
 ## Tracking
 
