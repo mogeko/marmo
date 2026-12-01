@@ -6,6 +6,7 @@
 #![deny(unsafe_code)]
 
 pub mod h2;
+pub mod h3;
 pub mod quic;
 mod relay;
 pub mod tls;
@@ -21,6 +22,7 @@ pub use h2::{
     H2Client, H2ClientConnection, H2ClientOptions, H2Error, H2Server, H2ServerConnection,
     H2ServerOptions,
 };
+pub use h3::{H3ClientGuard, H3Error, H3Reply, H3Response, H3ServerGuard};
 pub use quic::{
     QuicClientEndpoint, QuicClientOptions, QuicCongestion, QuicConnection, QuicError,
     QuicRecvStream, QuicSendStream, QuicServerEndpoint, QuicServerOptions, QuicStream,

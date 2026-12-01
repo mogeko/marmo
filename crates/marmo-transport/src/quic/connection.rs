@@ -1,6 +1,7 @@
 //! One multiplexed QUIC connection (ADR-0035).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytes::Bytes;
 use quinn::{Connection, SendDatagramError, VarInt};
@@ -12,6 +13,7 @@ use super::stream::{QuicRecvStream, QuicSendStream, QuicStream};
 struct ConnectionInner {
     connection: Connection,
     _permit: Option<OwnedSemaphorePermit>,
+    brutal: Option<Arc<AtomicU64>>,
 }
 
 /// A cloneable QUIC connection.
@@ -25,12 +27,23 @@ pub struct QuicConnection {
 }
 
 impl QuicConnection {
-    pub(crate) fn new(connection: Connection, permit: Option<OwnedSemaphorePermit>) -> Self {
+    pub(crate) fn new(
+        connection: Connection, permit: Option<OwnedSemaphorePermit>,
+        brutal: Option<Arc<AtomicU64>>,
+    ) -> Self {
         Self {
             inner: Arc::new(ConnectionInner {
                 connection,
                 _permit: permit,
+                brutal,
             }),
+        }
+    }
+
+    /// Updates the fixed rate of a Brutal-configured connection.
+    pub fn set_bandwidth(&self, rate_bps: u64) {
+        if let Some(rate) = self.inner.brutal.as_ref() {
+            rate.store(rate_bps, Ordering::Relaxed);
         }
     }
 
@@ -134,6 +147,10 @@ impl QuicConnection {
             .connection
             .export_keying_material(output, label, context)
             .map_err(|error| QuicError::Exporter(format!("{error:?}")))
+    }
+
+    pub(crate) fn raw(&self) -> Connection {
+        self.inner.connection.clone()
     }
 
     /// The peer UDP address.
