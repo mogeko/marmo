@@ -432,6 +432,10 @@ async fn serve_quic_inbound(
     let mut reap = interval(Duration::from_secs(1));
     let mut fatal = None;
     let runtime = context.runtime.clone();
+    // Accepting includes the QUIC handshake, so the future is pinned and kept
+    // across iterations. Dropping it to reap finished tasks would abort a
+    // handshake that is in progress.
+    let mut accept = Box::pin(endpoint.accept());
 
     loop {
         reap_finished(&mut connections, &context.metrics);
@@ -440,73 +444,76 @@ async fn serve_quic_inbound(
             _ = reap.tick() => {
                 reap_finished(&mut connections, &context.metrics);
             }
-            accepted = endpoint.accept() => match accepted {
-                Ok(connection) => {
-                    let Some(permit) = context.supervisor.try_acquire() else {
-                        context.metrics.record(MetricEvent::ConnectionRejected);
-                        connection.close(0, b"connection limit");
-                        continue;
-                    };
-                    context.metrics.record(MetricEvent::ConnectionAccepted);
-                    let task_tag = Arc::clone(&tag);
-                    let task_context = Arc::clone(&context);
-                    let guard = ConnectionGuard(Arc::clone(&context.metrics));
-                    let connection_token = token.child_token();
-                    let connection_kind = kind.clone();
-                    let _ = connections.spawn_on(async move {
-                        let _permit = permit;
-                        let _guard = guard;
-                        match connection_kind {
-                            InboundKind::Tuic {
-                                user,
-                                auth_timeout,
-                                ..
-                            } => {
-                                inbound::tuic::serve_connection(
-                                    connection,
-                                    task_context,
-                                    task_tag,
-                                    user,
-                                    auth_timeout,
-                                    sniffing,
-                                    connection_token,
-                                )
-                                .await;
-                            }
-                            InboundKind::Hysteria2 {
-                                password,
-                                udp,
-                                masquerade,
-                                brutal_rate,
-                                ..
-                            } => {
-                                inbound::hysteria2::serve_connection(
-                                    connection,
-                                    task_context,
-                                    task_tag,
-                                    password,
-                                    udp,
-                                    masquerade,
-                                    brutal_rate,
-                                    connection_token,
-                                )
-                                .await;
-                            }
-                            _ => {}
+            accepted = accept.as_mut() => {
+                match accepted {
+                    Ok(connection) => {
+                        if let Some(permit) = context.supervisor.try_acquire() {
+                            context.metrics.record(MetricEvent::ConnectionAccepted);
+                            let task_tag = Arc::clone(&tag);
+                            let task_context = Arc::clone(&context);
+                            let guard = ConnectionGuard(Arc::clone(&context.metrics));
+                            let connection_token = token.child_token();
+                            let connection_kind = kind.clone();
+                            let _ = connections.spawn_on(async move {
+                                let _permit = permit;
+                                let _guard = guard;
+                                match connection_kind {
+                                    InboundKind::Tuic {
+                                        user,
+                                        auth_timeout,
+                                        ..
+                                    } => {
+                                        inbound::tuic::serve_connection(
+                                            connection,
+                                            task_context,
+                                            task_tag,
+                                            user,
+                                            auth_timeout,
+                                            sniffing,
+                                            connection_token,
+                                        )
+                                        .await;
+                                    }
+                                    InboundKind::Hysteria2 {
+                                        password,
+                                        udp,
+                                        masquerade,
+                                        brutal_rate,
+                                        ..
+                                    } => {
+                                        inbound::hysteria2::serve_connection(
+                                            connection,
+                                            task_context,
+                                            task_tag,
+                                            password,
+                                            udp,
+                                            masquerade,
+                                            brutal_rate,
+                                            connection_token,
+                                        )
+                                        .await;
+                                    }
+                                    _ => {}
+                                }
+                            }, &runtime);
+                        } else {
+                            context.metrics.record(MetricEvent::ConnectionRejected);
+                            connection.close(0, b"connection limit");
                         }
-                    }, &runtime);
+                    }
+                    Err(marmo_transport::quic::QuicError::ConnectionLimit) => {
+                        context.metrics.record(MetricEvent::ConnectionRejected);
+                    }
+                    Err(marmo_transport::quic::QuicError::Closed) => break,
+                    Err(error) => {
+                        fatal = Some(ServeError::Accept {
+                            inbound: tag.to_string(),
+                            source: io::Error::other(error.to_string()),
+                        });
+                        break;
+                    }
                 }
-                Err(marmo_transport::quic::QuicError::ConnectionLimit) => {
-                    context.metrics.record(MetricEvent::ConnectionRejected);
-                }
-                Err(marmo_transport::quic::QuicError::Closed) => break,
-                Err(error) => {
-                    fatal = Some(ServeError::Accept {
-                        inbound: tag.to_string(),
-                        source: io::Error::other(error.to_string()),
-                    });
-                    break;
-                }
+                accept = Box::pin(endpoint.accept());
             }
         }
     }

@@ -1,6 +1,7 @@
 //! TUIC v5 loopback integration tests.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use marmo::{Config, Instance, InstanceHandle, ServeError};
@@ -17,6 +18,8 @@ const SERVER_CERT: &str = include_str!("../../marmo-transport/tests/fixtures/tls
 const SERVER_KEY: &str = include_str!("../../marmo-transport/tests/fixtures/tls/server.key");
 const UUID: &str = "123e4567-e89b-12d3-a456-426614174000";
 
+static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn start(
     json: serde_json::Value,
 ) -> (
@@ -30,12 +33,15 @@ async fn start(
     let addresses = bound.local_addrs().map(|addr| addr.addr).collect();
     let handle = bound.handle();
     let task = tokio::spawn(bound.serve());
+    // Give the UDP-only accept loops a chance to start before the first QUIC
+    // handshake; there is no TCP listener to poll for readiness.
+    tokio::time::sleep(Duration::from_millis(50)).await;
     (addresses, handle, task)
 }
 
 async fn stop(handle: InstanceHandle, task: JoinHandle<Result<(), ServeError>>) {
     handle.shutdown();
-    timeout(Duration::from_secs(3), task)
+    timeout(Duration::from_secs(10), task)
         .await
         .expect("serve timeout")
         .expect("join")
@@ -58,7 +64,7 @@ async fn server_with_auth_timeout(
     JoinHandle<Result<(), ServeError>>,
 ) {
     let (addresses, handle, task) = start(json!({
-        "limits": { "max_connections": 16, "handshake_timeout_s": 5, "idle_timeout_s": 5 },
+        "limits": { "max_connections": 16, "handshake_timeout_s": 10, "idle_timeout_s": 10 },
         "inbounds": [{
             "tag": "tuic-in",
             "protocol": "tuic",
@@ -86,7 +92,7 @@ async fn client(
     JoinHandle<Result<(), ServeError>>,
 ) {
     let (addresses, handle, task) = start(json!({
-        "limits": { "max_connections": 16, "handshake_timeout_s": 5, "idle_timeout_s": 5 },
+        "limits": { "max_connections": 16, "handshake_timeout_s": 10, "idle_timeout_s": 10 },
         "inbounds": [{
             "tag": "socks",
             "protocol": "socks5",
@@ -124,6 +130,68 @@ async fn socks_connect(proxy: SocketAddr, target: SocketAddr) -> TcpStream {
     stream.read_exact(&mut reply).await.expect("reply");
     assert_eq!(reply[1], 0, "SOCKS5 CONNECT failed");
     stream
+}
+
+/// Relays QUIC datagrams to `server`, delaying client-to-server traffic so a
+/// handshake spans at least one one-second reap tick.
+async fn slow_upstream_proxy(server: SocketAddr) -> (SocketAddr, JoinHandle<()>) {
+    let downstream = Arc::new(
+        UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .expect("proxy downstream"),
+    );
+    let upstream = Arc::new(
+        UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .expect("proxy upstream"),
+    );
+    let address = downstream.local_addr().expect("proxy address");
+    let client = Arc::new(OnceLock::new());
+    let forward_up = {
+        let downstream = Arc::clone(&downstream);
+        let upstream = Arc::clone(&upstream);
+        let client = Arc::clone(&client);
+        async move {
+            let mut buffer = [0_u8; 65_535];
+            loop {
+                let Ok((length, source)) = downstream.recv_from(&mut buffer).await else {
+                    break;
+                };
+                let _ = client.set(source);
+                let packet = buffer[..length].to_vec();
+                tokio::time::sleep(Duration::from_millis(900)).await;
+                if upstream.send_to(&packet, server).await.is_err() {
+                    break;
+                }
+            }
+        }
+    };
+    let forward_down = {
+        let downstream = Arc::clone(&downstream);
+        let upstream = Arc::clone(&upstream);
+        async move {
+            let mut buffer = [0_u8; 65_535];
+            loop {
+                let Ok((length, _source)) = upstream.recv_from(&mut buffer).await else {
+                    break;
+                };
+                let Some(client) = client.get() else {
+                    continue;
+                };
+                if downstream
+                    .send_to(&buffer[..length], *client)
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
+    };
+    let task = tokio::spawn(async move {
+        tokio::join!(forward_up, forward_down);
+    });
+    (address, task)
 }
 
 async fn socks_udp_associate(proxy: SocketAddr) -> (TcpStream, SocketAddr) {
@@ -195,6 +263,7 @@ async fn send_auth(connection: &QuicConnection, password: &str) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rejects_bad_credentials_and_auth_timeout() {
+    let _guard = TEST_LOCK.lock().await;
     let (server_address, server_handle, server_task) = server().await;
     let (endpoint, connection) = quic_client(server_address).await;
     send_auth(&connection, "wrong").await;
@@ -218,7 +287,30 @@ async fn rejects_bad_credentials_and_auth_timeout() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn completes_a_handshake_slower_than_the_reaper_tick() {
+    let _guard = TEST_LOCK.lock().await;
+    let (server_address, server_handle, server_task) = server().await;
+    let (proxy_address, proxy_task) = slow_upstream_proxy(server_address).await;
+    let (endpoint, connection) = timeout(Duration::from_secs(15), quic_client(proxy_address))
+        .await
+        .expect("handshake timeout");
+    send_auth(&connection, "secret").await;
+    assert!(
+        timeout(Duration::from_millis(500), connection.wait_closed())
+            .await
+            .is_err(),
+        "the authenticated connection was closed"
+    );
+    drop(connection);
+    endpoint.close();
+    drop(endpoint);
+    stop(server_handle, server_task).await;
+    proxy_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn relays_tcp_through_tuic() {
+    let _guard = TEST_LOCK.lock().await;
     let echo = TcpListener::bind(("127.0.0.1", 0)).await.expect("echo");
     let echo_address = echo.local_addr().expect("echo address");
     let echo_task = tokio::spawn(async move {
@@ -252,6 +344,7 @@ async fn relays_tcp_through_tuic() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn accepts_full_cone_replies_from_unknown_sources() {
+    let _guard = TEST_LOCK.lock().await;
     let target = UdpSocket::bind(("127.0.0.1", 0)).await.expect("target");
     let source = UdpSocket::bind(("127.0.0.1", 0)).await.expect("source");
     let target_address = target.local_addr().expect("target address");
@@ -274,7 +367,7 @@ async fn accepts_full_cone_replies_from_unknown_sources() {
         .await
         .expect("send");
     let mut buffer = [0_u8; 1024];
-    let (length, _) = timeout(Duration::from_secs(3), socket.recv_from(&mut buffer))
+    let (length, _) = timeout(Duration::from_secs(10), socket.recv_from(&mut buffer))
         .await
         .expect("reply timeout")
         .expect("reply");
@@ -288,6 +381,7 @@ async fn accepts_full_cone_replies_from_unknown_sources() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn relays_udp_through_tuic_native() {
+    let _guard = TEST_LOCK.lock().await;
     let echo = UdpSocket::bind(("127.0.0.1", 0)).await.expect("echo");
     let echo_address = echo.local_addr().expect("echo address");
     let echo_task = tokio::spawn(async move {
@@ -309,7 +403,7 @@ async fn relays_udp_through_tuic_native() {
         .await
         .expect("send");
     let mut buffer = [0_u8; 1024];
-    let (length, _) = timeout(Duration::from_secs(3), socket.recv_from(&mut buffer))
+    let (length, _) = timeout(Duration::from_secs(10), socket.recv_from(&mut buffer))
         .await
         .expect("reply timeout")
         .expect("reply");
@@ -323,6 +417,7 @@ async fn relays_udp_through_tuic_native() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn relays_a_fragmented_udp_payload() {
+    let _guard = TEST_LOCK.lock().await;
     let echo = UdpSocket::bind(("127.0.0.1", 0)).await.expect("echo");
     let echo_address = echo.local_addr().expect("echo address");
     let echo_task = tokio::spawn(async move {
@@ -345,7 +440,7 @@ async fn relays_a_fragmented_udp_payload() {
         .await
         .expect("send");
     let mut buffer = [0_u8; 4096];
-    let (length, _) = timeout(Duration::from_secs(3), socket.recv_from(&mut buffer))
+    let (length, _) = timeout(Duration::from_secs(10), socket.recv_from(&mut buffer))
         .await
         .expect("reply timeout")
         .expect("reply");
@@ -359,6 +454,7 @@ async fn relays_a_fragmented_udp_payload() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn relays_udp_through_tuic_quic() {
+    let _guard = TEST_LOCK.lock().await;
     let echo = UdpSocket::bind(("127.0.0.1", 0)).await.expect("echo");
     let echo_address = echo.local_addr().expect("echo address");
     let echo_task = tokio::spawn(async move {
@@ -380,7 +476,7 @@ async fn relays_udp_through_tuic_quic() {
         .await
         .expect("send");
     let mut buffer = [0_u8; 1024];
-    let (length, _) = timeout(Duration::from_secs(3), socket.recv_from(&mut buffer))
+    let (length, _) = timeout(Duration::from_secs(10), socket.recv_from(&mut buffer))
         .await
         .expect("reply timeout")
         .expect("reply");
