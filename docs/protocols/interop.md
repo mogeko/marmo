@@ -117,7 +117,12 @@ marmo client only:
   `udp_relay_mode = "quic"` UDP passed.
 - marmo TUIC outbound -> sing-box TUIC inbound: TCP passed, native UDP passed,
   quic-mode UDP passed.
-- The test target was a loopback TCP HTTP server and a loopback UDP echo
+- Matrix per direction and per TUIC UDP mode (`native`/`quic`): TCP ping,
+  domain target (`localhost`), 128 KiB TCP payload, 8 concurrent TCP
+  connections, small UDP, 4 concurrent UDP sessions, and a 3000-byte
+  fragmented UDP payload. 28/28 TUIC checks passed across the four
+  direction/mode combinations; 42/42 checks passed including Hysteria2.
+- The test target was a loopback TCP echo server and a loopback UDP echo
   server; no public server or real credential was used.
 - The reference binary and its configuration were temporary and are not
   committed.
@@ -132,10 +137,17 @@ the marmo client:
   and a 3000-byte fragmented UDP payload passed.
 - marmo Hysteria2 outbound -> official Hysteria server: HTTP/3 auth, TCP, UDP,
   and a 3000-byte fragmented UDP payload passed.
+- Matrix per direction: TCP ping, domain target (`localhost`), 128 KiB TCP
+  payload, 8 concurrent TCP connections, small UDP, 4 concurrent UDP sessions,
+  and a 3000-byte fragmented UDP payload. 14/14 Hysteria2 checks passed.
 - The masquerade response was a static `hello` string; the auth credential was
   a temporary test password.
 - The reference binary and its configuration were temporary and are not
   committed.
+- Half-close was not part of this SOCKS5 matrix: a reference-to-reference
+  control (sing-box or Hysteria client to its own server) also closed the whole
+  connection on the client FIN. Half-close is covered by the marmo loopback
+  tests instead.
 
 ## Mux.Cool
 
@@ -153,6 +165,9 @@ The shared codec is documented in [`vless.md`](vless.md) and
 
 - No live third-party servers are used.
 - HTTP/2 reference interop depends on V2Ray or older Xray builds.
-- Hysteria2, TUIC, gRPC, XHTTP, and TUN are out of scope for this record.
+- gRPC, XHTTP, and TUN are out of scope for this record.
+- SOCKS5 half-close through reference clients is not a reliable interop
+  signal; reference-to-reference control also loses the reply after a client
+  FIN. The loopback suite covers the marmo half-close contract.
 - Reference binaries are not part of CI; the committed fixtures provide the
   offline regression surface.
