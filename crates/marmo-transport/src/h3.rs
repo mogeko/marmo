@@ -57,15 +57,8 @@ pub enum H3Error {
 /// Dropping this guard closes the HTTP/3 connection state. It must live for as
 /// long as the QUIC connection is used for proxy streams and datagrams.
 pub struct H3ClientGuard {
-    _connection: std::sync::Arc<tokio::sync::Mutex<h3::client::Connection<H3Connection, Bytes>>>,
+    _connection: h3::client::Connection<H3Connection, Bytes>,
     _sender: h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>,
-    driver: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for H3ClientGuard {
-    fn drop(&mut self) {
-        self.driver.abort();
-    }
 }
 
 /// Sends one HTTP/3 request and returns its response head and a guard that
@@ -73,22 +66,21 @@ impl Drop for H3ClientGuard {
 pub async fn request(
     connection: QuicConnection, request: Request<()>,
 ) -> Result<(H3Response, H3ClientGuard), H3Error> {
-    let (client, mut sender) = h3::client::new(H3Connection::new(connection.raw()))
+    let (mut client, mut sender) = h3::client::new(H3Connection::new(connection.raw()))
         .await
         .map_err(|error| H3Error::Request(error.to_string()))?;
-    let client = std::sync::Arc::new(tokio::sync::Mutex::new(client));
-    let driver_client = std::sync::Arc::clone(&client);
-    let driver = tokio::spawn(async move {
-        let mut connection = driver_client.lock().await;
-        let _ = connection.wait_idle().await;
-    });
-    let response = send_and_receive(&mut sender, request).await?;
+    let mut request = Box::pin(send_and_receive(&mut sender, request));
+    let response = tokio::select! {
+        biased;
+        _ = client.wait_idle() => return Err(H3Error::Closed),
+        result = &mut request => result?,
+    };
+    drop(request);
     Ok((
         response,
         H3ClientGuard {
             _connection: client,
             _sender: sender,
-            driver,
         },
     ))
 }
