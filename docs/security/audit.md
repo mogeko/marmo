@@ -78,8 +78,8 @@ not implemented in this revision (Hysteria1, gRPC, XHTTP).
   authenticated direct sessions use the same full-cone policy as TUIC. No
   library filesystem or reverse-proxy I/O is performed.
 - **QUIC dependency review (2026-11-29).** `quinn` 0.11.12,
-  `quinn-proto` 0.11.19, `quinn-udp` 0.5.16, `h3` 0.0.8, and `h3-quinn`
-  0.0.10 are MIT OR Apache-2.0 (h3 is MIT). They
+  `quinn-proto` 0.11.19, and `quinn-udp` 0.5.16 are MIT OR Apache-2.0;
+  `h3` 0.0.8 and `h3-quinn` 0.0.10 are MIT. They
   contain `unsafe` and build scripts; the review is limited to the adapter
   boundary and the fixed limits above. `quinn` also depends on `tracing`
   unconditionally, but the library installs no subscriber and logs no payload,
