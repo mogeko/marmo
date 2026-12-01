@@ -48,9 +48,23 @@ impl Outbound for Hysteria2Outbound {
     fn connect<'a>(&'a self, target: &'a Endpoint) -> BoxFuture<'a, io::Result<Connected>> {
         Box::pin(async move {
             let runtime = self.runtime()?;
-            let connection = runtime.connection().await?;
-            let stream = connection.open_tcp(target).await?;
-            Ok(Connected::with_bound(stream, None))
+            let mut last_error = None;
+            for attempt in 0..2 {
+                let result = async {
+                    let connection = runtime.connection().await?;
+                    connection.open_tcp(target).await
+                }
+                .await;
+                match result {
+                    Ok(stream) => return Ok(Connected::with_bound(stream, None)),
+                    Err(error) if attempt == 0 => {
+                        runtime.invalidate().await;
+                        last_error = Some(error);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(last_error.unwrap_or_else(|| io::Error::other("Hysteria2 connection failed")))
         })
     }
 
@@ -127,6 +141,10 @@ pub(crate) struct Hysteria2Runtime {
 }
 
 impl Hysteria2Runtime {
+    async fn invalidate(&self) {
+        *self.connection.lock().await = None;
+    }
+
     async fn connection(&self) -> io::Result<Arc<Hysteria2Connection>> {
         let mut guard = self.connection.lock().await;
         if let Some(connection) = guard.as_ref()
@@ -134,6 +152,32 @@ impl Hysteria2Runtime {
         {
             return Ok(Arc::clone(connection));
         }
+        let mut last_error = None;
+        for attempt in 0..2 {
+            match self.connect_once().await {
+                Ok((connection, h3_guard, udp, rate)) => {
+                    if let Some(rate) = rate {
+                        self.rate.store(rate, Ordering::Relaxed);
+                        connection.set_bandwidth(rate);
+                    }
+                    let tuic = Hysteria2Connection::new(
+                        connection,
+                        h3_guard,
+                        udp,
+                        self.runtime.clone(),
+                        self.token.child_token(),
+                    );
+                    *guard = Some(Arc::clone(&tuic));
+                    return Ok(tuic);
+                }
+                Err(error) if attempt == 0 => last_error = Some(error),
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last_error.unwrap_or_else(|| io::Error::other("Hysteria2 connection failed")))
+    }
+
+    async fn connect_once(&self) -> io::Result<(QuicConnection, H3ClientGuard, bool, Option<u64>)> {
         let remote = self
             .dialer
             .resolve(&self.server)
@@ -165,24 +209,12 @@ impl Hysteria2Runtime {
             .get("hysteria-udp")
             .and_then(|value| value.to_str().ok())
             .is_some_and(|value| value.eq_ignore_ascii_case("true"));
-        if let Some(rate) = response
+        let rate = response
             .headers()
             .get("hysteria-cc-rx")
             .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse::<u64>().ok())
-        {
-            self.rate.store(rate, Ordering::Relaxed);
-            connection.set_bandwidth(rate);
-        }
-        let tuic = Hysteria2Connection::new(
-            connection,
-            h3_guard,
-            udp,
-            self.runtime.clone(),
-            self.token.child_token(),
-        );
-        *guard = Some(Arc::clone(&tuic));
-        Ok(tuic)
+            .and_then(|value| value.parse::<u64>().ok());
+        Ok((connection, h3_guard, udp, rate))
     }
 }
 
