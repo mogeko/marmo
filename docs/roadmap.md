@@ -77,7 +77,7 @@ under ADR-0030, and root HTTP/2 multiplexing/pooling under ADR-0031.
 
 ## Phase 3 — QUIC, TUIC, Hysteria2, gRPC, XHTTP
 
-**Status: in progress.** P3-1, P3-2, and P3-3 are complete; P3-4 through P3-11
+**Status: in progress.** P3-1, P3-2, and P3-3 are complete; P3-4 through P3-12
 remain.
 
 | ID | Item | Status | Depends on | Exit criteria | Estimate |
@@ -93,6 +93,7 @@ remain.
 | P3-9 | Hysteria2 Brutal pacing parity | Planned | P3-4 | Match quic-go window multiplier, pacer, and loss compensation, or record why the bounded approximation is sufficient | 1–2 d |
 | P3-10 | Hysteria2 Salamander obfuscation | Planned | P3-4 | BLAKE2b-256 key/salt packet wrapper, bounded buffers, reference interop | 1–2 d |
 | P3-11 | Hysteria2 multi-user authentication | Planned | P3-4 | Bounded user table, auth IDs, duplicate rejection, secret zeroization, multi-user tests | 1 d |
+| P3-12 | Hysteria2 injected masquerade provider | Planned | P3-4 | Embedder-supplied file/proxy response source, bounded headers/body, no library filesystem I/O, explicit proxy SSRF policy | 1–2 d |
 
 XHTTP is newer than ADR-0002: current Xray releases removed HTTP/2 in favour
 of XHTTP, so it is the compatibility transport to add after the H2 work. It
@@ -103,11 +104,11 @@ generation and is not planned (a new ADR and an embedder requirement would be
 needed). P3-7 and P3-8 are follow-ups to the P3-3 single-connection,
 single-user baseline, not Phase 3 gate items.
 
-Hysteria2 core lands in P3-4 under ADR-0037. Salamander obfuscation (P3-10),
-multi-user authentication (P3-11), and exact Brutal pacing parity (P3-9) are
-follow-ups. Port hopping, ACLs, sniffing, and a full HTTP/3 masquerade site are
-deployment features outside the library; an embedder may provide them around
-the library.
+Hysteria2 core lands in P3-4 under ADR-0037, including an inline static-string
+masquerade with a 404 default. Salamander obfuscation (P3-10), multi-user
+authentication (P3-11), exact Brutal pacing parity (P3-9), and an injected
+masquerade provider for file/reverse-proxy content (P3-12) are follow-ups.
+Port hopping, ACLs, and sniffing are deployment features outside the library.
 
 **Phase 3 gate:** QUIC adapter bounded and cancellable; TUIC and Hysteria2
 interop against self-hosted reference implementations; gRPC framing/trailer
@@ -157,6 +158,7 @@ P1 core (net, config, relay, limits)
                                                    --> P3-4 Hysteria2 --> P3-9 Brutal parity
                                                                      --> P3-10 Salamander
                                                                      --> P3-11 Hysteria2 multi-user
+                                                                     --> P3-12 masquerade provider
                               P3-2 + P3-3 ---------> P3-8 QUIC pooling
   |
   +--> P4-1 TUN --> P4-2 transparent --> P4-3 platform hardening
@@ -174,8 +176,9 @@ P1 core (net, config, relay, limits)
    reuses the QUIC adapter.
 4. P3-7 and P3-8 follow the P3-3 baseline; they raise the user and connection
    ceilings without changing the TUIC wire format.
-5. P3-9 through P3-11 follow the P3-4 Hysteria2 baseline; they add exact
-   congestion parity, obfuscation, and multi-user authentication.
+5. P3-9 through P3-12 follow the P3-4 Hysteria2 baseline; they add exact
+   congestion parity, obfuscation, multi-user authentication, and an injected
+   masquerade provider.
 6. Phase 4 TUN/transparent depends on routing and platform work; production-readiness review
    is last; an external audit is optional under the current 0.x policy.
 
@@ -223,9 +226,9 @@ crates.io index before anything that depends on it.
 - TUIC 0-RTT and the sing-box `udp_over_stream` extension are not planned for
   P3-3; 0-RTT needs a replay-risk decision, and `udp_over_stream` is a non-TUIC
   extension.
-- Hysteria2 port hopping, ACLs, sniffing, and a full HTTP/3 masquerade site are
-  deployment features outside the embeddable library; P3-4 provides the core
-  relay and a 404 fallback.
+- Hysteria2 port hopping, ACLs, and sniffing are deployment features outside
+  the embeddable library; P3-4 provides the core relay plus static-string
+  masquerade, and P3-12 adds an injected file/proxy provider.
 
 ## Tracking
 

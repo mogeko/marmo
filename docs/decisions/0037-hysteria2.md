@@ -1,6 +1,6 @@
 # ADR-0037: Hysteria2 inbound and outbound
 
-- Status: Proposed
+- Status: Accepted (2026-12-01)
 - Date: 2026-12-01
 - Deciders: @mogeko
 - Related: ADR-0004, ADR-0009, ADR-0015, ADR-0018, ADR-0035, ADR-0036
@@ -42,11 +42,12 @@ Implement Hysteria2 core protocol in P3-4. Keep optional extensions explicit.
 
 - Hysteria2 only; Hysteria1 is not planned.
 - TCP and UDP relay.
-- HTTP/3 authentication with a minimal 404 fallback for unauthenticated
-  requests. Full masquerade content, reverse proxying, ACLs, sniffing, and port
-  hopping are embedder or later work, not library behavior.
-- Salamander obfuscation, multi-user authentication, and exact
-  quic-go Brutal pacing parity are follow-ups (P3-9 through P3-11).
+- HTTP/3 authentication with an inline static-string masquerade and a 404
+  fallback for unauthenticated requests. File and reverse-proxy masquerade,
+  ACLs, sniffing, and port hopping are embedder or later work, not P3-4.
+- Salamander obfuscation, multi-user authentication, exact quic-go Brutal
+  pacing parity, and an injected masquerade provider are follow-ups (P3-9
+  through P3-12).
 - No Hysteria2 client bandwidth auto-tuning beyond the protocol headers.
 
 ### HTTP/3 authentication
@@ -58,8 +59,9 @@ Hysteria needs:
 - client: one `POST https://hysteria/auth` request with the Hysteria headers,
   read the response head, then release the HTTP/3 driver while keeping the
   underlying `quinn::Connection`;
-- server: accept one request, validate it, send `233 HyOK` or `404`, then
-  release the HTTP/3 driver and hand the same QUIC connection to the proxy.
+- server: accept one request, validate it, send `233 HyOK`; on failure send
+  the configured static masquerade response (default `404`), then release the
+  HTTP/3 driver and hand the same QUIC connection to the proxy.
 
 The handoff is the main technical risk. A bounded spike must prove that
 dropping the `h3` connection object does not close the QUIC connection and that
@@ -84,6 +86,12 @@ Inbound:
   "password": "…",
   "congestion": "bbr",
   "udp": true,
+  "masquerade": {
+    "type": "string",
+    "content": "hello world",
+    "status_code": 200,
+    "headers": { "content-type": "text/plain" }
+  },
   "tls": {
     "certificate": "…",
     "private_key": "…",
@@ -119,6 +127,11 @@ Rules:
   `Hysteria-CC-RX`; the server advertises `up_bps` (or `auto`/`0`).
 - `udp` defaults to `true`; disabling it makes the server answer UDP=false and
   silently discard UDP messages.
+- `masquerade` is optional and applies to non-authenticated HTTP/3 requests.
+  P3-4 accepts only `type: "string"`: inline `content` (maximum 64 KiB),
+  `status_code` (100–599), and up to 16 `headers` (name at most 64 bytes,
+  value at most 1024 bytes). When absent, the response is `404`. `file` and
+  `proxy` are rejected; the injected provider is P3-12.
 - No `transport` object: Hysteria2 is not a `Layer` composition.
 - No `zero_rtt` field; 0-RTT remains disabled.
 
@@ -186,7 +199,8 @@ configured BBR/CUBIC/NewReno controller instead of Brutal.
   Pre-auth streams and datagrams are refused or dropped; no relay task is
   started.
 - The HTTP/3 auth exchange runs under `tls.handshake_timeout_s`; the auth path
-  is `/auth` and a request for another path gets `404`.
+  is `/auth`. A failed auth or any other HTTP/3 request receives the static
+  masquerade response, or `404` when none is configured.
 - After authentication the HTTP/3 driver is released; the proxy accept loop
   owns the QUIC connection.
 - Shutdown closes the endpoint, cancels connection tasks, and waits a bounded
@@ -229,9 +243,10 @@ connection counters reuse the existing events.
    protocol.
 2. **Skip HTTP/3 and use a private QUIC auth frame.** Rejected: reference
    clients would not interoperate and the server would not look like HTTP/3.
-3. **Implement full HTTP/3 masquerade inside the library.** Rejected: content,
-   reverse proxying, and site policy belong to the embedder. A 404 fallback is
-   protocol-compliant.
+3. **Implement full HTTP/3 masquerade inside the library.** Rejected: file
+   serving, reverse proxying, and site policy belong to the embedder. A static
+   inline string plus a 404 default is protocol-compliant; file/proxy content
+   is the injected provider in P3-12.
 4. **Use only BBR/CUBIC and defer Brutal entirely.** Viable, but Hysteria2's
    bandwidth policy is part of the roadmap exit criteria. A fixed-rate
    controller gives a useful Brutal-compatible path; exact parity is P3-9.
@@ -239,8 +254,9 @@ connection counters reuse the existing events.
    around the UDP socket and its own interop matrix. Deferred to P3-10.
 6. **Multi-user auth now.** Deferred to P3-11; one credential matches the
    existing library configuration model.
-7. **Port hopping, ACLs, sniffing, and masquerade content now.** Rejected for
-   P3-4; these are deployment features, not the core relay protocol.
+7. **Port hopping, ACLs, sniffing, file/proxy masquerade content now.**
+   Rejected for P3-4; these are deployment features, not the core relay
+   protocol. Static string masquerade remains in P3-4 because it needs no I/O.
 
 ## Consequences
 
@@ -259,12 +275,13 @@ Negative:
 - `h3` and `h3-quinn` add an HTTP/3 dependency and a handoff risk.
 - The Brutal controller is not byte-identical to quic-go until P3-9.
 - Salamander, multi-user, and deployment features are absent from P3-4.
-- HTTP/3 masquerade is a bare 404, which may be easier to fingerprint than a
-  configured site.
+- Static-string masquerade is still easy to fingerprint compared to a real
+  site; file and reverse-proxy content need the injected provider (P3-12).
 
 Tests and observation:
 
-- HTTP/3 auth success, wrong auth (404), oversized headers, and handoff spike.
+- HTTP/3 auth success, wrong auth (configured static response and 404
+  default), oversized masquerade content/headers, and the handoff spike.
 - TCP echo, half-close, domain target, error status.
 - UDP native, fragmented datagrams, 128-session cap, idle expiry, full-cone
   reply.
@@ -282,14 +299,18 @@ Follow-up:
   interop.
 - **P3-11** Hysteria2 multi-user authentication: bounded user table, auth IDs,
   secret zeroization, tests.
-- Port hopping, ACLs, sniffing, and masquerade content are out of scope; an
-  embedder can provide them around the library.
+- **P3-12** Hysteria2 injected masquerade provider: an embedder-supplied
+  response source for file/reverse-proxy content, with bounded headers/body,
+  no library filesystem I/O, and an explicit SSRF policy for proxies.
+- Port hopping, ACLs, and sniffing are out of scope; an embedder can provide
+  them around the library.
 
 ## Approval
 
-- [ ] Accept the recommendation (HTTP/3 auth via `h3`, TCP/UDP core, BBR/CUBIC/
-      NewReno, bounded fixed-rate Brutal approximation, one user, no
-      Salamander/port hopping).
+- [x] Accept the recommendation (HTTP/3 auth via `h3`, TCP/UDP core, BBR/CUBIC/
+      NewReno, bounded fixed-rate Brutal approximation, one user, static-string
+      masquerade with 404 default, no file/proxy masquerade, no Salamander or
+      port hopping, P3-9 through P3-12 follow-ups).
 - [ ] Accept with BBR/CUBIC only and move Brutal to P3-9.
 - [ ] Require Salamander in P3-4.
 - [ ] Reject this protocol scope.

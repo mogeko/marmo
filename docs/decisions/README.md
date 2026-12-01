@@ -60,7 +60,7 @@ ADR-0017 onward.
 | [0034](0034-http1-single-request-policy.md) | HTTP/1 single-request forwarding policy | Accepted (2026-11-24) | one routed head; opaque remainder now; full framing as P4-6 |
 | [0035](0035-quic-endpoint-boundary.md) | QUIC endpoint boundary and `quinn` adapter | Accepted (2026-11-29) | root endpoint + fixed bounds; no config change in P3-2 |
 | [0036](0036-tuic-v5.md) | TUIC v5 inbound and outbound | Accepted (2026-11-29) | v5 only; UDP-only listener; native/quic UDP; full-cone direct |
-| [0037](0037-hysteria2.md) | Hysteria2 inbound and outbound | Proposed | HTTP/3 auth; TCP/UDP; Brutal approximation; Salamander deferred |
+| [0037](0037-hysteria2.md) | Hysteria2 inbound and outbound | Accepted (2026-12-01) | HTTP/3 auth; TCP/UDP; static string masquerade; Brutal approximation; P3-9..P3-12 follow-ups |
 
 ADR-0001, 0003, 0007, 0010, 0013, and 0014 are superseded. ADR-0009 is
 superseded only in its license half; its clean-room protocol rule remains in
