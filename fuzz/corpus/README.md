@@ -12,6 +12,7 @@ timestamps, or shared with the golden fixtures under
 | `ss2022_tcp` | `request-*`, `response-*`, `chunk-*`, `fixture-seed` | Encoder-produced with fixed PSK/salt/timestamp |
 | `ss2022_udp` | `packet-*`, `fixture-seed` | Encoder-produced with fixed PSK/session/packet id |
 | `trojan` | `auth`, `request`, `udp`, `fixture-*` | Spec hand-written, plus the golden fixtures |
+| `tuic` | `authenticate`, `connect-domain`, `packet-ipv4`, `dissociate`, `heartbeat` | TUIC v5 SPEC.md, hand-written |
 | `vless` | `request`, `response`, `mux`, `uot`, `fixture-request` | Spec hand-written and encoder-produced |
 | `vmess` | `request`, `response`, `chunk`, `mux`, `fixture-*` | Encoder-produced with fixed keys/timestamps, plus hand-written metadata and the golden fixtures |
 | `mux` | `new-tcp`, `keep-udp`, `end`, `keepalive`, `new-tcp.frame` | Golden fixtures under `crates/marmo-proto/tests/fixtures/mux/` |

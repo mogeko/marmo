@@ -59,10 +59,15 @@ impl Drop for BackgroundTasks {
     }
 }
 
+pub(crate) enum BoundListener {
+    Tcp(TcpListener),
+    Quic(marmo_transport::quic::QuicServerEndpoint),
+}
+
 pub(crate) struct BoundInbound {
     pub(crate) tag: Arc<str>,
     pub(crate) kind: InboundKind,
-    pub(crate) listener: TcpListener,
+    pub(crate) listener: BoundListener,
     pub(crate) local_addr: SocketAddr,
     pub(crate) udp: Option<UdpSocket>,
     pub(crate) sniffing: Option<Policy>,
@@ -73,9 +78,12 @@ impl BoundInstance {
     /// for protocols that serve both.
     pub fn local_addrs(&self) -> impl Iterator<Item = BoundAddr<'_>> {
         self.inbounds.iter().flat_map(|inbound| {
-            let tcp = BoundAddr {
+            let primary = BoundAddr {
                 tag: inbound.tag.as_ref(),
-                network: Network::Tcp,
+                network: match inbound.listener {
+                    BoundListener::Tcp(_) => Network::Tcp,
+                    BoundListener::Quic(_) => Network::Udp,
+                },
                 addr: inbound.local_addr,
             };
             let udp = inbound
@@ -87,7 +95,7 @@ impl BoundInstance {
                     network: Network::Udp,
                     addr,
                 });
-            std::iter::once(tcp).chain(udp)
+            std::iter::once(primary).chain(udp)
         })
     }
 
@@ -193,7 +201,29 @@ impl BoundInstance {
     }
 }
 
-async fn serve_inbound(mut inbound: BoundInbound, context: Arc<Context>) -> Result<(), ServeError> {
+async fn serve_inbound(inbound: BoundInbound, context: Arc<Context>) -> Result<(), ServeError> {
+    let BoundInbound {
+        tag,
+        kind,
+        listener,
+        local_addr: _,
+        udp,
+        sniffing,
+    } = inbound;
+    match listener {
+        BoundListener::Tcp(listener) => {
+            serve_tcp_inbound(tag, kind, listener, udp, sniffing, context).await
+        }
+        BoundListener::Quic(endpoint) => {
+            serve_quic_inbound(tag, kind, endpoint, sniffing, context).await
+        }
+    }
+}
+
+async fn serve_tcp_inbound(
+    tag: Arc<str>, kind: InboundKind, listener: TcpListener, mut udp: Option<UdpSocket>,
+    sniffing: Option<Policy>, context: Arc<Context>,
+) -> Result<(), ServeError> {
     let token = context.supervisor.token();
     let mut connections = JoinSet::new();
     let mut shared = JoinSet::new();
@@ -201,11 +231,11 @@ async fn serve_inbound(mut inbound: BoundInbound, context: Arc<Context>) -> Resu
     let mut fatal = None;
     let runtime = context.runtime.clone();
 
-    if let Some(socket) = inbound.udp.take()
-        && let InboundKind::Shadowsocks { method, key, .. } = &inbound.kind
+    if let Some(socket) = udp.take()
+        && let InboundKind::Shadowsocks { method, key, .. } = &kind
     {
         let udp_context = Arc::clone(&context);
-        let tag = Arc::clone(&inbound.tag);
+        let tag = Arc::clone(&tag);
         let (method, key) = (*method, Arc::clone(key));
         let _ = shared.spawn_on(
             inbound::shadowsocks_udp::serve(socket, udp_context, tag, method, key),
@@ -231,7 +261,7 @@ async fn serve_inbound(mut inbound: BoundInbound, context: Arc<Context>) -> Resu
                 }));
                 break;
             }
-            accepted = inbound.listener.accept() => {
+            accepted = listener.accept() => {
                 let (stream, _peer) = match accepted {
                     Ok(pair) => pair,
                     Err(error)
@@ -244,7 +274,7 @@ async fn serve_inbound(mut inbound: BoundInbound, context: Arc<Context>) -> Resu
                     }
                     Err(source) => {
                         fatal = Some(ServeError::Accept {
-                            inbound: inbound.tag.to_string(),
+                            inbound: tag.to_string(),
                             source,
                         });
                         break;
@@ -257,9 +287,8 @@ async fn serve_inbound(mut inbound: BoundInbound, context: Arc<Context>) -> Resu
                     continue;
                 };
                 context.metrics.record(MetricEvent::ConnectionAccepted);
-                let tag = Arc::clone(&inbound.tag);
-                let kind = inbound.kind.clone();
-                let sniffing = inbound.sniffing;
+                let tag = Arc::clone(&tag);
+                let kind = kind.clone();
                 let task_context = Arc::clone(&context);
                 let deadline = Deadline::after(
                     context.limits.handshake_timeout,
@@ -311,6 +340,7 @@ async fn serve_inbound(mut inbound: BoundInbound, context: Arc<Context>) -> Resu
                             )
                             .await;
                         }
+                        InboundKind::Tuic { .. } => {}
                         InboundKind::Vless { uuid, layers, h2 } => {
                             if let Some(options) = h2 {
                                 inbound::vless::serve_h2(
@@ -387,6 +417,91 @@ async fn serve_inbound(mut inbound: BoundInbound, context: Arc<Context>) -> Resu
         connections.abort_all();
         while connections.join_next().await.is_some() {}
     }
+    match fatal {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+async fn serve_quic_inbound(
+    tag: Arc<str>, kind: InboundKind, endpoint: marmo_transport::quic::QuicServerEndpoint,
+    sniffing: Option<Policy>, context: Arc<Context>,
+) -> Result<(), ServeError> {
+    let InboundKind::Tuic {
+        user, auth_timeout, ..
+    } = kind
+    else {
+        return Err(ServeError::Task(
+            "non-TUIC inbound used a QUIC listener".into(),
+        ));
+    };
+    let token = context.supervisor.token();
+    let mut connections = JoinSet::new();
+    let mut reap = interval(Duration::from_secs(1));
+    let mut fatal = None;
+    let runtime = context.runtime.clone();
+
+    loop {
+        reap_finished(&mut connections, &context.metrics);
+        tokio::select! {
+            _ = token.cancelled() => break,
+            _ = reap.tick() => {
+                reap_finished(&mut connections, &context.metrics);
+            }
+            accepted = endpoint.accept() => match accepted {
+                Ok(connection) => {
+                    let Some(permit) = context.supervisor.try_acquire() else {
+                        context.metrics.record(MetricEvent::ConnectionRejected);
+                        connection.close(0, b"connection limit");
+                        continue;
+                    };
+                    context.metrics.record(MetricEvent::ConnectionAccepted);
+                    let tag = Arc::clone(&tag);
+                    let user = Arc::clone(&user);
+                    let task_context = Arc::clone(&context);
+                    let guard = ConnectionGuard(Arc::clone(&context.metrics));
+                    let connection_token = token.child_token();
+                    let _ = connections.spawn_on(async move {
+                        let _permit = permit;
+                        let _guard = guard;
+                        inbound::tuic::serve_connection(
+                            connection,
+                            task_context,
+                            tag,
+                            user,
+                            auth_timeout,
+                            sniffing,
+                            connection_token,
+                        )
+                        .await;
+                    }, &runtime);
+                }
+                Err(marmo_transport::quic::QuicError::ConnectionLimit) => {
+                    context.metrics.record(MetricEvent::ConnectionRejected);
+                }
+                Err(marmo_transport::quic::QuicError::Closed) => break,
+                Err(error) => {
+                    fatal = Some(ServeError::Accept {
+                        inbound: tag.to_string(),
+                        source: io::Error::other(error.to_string()),
+                    });
+                    break;
+                }
+            }
+        }
+    }
+
+    endpoint.close();
+    let grace = context.limits.shutdown_grace;
+    let drain = async { while connections.join_next().await.is_some() {} };
+    if timeout(grace, drain).await.is_err() {
+        connections.abort_all();
+        while connections.join_next().await.is_some() {}
+    }
+    // A peer that vanished after receiving CONNECTION_CLOSE can keep `quinn`
+    // draining until its idle timeout. Cap the wait instead of delaying the
+    // instance shutdown.
+    let _ = timeout(Duration::from_secs(1), endpoint.wait_idle()).await;
     match fatal {
         Some(error) => Err(error),
         None => Ok(()),

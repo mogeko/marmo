@@ -7,8 +7,8 @@ use marmo_proto::vless::Uuid;
 use super::raw::{RawConfig, RawInbound, RawInboundProtocol, RawOutbound, RawOutboundProtocol};
 use super::secret::SecretString;
 use super::{
-    ConfigError, ConfigInner, HealthCheck, InboundTls, Sniffing, Strategy, StreamTransport, Tls,
-    VmessSecurity,
+    ConfigError, ConfigInner, CongestionControl, HealthCheck, InboundTls, Sniffing, Strategy,
+    StreamTransport, Tls, UdpRelayMode, VmessSecurity,
 };
 
 /// A validated inbound listener.
@@ -65,6 +65,25 @@ pub enum Inbound {
         /// Opt-in sniffing policy.
         sniffing: Option<Sniffing>,
     },
+    /// TUIC v5 over QUIC.
+    Tuic {
+        /// Unique, non-empty tag.
+        tag: String,
+        /// Bound UDP listen endpoint.
+        listen: Endpoint,
+        /// Client UUID.
+        uuid: Uuid,
+        /// Authentication password; redacted and zeroized.
+        password: SecretString,
+        /// TLS termination settings.
+        tls: InboundTls,
+        /// QUIC congestion controller.
+        congestion_control: CongestionControl,
+        /// Authentication deadline in seconds.
+        auth_timeout_s: u16,
+        /// Opt-in sniffing policy.
+        sniffing: Option<Sniffing>,
+    },
     /// VLESS over TLS.
     Vless {
         /// Unique, non-empty tag.
@@ -106,6 +125,7 @@ impl Inbound {
             | Self::Http { tag, .. }
             | Self::Shadowsocks { tag, .. }
             | Self::Trojan { tag, .. }
+            | Self::Tuic { tag, .. }
             | Self::Vless { tag, .. }
             | Self::Vmess { tag, .. } => tag,
         }
@@ -119,6 +139,7 @@ impl Inbound {
             | Self::Http { listen, .. }
             | Self::Shadowsocks { listen, .. }
             | Self::Trojan { listen, .. }
+            | Self::Tuic { listen, .. }
             | Self::Vless { listen, .. }
             | Self::Vmess { listen, .. } => listen,
         }
@@ -132,6 +153,7 @@ impl Inbound {
             | Self::Http { sniffing, .. }
             | Self::Shadowsocks { sniffing, .. }
             | Self::Trojan { sniffing, .. }
+            | Self::Tuic { sniffing, .. }
             | Self::Vless { sniffing, .. }
             | Self::Vmess { sniffing, .. } => sniffing.as_ref(),
         }
@@ -156,6 +178,7 @@ impl Inbound {
                 Self::shadowsocks_from_raw(raw, index, tag, listen, sniffing)
             }
             RawInboundProtocol::Trojan => Self::trojan_from_raw(raw, index, tag, listen, sniffing),
+            RawInboundProtocol::Tuic => Self::tuic_from_raw(raw, index, tag, listen, sniffing),
             RawInboundProtocol::Vless => Self::vless_from_raw(raw, index, tag, listen, sniffing),
             RawInboundProtocol::Vmess => Ok(Self::Vmess {
                 tag,
@@ -213,6 +236,29 @@ impl Inbound {
         })
     }
 
+    fn tuic_from_raw(
+        raw: &RawInbound, index: usize, tag: String, listen: Endpoint, sniffing: Option<Sniffing>,
+    ) -> Result<Self, ConfigError> {
+        let uuid = conversion_uuid_text(raw.uuid.as_deref(), format!("inbounds[{index}].uuid"))?;
+        let password = conversion_secret_text(
+            raw.password.as_deref(),
+            format!("inbounds[{index}].password"),
+        )?;
+        let tls = raw.tls.clone().ok_or_else(|| {
+            conversion_error(format!("inbounds[{index}].tls"), "required for tuic")
+        })?;
+        Ok(Self::Tuic {
+            tag,
+            listen,
+            uuid,
+            password,
+            tls,
+            congestion_control: raw.congestion_control.unwrap_or_default(),
+            auth_timeout_s: raw.auth_timeout_s.unwrap_or(3),
+            sniffing,
+        })
+    }
+
     fn vless_from_raw(
         raw: &RawInbound, index: usize, tag: String, listen: Endpoint, sniffing: Option<Sniffing>,
     ) -> Result<Self, ConfigError> {
@@ -242,6 +288,10 @@ impl Inbound {
             transport: None,
             fallback: None,
             sniffing: self.sniffing().cloned(),
+            congestion_control: None,
+            udp_relay_mode: None,
+            auth_timeout_s: None,
+            heartbeat_s: None,
         };
         match self {
             Self::Socks5 { .. } => raw.protocol = RawInboundProtocol::Socks5,
@@ -263,6 +313,21 @@ impl Inbound {
                 raw.password = Some(password.expose().to_owned());
                 raw.tls = Some(tls.clone());
                 raw.fallback = fallback.as_ref().map(ToString::to_string);
+            }
+            Self::Tuic {
+                uuid,
+                password,
+                tls,
+                congestion_control,
+                auth_timeout_s,
+                ..
+            } => {
+                raw.protocol = RawInboundProtocol::Tuic;
+                raw.uuid = Some(uuid.to_string());
+                raw.password = Some(password.expose().to_owned());
+                raw.tls = Some(tls.clone());
+                raw.congestion_control = Some(*congestion_control);
+                raw.auth_timeout_s = Some(*auth_timeout_s);
             }
             Self::Vless {
                 uuid,
@@ -342,6 +407,25 @@ pub enum Outbound {
         /// TLS client settings.
         tls: Tls,
     },
+    /// TUIC v5 over QUIC.
+    Tuic {
+        /// Unique, non-empty tag.
+        tag: String,
+        /// Proxy server endpoint.
+        server: Endpoint,
+        /// Client UUID.
+        uuid: Uuid,
+        /// Authentication password; redacted and zeroized.
+        password: SecretString,
+        /// TLS client settings.
+        tls: Tls,
+        /// QUIC congestion controller.
+        congestion_control: CongestionControl,
+        /// UDP carriage mode.
+        udp_relay_mode: UdpRelayMode,
+        /// Heartbeat interval in seconds; `0` disables it.
+        heartbeat_s: u16,
+    },
     /// VLESS.
     Vless {
         /// Unique, non-empty tag.
@@ -388,6 +472,7 @@ impl Outbound {
             | Self::Selector { tag, .. }
             | Self::Shadowsocks { tag, .. }
             | Self::Trojan { tag, .. }
+            | Self::Tuic { tag, .. }
             | Self::Vless { tag, .. }
             | Self::Vmess { tag, .. } => tag,
         }
@@ -432,6 +517,24 @@ impl Outbound {
                 tls: raw.tls.clone().ok_or_else(|| {
                     conversion_error(format!("outbounds[{index}].tls"), "required for trojan")
                 })?,
+            }),
+            RawOutboundProtocol::Tuic => Ok(Self::Tuic {
+                tag: raw.tag.clone(),
+                server: conversion_server(raw, index)?,
+                uuid: conversion_uuid_text(
+                    raw.uuid.as_deref(),
+                    format!("outbounds[{index}].uuid"),
+                )?,
+                password: conversion_secret_text(
+                    raw.password.as_deref(),
+                    format!("outbounds[{index}].password"),
+                )?,
+                tls: raw.tls.clone().ok_or_else(|| {
+                    conversion_error(format!("outbounds[{index}].tls"), "required for tuic")
+                })?,
+                congestion_control: raw.congestion_control.unwrap_or_default(),
+                udp_relay_mode: raw.udp_relay_mode.unwrap_or_default(),
+                heartbeat_s: raw.heartbeat_s.unwrap_or(10),
             }),
             RawOutboundProtocol::Vless => Ok(Self::Vless {
                 tag: raw.tag.clone(),
@@ -490,6 +593,25 @@ impl Outbound {
                 let mut raw = Self::server_raw(tag, RawOutboundProtocol::Trojan, server);
                 raw.password = Some(password.expose().to_owned());
                 raw.tls = Some(tls.clone());
+                raw
+            }
+            Self::Tuic {
+                tag,
+                server,
+                uuid,
+                password,
+                tls,
+                congestion_control,
+                udp_relay_mode,
+                heartbeat_s,
+            } => {
+                let mut raw = Self::server_raw(tag, RawOutboundProtocol::Tuic, server);
+                raw.uuid = Some(uuid.to_string());
+                raw.password = Some(password.expose().to_owned());
+                raw.tls = Some(tls.clone());
+                raw.congestion_control = Some(*congestion_control);
+                raw.udp_relay_mode = Some(*udp_relay_mode);
+                raw.heartbeat_s = Some(*heartbeat_s);
                 raw
             }
             Self::Vless {
@@ -565,6 +687,10 @@ impl Outbound {
             nodes: None,
             strategy: None,
             health_check: None,
+            congestion_control: None,
+            udp_relay_mode: None,
+            auth_timeout_s: None,
+            heartbeat_s: None,
         }
     }
 

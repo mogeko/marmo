@@ -11,6 +11,7 @@ use marmo_proto::trojan::PasswordHash;
 use marmo_proto::vless::Uuid;
 use marmo_proto::vmess::{CmdKey, Security as VmessCipher};
 use marmo_transport::h2::{H2ClientOptions, H2ServerOptions};
+use marmo_transport::quic::{QuicClientOptions, QuicCongestion, QuicServerOptions};
 use marmo_transport::tls::{TlsClient, TlsClientOptions, TlsServer, TlsServerOptions};
 use marmo_transport::ws::{WsClient, WsClientOptions, WsServer, WsServerOptions};
 use marmo_transport::{
@@ -21,7 +22,10 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroize;
 
 use super::error::{BindError, BuildError};
-use crate::config::{HealthCheck, Strategy, StreamNetwork, StreamTransport};
+use crate::config::{
+    CongestionControl, HealthCheck, SecretString, Strategy, StreamNetwork, StreamTransport,
+    UdpRelayMode,
+};
 use crate::direct::Dialer;
 use crate::limits::RuntimeLimits;
 use crate::metrics::{MetricEvent, Metrics};
@@ -143,6 +147,30 @@ impl Context {
     }
 }
 
+/// One TUIC inbound credential.
+#[derive(Clone)]
+pub(crate) struct TuicUser {
+    pub(crate) uuid: Arc<Uuid>,
+    pub(crate) password: Arc<SecretString>,
+}
+
+impl TuicUser {
+    pub(crate) fn new(uuid: Uuid, password: SecretString) -> Self {
+        Self {
+            uuid: Arc::new(uuid),
+            password: Arc::new(password),
+        }
+    }
+}
+
+pub(crate) fn quic_congestion(value: CongestionControl) -> QuicCongestion {
+    match value {
+        CongestionControl::Cubic => QuicCongestion::Cubic,
+        CongestionControl::NewReno => QuicCongestion::NewReno,
+        CongestionControl::Bbr => QuicCongestion::Bbr,
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum InboundKind {
     Socks5,
@@ -156,6 +184,12 @@ pub(crate) enum InboundKind {
         password: Arc<PasswordHash>,
         tls: Arc<TlsServer>,
         fallback: Option<Endpoint>,
+    },
+    Tuic {
+        user: Arc<TuicUser>,
+        tls: Arc<InboundTlsConfig>,
+        congestion: QuicCongestion,
+        auth_timeout: Duration,
     },
     Vless {
         uuid: Arc<Uuid>,
@@ -188,6 +222,12 @@ pub(crate) enum InboundConfig {
         password: Arc<PasswordHash>,
         tls: InboundTlsConfig,
         fallback: Option<Endpoint>,
+    },
+    Tuic {
+        user: Arc<TuicUser>,
+        tls: InboundTlsConfig,
+        congestion: QuicCongestion,
+        auth_timeout: Duration,
     },
     Vless {
         uuid: Arc<Uuid>,
@@ -225,6 +265,25 @@ impl InboundTlsConfig {
     }
 }
 
+impl InboundTlsConfig {
+    pub(crate) fn quic_options(&self, congestion: QuicCongestion) -> QuicServerOptions<'_> {
+        QuicServerOptions {
+            certificate: &self.certificate,
+            private_key: &self.private_key,
+            alpn: &self.alpn,
+            client_ca: self.client_ca.as_deref(),
+            client_auth: match self.client_auth {
+                crate::config::ClientAuth::None => marmo_transport::ClientAuth::None,
+                crate::config::ClientAuth::Optional => marmo_transport::ClientAuth::Optional,
+                crate::config::ClientAuth::Required => marmo_transport::ClientAuth::Required,
+            },
+            idle_timeout: None,
+            handshake_timeout: Some(self.handshake_timeout),
+            congestion: Some(congestion),
+        }
+    }
+}
+
 impl Drop for InboundTlsConfig {
     fn drop(&mut self) {
         self.certificate.zeroize();
@@ -253,6 +312,17 @@ impl InboundConfig {
                 password,
                 tls: build_tls_server(&tls, tag, metrics)?,
                 fallback,
+            },
+            Self::Tuic {
+                user,
+                tls,
+                congestion,
+                auth_timeout,
+            } => InboundKind::Tuic {
+                user,
+                tls: Arc::new(tls),
+                congestion,
+                auth_timeout,
             },
             Self::Vless { uuid, tls, ws, h2 } => {
                 let mut layers: Vec<Arc<dyn Layer>> = Vec::new();
@@ -309,6 +379,15 @@ pub(crate) enum OutboundConfig {
         server: Endpoint,
         password: Arc<PasswordHash>,
         tls: OutboundTlsConfig,
+    },
+    Tuic {
+        server: Endpoint,
+        uuid: Arc<Uuid>,
+        password: Arc<SecretString>,
+        tls: OutboundTlsConfig,
+        congestion: QuicCongestion,
+        udp_relay_mode: UdpRelayMode,
+        heartbeat: Option<Duration>,
     },
     Vless {
         server: Endpoint,
@@ -376,6 +455,23 @@ pub(crate) struct OutboundTlsConfig {
     handshake_timeout: Duration,
 }
 
+impl OutboundTlsConfig {
+    pub(crate) fn quic_options(
+        &self, idle_timeout: Option<Duration>, congestion: QuicCongestion,
+    ) -> QuicClientOptions<'_> {
+        QuicClientOptions {
+            server_name: &self.server_name,
+            alpn: &self.alpn,
+            insecure: self.insecure,
+            client_certificate: self.client_certificate.as_deref(),
+            client_private_key: self.client_private_key.as_deref(),
+            idle_timeout,
+            handshake_timeout: Some(self.handshake_timeout),
+            congestion: Some(congestion),
+        }
+    }
+}
+
 impl Drop for OutboundTlsConfig {
     fn drop(&mut self) {
         if let Some(certificate) = self.client_certificate.as_mut() {
@@ -421,6 +517,25 @@ impl OutboundSpec {
                 password,
                 tls: build_tls_client(&tls, &tag, metrics)?,
                 dialer: dialer.clone(),
+            }),
+            OutboundConfig::Tuic {
+                server,
+                uuid,
+                password,
+                tls,
+                congestion,
+                udp_relay_mode,
+                heartbeat,
+            } => Arc::new(outbound::tuic::TuicOutbound {
+                server,
+                uuid,
+                password,
+                tls,
+                congestion,
+                udp_relay_mode,
+                heartbeat,
+                dialer: dialer.clone(),
+                runtime: OnceLock::new(),
             }),
             OutboundConfig::Vless {
                 server,

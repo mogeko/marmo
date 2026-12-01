@@ -5,6 +5,12 @@ and behavior may change between minor releases.
 
 ## Unreleased
 
+- Add TUIC v5 inbound and outbound over QUIC (ADR-0036): TLS-exporter
+  authentication, TCP relays, native and quic-mode UDP, fragmentation and
+  bounded reassembly, full-cone direct replies, heartbeats, and CUBIC/NewReno/BBR
+  congestion control. TUIC is a UDP-only listener; `tls.alpn` defaults to `h3`.
+  Reference interop against self-hosted sing-box 1.14.6 passed for TCP and both
+  UDP modes in both directions.
 - Add a bounded QUIC endpoint, stream, and datagram adapter in
   `marmo-transport` on `quinn` 0.11 (ADR-0035). Default features are disabled
   so `aws-lc-rs` remains the only crypto provider; the adapter sets fixed

@@ -56,7 +56,7 @@ impl QuicClientEndpoint {
         let crypto = QuicClientConfig::try_from(tls)
             .map_err(|error| QuicError::Config(error.to_string()))?;
         let mut config = ClientConfig::new(Arc::new(crypto));
-        config.transport_config(transport_config(options.idle_timeout)?);
+        config.transport_config(transport_config(options.idle_timeout, options.congestion)?);
 
         let mut endpoint = Endpoint::client(local).map_err(QuicError::Bind)?;
         endpoint.set_default_client_config(config);
@@ -156,7 +156,7 @@ impl QuicServerEndpoint {
             .map_err(|error| QuicError::Config(error.to_string()))?;
         let mut config = ServerConfig::with_crypto(Arc::new(crypto));
         config
-            .transport_config(transport_config(options.idle_timeout)?)
+            .transport_config(transport_config(options.idle_timeout, options.congestion)?)
             .max_incoming(MAX_QUIC_INCOMING)
             .incoming_buffer_size(INCOMING_BUFFER)
             .incoming_buffer_size_total(INCOMING_BUFFER_TOTAL);

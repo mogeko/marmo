@@ -28,10 +28,10 @@ mod vless;
 mod vmess;
 
 pub use config::{
-    ClientAuth, Config, ConfigBuilder, ConfigError, Dns, DnsProtocol, DnsServer, DnsTls,
-    HealthCheck, Inbound, InboundTls, Limits, MAX_CONFIG_BYTES, Outbound, Process, Route, Rule,
-    SecretString, SniffProtocol, Sniffing, Strategy, StreamNetwork, StreamTransport, Tls,
-    VmessSecurity,
+    ClientAuth, Config, ConfigBuilder, ConfigError, CongestionControl, Dns, DnsProtocol, DnsServer,
+    DnsTls, HealthCheck, Inbound, InboundTls, Limits, MAX_CONFIG_BYTES, Outbound, Process, Route,
+    Rule, SecretString, SniffProtocol, Sniffing, Strategy, StreamNetwork, StreamTransport, Tls,
+    UdpRelayMode, VmessSecurity,
 };
 pub use instance::{
     BindError, BoundAddr, BoundInstance, BuildError, Instance, InstanceBuilder, InstanceHandle,

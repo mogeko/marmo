@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use super::{
-    ConfigError, Dns, HealthCheck, InboundTls, Limits, MAX_CONFIG_BYTES, Process, Route, Sniffing,
-    Strategy, StreamTransport, Tls, VmessSecurity,
+    ConfigError, CongestionControl, Dns, HealthCheck, InboundTls, Limits, MAX_CONFIG_BYTES,
+    Process, Route, Sniffing, Strategy, StreamTransport, Tls, UdpRelayMode, VmessSecurity,
 };
 
 /// The strict JSON document.
@@ -64,6 +64,18 @@ pub(crate) struct RawInbound {
     /// Opt-in sniffing of the first stream bytes before routing.
     #[serde(default)]
     pub sniffing: Option<Sniffing>,
+    /// QUIC congestion controller for TUIC.
+    #[serde(default)]
+    pub congestion_control: Option<CongestionControl>,
+    /// TUIC UDP carriage mode.
+    #[serde(default)]
+    pub udp_relay_mode: Option<UdpRelayMode>,
+    /// TUIC authentication deadline.
+    #[serde(default)]
+    pub auth_timeout_s: Option<u16>,
+    /// TUIC heartbeat interval.
+    #[serde(default)]
+    pub heartbeat_s: Option<u16>,
 }
 
 impl Drop for RawInbound {
@@ -89,6 +101,8 @@ pub(crate) enum RawInboundProtocol {
     Socks5,
     /// Trojan over TLS.
     Trojan,
+    /// TUIC v5.
+    Tuic,
     /// VLESS.
     Vless,
     /// VMess AEAD.
@@ -139,6 +153,18 @@ pub(crate) struct RawOutbound {
     /// Selector health check.
     #[serde(default)]
     pub health_check: Option<HealthCheck>,
+    /// QUIC congestion controller for TUIC.
+    #[serde(default)]
+    pub congestion_control: Option<CongestionControl>,
+    /// TUIC UDP carriage mode.
+    #[serde(default)]
+    pub udp_relay_mode: Option<UdpRelayMode>,
+    /// TUIC authentication deadline.
+    #[serde(default)]
+    pub auth_timeout_s: Option<u16>,
+    /// TUIC heartbeat interval.
+    #[serde(default)]
+    pub heartbeat_s: Option<u16>,
 }
 
 impl Drop for RawOutbound {
@@ -166,6 +192,8 @@ pub(crate) enum RawOutboundProtocol {
     Shadowsocks,
     /// Trojan over TLS.
     Trojan,
+    /// TUIC v5.
+    Tuic,
     /// VLESS.
     Vless,
     /// VMess AEAD.

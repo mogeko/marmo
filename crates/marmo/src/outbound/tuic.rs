@@ -1,0 +1,555 @@
+//! TUIC v5 outbound: one authenticated QUIC connection per node.
+
+use std::collections::HashMap;
+use std::io;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
+
+use bytes::Bytes;
+use marmo_net::Endpoint;
+use marmo_proto::tuic::{
+    COMMAND_HEARTBEAT, PacketHeader, VERSION, decode_packet, encode_authenticate, encode_connect,
+    encode_dissociate, encode_packet,
+};
+use marmo_proto::vless::Uuid;
+use marmo_transport::quic::{QuicClientEndpoint, QuicConnection, QuicRecvStream};
+use marmo_transport::{BoxFuture, BoxStream};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::runtime::Handle;
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
+
+use crate::config::{SecretString, UdpRelayMode};
+use crate::direct::Dialer;
+use crate::outbound::datagram::{BoxDatagram, Datagram, DatagramError};
+use crate::outbound::{Connected, Outbound};
+
+/// Maximum UDP associations per QUIC connection.
+const MAX_ASSOCIATIONS: usize = 128;
+/// Queued replies per association.
+const ASSOCIATION_QUEUE: usize = 16;
+/// Maximum fragments in one UDP datagram.
+const MAX_FRAGMENTS: usize = 64;
+/// Largest UDP payload accepted by the protocol.
+const MAX_UDP_PAYLOAD: usize = 65_535;
+/// Maximum Packet size on a QUIC unidirectional stream.
+const MAX_STREAM_PACKET: usize = 16 * 1024;
+/// Largest number of incomplete reassemblies kept per connection.
+const MAX_INCOMPLETE: usize = 64;
+/// Time before an incomplete reassembly is discarded.
+const REASSEMBLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A TUIC outbound node.
+pub(crate) struct TuicOutbound {
+    pub(crate) server: Endpoint,
+    pub(crate) uuid: Arc<Uuid>,
+    pub(crate) password: Arc<SecretString>,
+    pub(crate) tls: crate::instance::OutboundTlsConfig,
+    pub(crate) congestion: marmo_transport::quic::QuicCongestion,
+    pub(crate) udp_relay_mode: UdpRelayMode,
+    pub(crate) heartbeat: Option<std::time::Duration>,
+    pub(crate) dialer: Dialer,
+    pub(crate) runtime: OnceLock<Arc<TuicRuntime>>,
+}
+
+impl Outbound for TuicOutbound {
+    fn connect<'a>(&'a self, target: &'a Endpoint) -> BoxFuture<'a, io::Result<Connected>> {
+        Box::pin(async move {
+            let runtime = self.runtime().await?;
+            let connection = runtime.connection().await?;
+            let stream = connection.open_tcp(target).await?;
+            Ok(Connected::with_bound(stream, None))
+        })
+    }
+
+    fn connect_datagram<'a>(
+        &'a self, _target: &'a Endpoint, _ipv4: bool,
+    ) -> BoxFuture<'a, io::Result<Option<BoxDatagram>>> {
+        Box::pin(async move {
+            let runtime = self.runtime().await?;
+            let connection = runtime.connection().await?;
+            let datagram = connection.open_datagram().await?;
+            Ok(Some(Box::new(datagram) as BoxDatagram))
+        })
+    }
+
+    fn start(&self, runtime: &Handle, token: &CancellationToken) -> Vec<JoinHandle<()>> {
+        if self.runtime.get().is_some() {
+            return Vec::new();
+        }
+        let options = self.tls.quic_options(None, self.congestion);
+        let endpoint = QuicClientEndpoint::bind(SocketAddr::from(([0_u16; 8], 0)), options)
+            .or_else(|_| {
+                let options = self.tls.quic_options(None, self.congestion);
+                QuicClientEndpoint::bind(SocketAddr::from(([0, 0, 0, 0], 0)), options)
+            });
+        let Ok(endpoint) = endpoint else {
+            return Vec::new();
+        };
+        let state = Arc::new(TuicRuntime {
+            endpoint,
+            server: self.server.clone(),
+            dialer: self.dialer.clone(),
+            uuid: Arc::clone(&self.uuid),
+            password: Arc::clone(&self.password),
+            mode: self.udp_relay_mode,
+            heartbeat: self.heartbeat,
+            runtime: runtime.clone(),
+            token: token.child_token(),
+            connection: AsyncMutex::new(None),
+        });
+        let _ = self.runtime.set(Arc::clone(&state));
+        let supervisor = Arc::clone(&state);
+        vec![runtime.spawn(async move {
+            supervisor.token.cancelled().await;
+            supervisor.endpoint.close();
+        })]
+    }
+}
+
+impl TuicOutbound {
+    async fn runtime(&self) -> io::Result<Arc<TuicRuntime>> {
+        self.runtime.get().cloned().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotConnected, "TUIC outbound is not started")
+        })
+    }
+}
+
+pub(crate) struct TuicRuntime {
+    endpoint: QuicClientEndpoint,
+    server: Endpoint,
+    dialer: Dialer,
+    uuid: Arc<Uuid>,
+    password: Arc<SecretString>,
+    mode: UdpRelayMode,
+    heartbeat: Option<std::time::Duration>,
+    runtime: Handle,
+    token: CancellationToken,
+    connection: AsyncMutex<Option<Arc<TuicConnection>>>,
+}
+
+impl TuicRuntime {
+    async fn connection(&self) -> io::Result<Arc<TuicConnection>> {
+        let mut guard = self.connection.lock().await;
+        if let Some(connection) = guard.as_ref()
+            && !connection.is_closed()
+        {
+            return Ok(Arc::clone(connection));
+        }
+        let remote = self
+            .dialer
+            .resolve(&self.server)
+            .await
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        let connection = self
+            .endpoint
+            .connect(remote)
+            .await
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        let mut token = [0_u8; 32];
+        connection
+            .export_keying_material(
+                &mut token,
+                self.uuid.as_bytes(),
+                self.password.expose().as_bytes(),
+            )
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        let authenticate = encode_authenticate(&self.uuid, &token);
+        let mut stream = connection
+            .open_uni()
+            .await
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        stream
+            .write_all(&authenticate)
+            .await
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        stream
+            .shutdown()
+            .await
+            .map_err(|error| io::Error::other(error.to_string()))?;
+
+        let tuic = TuicConnection::new(
+            connection,
+            self.runtime.clone(),
+            self.mode,
+            self.heartbeat,
+            self.token.child_token(),
+        );
+        *guard = Some(Arc::clone(&tuic));
+        Ok(tuic)
+    }
+}
+
+struct TuicConnection {
+    connection: QuicConnection,
+    mode: UdpRelayMode,
+    token: CancellationToken,
+    associations: Mutex<HashMap<u16, mpsc::Sender<(Endpoint, Bytes)>>>,
+    commands: mpsc::Sender<u16>,
+    next_association: AtomicU16,
+    reassemblies: Mutex<HashMap<(u16, u16), Reassembly>>,
+}
+
+impl TuicConnection {
+    fn new(
+        connection: QuicConnection, runtime: Handle, mode: UdpRelayMode,
+        heartbeat: Option<std::time::Duration>, token: CancellationToken,
+    ) -> Arc<Self> {
+        let (commands, receiver) = mpsc::channel(ASSOCIATION_QUEUE);
+        let this = Arc::new(Self {
+            connection,
+            mode,
+            token: token.clone(),
+            associations: Mutex::new(HashMap::new()),
+            commands,
+            next_association: AtomicU16::new(1),
+            reassemblies: Mutex::new(HashMap::new()),
+        });
+        let dispatcher = Arc::clone(&this);
+        let _dispatcher = runtime.spawn(async move {
+            dispatcher.dispatch(receiver).await;
+        });
+        if let Some(interval) = heartbeat {
+            let heartbeat = Arc::clone(&this);
+            let _heartbeat = runtime.spawn(async move {
+                let mut ticker = tokio::time::interval(interval);
+                loop {
+                    tokio::select! {
+                        _ = token.cancelled() => break,
+                        _ = ticker.tick() => {
+                            let payload = Bytes::from_static(&[VERSION, COMMAND_HEARTBEAT]);
+                            let _ = heartbeat.connection.send_datagram(payload);
+                        }
+                    }
+                }
+            });
+        }
+        this
+    }
+
+    fn is_closed(&self) -> bool {
+        self.connection.is_closed()
+    }
+
+    async fn open_tcp(&self, target: &Endpoint) -> io::Result<BoxStream> {
+        let mut stream = self
+            .connection
+            .open_bi()
+            .await
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        stream
+            .write_all(
+                &encode_connect(target).map_err(|error| io::Error::other(error.to_string()))?,
+            )
+            .await?;
+        Ok(Box::new(stream) as BoxStream)
+    }
+
+    async fn open_datagram(self: &Arc<Self>) -> io::Result<TuicDatagram> {
+        let (sender, receiver) = mpsc::channel(ASSOCIATION_QUEUE);
+        let association = {
+            let mut associations = self
+                .associations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if associations.len() >= MAX_ASSOCIATIONS {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "TUIC UDP association limit reached",
+                ));
+            }
+            let association = loop {
+                let candidate = self.next_association.fetch_add(1, Ordering::Relaxed);
+                if !associations.contains_key(&candidate) {
+                    break candidate;
+                }
+            };
+            associations.insert(association, sender);
+            association
+        };
+        Ok(TuicDatagram {
+            connection: Arc::clone(self),
+            association,
+            next_packet: AtomicU16::new(1),
+            receiver,
+        })
+    }
+
+    async fn send_packet(
+        &self, association: u16, packet_id: u16, target: &Endpoint, payload: &[u8],
+    ) -> io::Result<()> {
+        if payload.len() > MAX_UDP_PAYLOAD {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "TUIC UDP payload is too large",
+            ));
+        }
+        let maximum = match self.mode {
+            UdpRelayMode::Native => self
+                .connection
+                .max_datagram_size()
+                .ok_or_else(|| io::Error::other("QUIC datagrams are not supported"))
+                .map_err(|error| io::Error::other(error.to_string()))?,
+            UdpRelayMode::Quic => MAX_STREAM_PACKET,
+        };
+        let first = PacketHeader {
+            assoc_id: association,
+            packet_id,
+            frag_total: 1,
+            frag_id: 0,
+            size: 0,
+            address: Some(target.clone()),
+        };
+        let header_len = encode_packet(&first, &[])
+            .map_err(|error| io::Error::other(error.to_string()))?
+            .len();
+        let chunk = maximum.saturating_sub(header_len).max(1);
+        let total = payload.len().div_ceil(chunk).max(1);
+        if total > MAX_FRAGMENTS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "TUIC UDP payload needs too many fragments",
+            ));
+        }
+        for fragment in 0..total {
+            let start = fragment * chunk;
+            let end = (start + chunk).min(payload.len());
+            let header = PacketHeader {
+                assoc_id: association,
+                packet_id,
+                frag_total: total as u8,
+                frag_id: fragment as u8,
+                size: (end - start) as u16,
+                address: (fragment == 0).then(|| target.clone()),
+            };
+            let encoded = encode_packet(&header, &payload[start..end])
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            match self.mode {
+                UdpRelayMode::Native => self
+                    .connection
+                    .send_datagram(Bytes::from(encoded))
+                    .map_err(|error| io::Error::other(error.to_string()))?,
+                UdpRelayMode::Quic => {
+                    let mut stream = self
+                        .connection
+                        .open_uni()
+                        .await
+                        .map_err(|error| io::Error::other(error.to_string()))?;
+                    stream.write_all(&encoded).await?;
+                    stream.shutdown().await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn remove_association(&self, association: u16) {
+        let mut associations = self
+            .associations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        associations.remove(&association);
+        drop(associations);
+        let _ = self.commands.try_send(association);
+    }
+
+    async fn dispatch(self: Arc<Self>, mut commands: mpsc::Receiver<u16>) {
+        loop {
+            tokio::select! {
+                _ = self.token.cancelled() => break,
+                _ = self.connection.wait_closed() => break,
+                association = commands.recv() => {
+                    let Some(association) = association else {
+                        break;
+                    };
+                    if let Ok(mut stream) = self.connection.open_uni().await {
+                        let _ = stream.write_all(&encode_dissociate(association)).await;
+                        let _ = stream.shutdown().await;
+                    }
+                }
+                packet = self.connection.read_datagram() => {
+                    let Ok(packet) = packet else {
+                        break;
+                    };
+                    self.handle_packet(&packet);
+                }
+                stream = self.connection.accept_uni() => {
+                    let Ok(mut stream) = stream else {
+                        break;
+                    };
+                    if let Ok(Ok(Some(packet))) =
+                        timeout(REASSEMBLY_TIMEOUT, read_stream_packet(&mut stream)).await
+                    {
+                        self.handle_packet(&packet);
+                    }
+                }
+            }
+        }
+        self.token.cancel();
+    }
+
+    fn handle_packet(&self, bytes: &[u8]) {
+        let Ok(Some((header, consumed))) = decode_packet(bytes) else {
+            return;
+        };
+        let payload = &bytes[consumed..];
+        if payload.len() != usize::from(header.size) {
+            return;
+        }
+        let association = header.assoc_id;
+        let Some(address) = self.reassemble(header, payload) else {
+            return;
+        };
+        let associations = self
+            .associations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(sender) = associations.get(&association) {
+            let (source, payload) = address;
+            let _ = sender.try_send((source, Bytes::copy_from_slice(&payload)));
+        }
+    }
+
+    fn reassemble(&self, header: PacketHeader, payload: &[u8]) -> Option<(Endpoint, Vec<u8>)> {
+        let key = (header.assoc_id, header.packet_id);
+        let mut reassemblies = self
+            .reassemblies
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        reassemblies.retain(|_, value| value.created.elapsed() < REASSEMBLY_TIMEOUT);
+        if header.frag_total == 1 {
+            return Some((header.address?, payload.to_vec()));
+        }
+        let entry = reassemblies.entry(key).or_insert_with(|| Reassembly {
+            address: header.address.clone(),
+            total: header.frag_total,
+            parts: vec![None; usize::from(header.frag_total)],
+            bytes: 0,
+            created: Instant::now(),
+        });
+        if entry.total != header.frag_total || header.frag_id >= entry.total {
+            return None;
+        }
+        let index = usize::from(header.frag_id);
+        if entry.parts[index].is_some() {
+            return None;
+        }
+        entry.bytes += payload.len();
+        if entry.bytes > MAX_UDP_PAYLOAD {
+            reassemblies.remove(&key);
+            return None;
+        }
+        entry.parts[index] = Some(payload.to_vec());
+        if entry.parts.iter().any(Option::is_none) {
+            if reassemblies.len() > MAX_INCOMPLETE {
+                reassemblies.remove(&key);
+            }
+            return None;
+        }
+        let entry = reassemblies.remove(&key)?;
+        let address = entry.address?;
+        let mut complete = Vec::with_capacity(entry.bytes);
+        for part in entry.parts {
+            complete.extend_from_slice(part.as_deref().unwrap_or_default());
+        }
+        Some((address, complete))
+    }
+}
+
+struct Reassembly {
+    address: Option<Endpoint>,
+    total: u8,
+    parts: Vec<Option<Vec<u8>>>,
+    bytes: usize,
+    created: Instant,
+}
+
+struct TuicDatagram {
+    connection: Arc<TuicConnection>,
+    association: u16,
+    next_packet: AtomicU16,
+    receiver: mpsc::Receiver<(Endpoint, Bytes)>,
+}
+
+impl Datagram for TuicDatagram {
+    fn send_to<'a>(
+        &'a mut self, target: &'a Endpoint, payload: &'a [u8],
+    ) -> BoxFuture<'a, Result<(), DatagramError>> {
+        Box::pin(async move {
+            let packet = self.next_packet.fetch_add(1, Ordering::Relaxed);
+            self.connection
+                .send_packet(self.association, packet, target, payload)
+                .await
+                .map_err(DatagramError::Io)
+        })
+    }
+
+    fn recv_from<'a>(
+        &'a mut self, buffer: &'a mut [u8],
+    ) -> BoxFuture<'a, Result<(usize, Endpoint), DatagramError>> {
+        Box::pin(async move {
+            let (source, payload) = self.receiver.recv().await.ok_or_else(|| {
+                DatagramError::Io(io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    "TUIC association is closed",
+                ))
+            })?;
+            let length = payload.len().min(buffer.len());
+            buffer[..length].copy_from_slice(&payload[..length]);
+            Ok((length, source))
+        })
+    }
+
+    fn max_datagram_size(&self) -> usize {
+        MAX_UDP_PAYLOAD
+    }
+}
+
+impl Drop for TuicDatagram {
+    fn drop(&mut self) {
+        self.connection.remove_association(self.association);
+    }
+}
+
+async fn read_stream_packet(stream: &mut QuicRecvStream) -> io::Result<Option<Vec<u8>>> {
+    let mut head = [0_u8; 10];
+    if stream.read_exact(&mut head).await.is_err() {
+        return Ok(None);
+    }
+    let Some(kind) = marmo_proto::tuic::decode_command(&head).ok().flatten() else {
+        return Ok(None);
+    };
+    if kind != marmo_proto::tuic::Command::Packet {
+        return Ok(None);
+    }
+    let mut address = vec![0_u8; 1];
+    stream.read_exact(&mut address).await?;
+    let extra = match address[0] {
+        marmo_proto::tuic::ADDRESS_NONE => 0,
+        marmo_proto::tuic::ADDRESS_IPV4 => 6,
+        marmo_proto::tuic::ADDRESS_IPV6 => 18,
+        marmo_proto::tuic::ADDRESS_DOMAIN => {
+            let mut length = [0_u8; 1];
+            stream.read_exact(&mut length).await?;
+            address.push(length[0]);
+            usize::from(length[0]) + 2
+        }
+        _ => return Ok(None),
+    };
+    let mut rest = vec![0_u8; extra];
+    stream.read_exact(&mut rest).await?;
+    address.extend_from_slice(&rest);
+    let mut packet = head.to_vec();
+    packet.extend_from_slice(&address);
+    let Ok(Some((header, _))) = decode_packet(&packet) else {
+        return Ok(None);
+    };
+    let mut payload = vec![0_u8; usize::from(header.size)];
+    stream.read_exact(&mut payload).await?;
+    packet.extend_from_slice(&payload);
+    Ok(Some(packet))
+}

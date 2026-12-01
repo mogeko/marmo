@@ -59,6 +59,57 @@ const FULL: &str = r#"
     "#;
 
 #[test]
+fn parses_tuic_inbound_and_outbound() {
+    let text = r#"{
+      "inbounds": [{
+        "tag": "tuic-in",
+        "protocol": "tuic",
+        "listen": "127.0.0.1:443",
+        "uuid": "00000000-0000-0000-0000-000000000001",
+        "password": "secret",
+        "tls": {
+          "certificate": "-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----",
+          "private_key": "-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"
+        }
+      }],
+      "outbounds": [{
+        "tag": "tuic-out",
+        "protocol": "tuic",
+        "server": "proxy.example:443",
+        "uuid": "00000000-0000-0000-0000-000000000001",
+        "password": "secret",
+        "congestion_control": "bbr",
+        "udp_relay_mode": "quic",
+        "heartbeat_s": 5,
+        "tls": { "alpn": ["h3"] }
+      }]
+    }"#;
+    let config = Config::from_json(text).expect("parse");
+    let Inbound::Tuic {
+        congestion_control,
+        auth_timeout_s,
+        ..
+    } = &config.inbounds()[0]
+    else {
+        panic!("expected tuic inbound");
+    };
+    assert_eq!(*congestion_control, CongestionControl::Cubic);
+    assert_eq!(*auth_timeout_s, 3);
+    let Outbound::Tuic {
+        congestion_control,
+        udp_relay_mode,
+        heartbeat_s,
+        ..
+    } = &config.outbounds()[0]
+    else {
+        panic!("expected tuic outbound");
+    };
+    assert_eq!(*congestion_control, CongestionControl::Bbr);
+    assert_eq!(*udp_relay_mode, UdpRelayMode::Quic);
+    assert_eq!(*heartbeat_s, 5);
+}
+
+#[test]
 fn parses_defaults() {
     let config = Config::from_json("{}").expect("parse");
     assert_eq!(config.version(), 2);
