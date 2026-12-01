@@ -5,6 +5,13 @@ and behavior may change between minor releases.
 
 ## Unreleased
 
+- Add Hysteria2 inbound and outbound over QUIC (ADR-0037): HTTP/3
+  authentication, TCP request/response streams, QUIC-datagram UDP with bounded
+  fragmentation/reassembly, static-string masquerade with a 404 default,
+  constant-time credentials, and a bounded Brutal-compatible fixed-rate
+  controller. Reference interop against self-hosted Hysteria 2.14.0 passed for
+  TCP and UDP in both directions. Salamander, multi-user auth, exact Brutal
+  parity, and an injected masquerade provider are follow-ups (P3-9..P3-12).
 - Add TUIC v5 inbound and outbound over QUIC (ADR-0036): TLS-exporter
   authentication, TCP relays, native and quic-mode UDP, fragmentation and
   bounded reassembly, full-cone direct replies, heartbeats, and CUBIC/NewReno/BBR

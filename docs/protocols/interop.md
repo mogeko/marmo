@@ -33,6 +33,7 @@ Rules:
 | VMess | Xray-core | 26.11.9 | both | TCP, TLS + WebSocket | yes | yes | yes | pass |
 | Mux.Cool | Xray-core | 26.11.9 | both | carried by VLESS and VMess | yes | yes | yes | pass |
 | TUIC v5 | sing-box | 1.14.6 | both | QUIC + TLS, native/quic UDP | yes | yes | — | pass |
+| Hysteria2 | Hysteria | 2.14.0 | both | HTTP/3 auth, QUIC datagrams | yes | yes | — | pass |
 
 ## HTTP/1 and SOCKS5
 
@@ -118,6 +119,21 @@ marmo client only:
   quic-mode UDP passed.
 - The test target was a loopback TCP HTTP server and a loopback UDP echo
   server; no public server or real credential was used.
+- The reference binary and its configuration were temporary and are not
+  committed.
+
+## Hysteria2
+
+Checked 2026-12-01 against the official Hysteria 2.14.0 binary on macOS arm64,
+using the fixture ECDSA certificate over loopback and `insecure: true` only on
+the marmo client:
+
+- Official Hysteria client -> marmo Hysteria2 inbound: HTTP/3 auth, TCP, UDP,
+  and a 3000-byte fragmented UDP payload passed.
+- marmo Hysteria2 outbound -> official Hysteria server: HTTP/3 auth, TCP, UDP,
+  and a 3000-byte fragmented UDP payload passed.
+- The masquerade response was a static `hello` string; the auth credential was
+  a temporary test password.
 - The reference binary and its configuration were temporary and are not
   committed.
 
