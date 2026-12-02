@@ -149,6 +149,22 @@ the marmo client:
   connection on the client FIN. Half-close is covered by the marmo loopback
   tests instead.
 
+## gRPC
+
+Checked 2026-12-02 against Xray 26.11.9 on macOS arm64, using the fixture ECDSA
+certificate over loopback and `serviceName: "svc"`:
+
+- Xray VLESS gRPC client -> marmo VLESS inbound: TCP relay passed.
+- marmo VLESS gRPC outbound -> Xray server: TCP relay passed.
+- Xray VMess gRPC client -> marmo VMess inbound: TCP relay passed.
+- marmo VMess gRPC outbound -> Xray server: TCP relay passed.
+- Gun mode only. `multiMode`/`TunMulti` was not exercised; it is P3-13.
+- Xray 26.11.9 logs the gRPC transport as deprecated, but it remains the
+  available reference for this wire format.
+- The tests are ignored by default:
+  `cargo test -p marmo --test vless_interop grpc -- --ignored --nocapture`
+  runs both the VLESS and VMess gRPC cases.
+
 ## Mux.Cool
 
 Mux.Cool was checked through both carriers:
@@ -165,7 +181,8 @@ The shared codec is documented in [`vless.md`](vless.md) and
 
 - No live third-party servers are used.
 - HTTP/2 reference interop depends on V2Ray or older Xray builds.
-- gRPC, XHTTP, and TUN are out of scope for this record.
+- XHTTP and TUN are out of scope for this record. gRPC reference interop
+  covers gun mode only; `TunMulti` is P3-13.
 - SOCKS5 half-close through reference clients is not a reliable interop
   signal; reference-to-reference control also loses the reply after a client
   FIN. The loopback suite covers the marmo half-close contract.

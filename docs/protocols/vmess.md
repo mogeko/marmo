@@ -15,11 +15,14 @@ resolved against a local Xray 26.11.9 peer and is marked "observed" below.
 - TCP (`0x01`), direct UDP (`0x02`), and Mux.Cool (`0x03`) request commands. The
   inbound terminates Mux.Cool TCP and UDP sessions; the outbound uses direct
   UDP by default and `mux: true` for client-side pooling (ADR-0027).
-- Transports: TCP, TLS 1.3, WebSocket, and HTTP/2 through the ADR-0016
-  `transport` object. The inbound requires TLS for ws/h2; plain TCP is allowed.
-  One HTTP/2 connection carries many VMess streams: the inbound serves every
-  accepted stream, and the outbound pools up to four connections with 16
-  streams each (ADR-0031).
+- Transports: TCP, TLS 1.3, WebSocket, HTTP/2, and gRPC through the ADR-0016
+  `transport` object. The inbound requires TLS for ws/h2/grpc; plain TCP is
+  allowed. One HTTP/2 connection carries many VMess streams: the inbound
+  serves every accepted stream, and the outbound pools up to four connections
+  with 16 streams each (ADR-0031). gRPC uses `POST /{service_name}/Tun` with
+  `content-type: application/grpc`, five-byte gRPC messages carrying a
+  protobuf `Hunk { bytes data = 1; }`, and trailers; only gun mode is
+  implemented, and `TunMulti` is P3-13 (ADR-0038).
 - One UUID per listener, matching the VLESS inbound. No multi-user, alterId,
   dynamic-port, or legacy-header options are exposed.
 - A bounded replay filter keyed by the encrypted auth ID (120 s, 4,096 entries

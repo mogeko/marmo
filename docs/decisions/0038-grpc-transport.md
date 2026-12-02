@@ -224,6 +224,24 @@ Follow-up:
 - h2c, gRPC compression, custom metadata, and keepalive settings only if an
   embedder requirement or reference interop gap makes them necessary.
 
+## Amendment (2026-12-02): reference Hunk payload and lazy response head
+
+Implementation against Xray 26.11.9 found two wire details that the original
+decision did not name:
+
+- The gRPC service carries protobuf `Hunk { bytes data = 1; }` messages, not a
+  raw payload. The bytes inside each gRPC message are
+  `0x0a | varint length | data`. Only field 1 is accepted; a message with
+  trailing or unknown fields is rejected. `MultiHunk` (repeated `data`) belongs
+  to P3-13.
+- gRPC servers send response headers lazily. The client returns the stream
+  before the response head and validates `200` and `content-type` on the first
+  read; awaiting the head before returning deadlocks the request direction.
+
+These are clarifications of the same decision, not new scope. The 4 MiB cap
+still applies to the gRPC message, and the `Hunk` data length must fit inside
+it.
+
 ## Approval
 
 - [x] Accept the recommendation (in-tree framing over `h2`, no `tonic`,

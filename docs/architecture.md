@@ -1,7 +1,7 @@
 # Architecture
 
 Status: **Current Rust architecture.** Accepted decisions are ADR-0017 through
-ADR-0031. The library is the only implementation in this repository; there is
+ADR-0038. The library is the only implementation in this repository; there is
 no CLI, daemon, GUI, or application layer.
 
 ## 1. Purpose
@@ -263,8 +263,9 @@ HTTP/2 is the exception. It is a root connection manager, not a `Layer`
 opens streams on them, while the inbound accepts every stream on one accepted
 connection. gRPC is a framing mode over that manager, not a second connection
 type (ADR-0038): each HTTP/2 stream carries `/{serviceName}/Tun`, five-byte
-message headers, and trailers, and the resulting `BoxStream` is unchanged for
-the protocol layer. QUIC follows the same root-connection shape (ADR-0035):
+message headers, protobuf `Hunk` payloads, and trailers, and the resulting
+`BoxStream` is unchanged for the protocol layer. QUIC follows the same
+root-connection shape (ADR-0035):
 `marmo-transport::quic` owns one UDP endpoint per outbound node or inbound
 listener, and each connection multiplexes bidirectional streams,
 unidirectional streams, and datagrams. The adapter applies fixed bounds rather
@@ -595,7 +596,8 @@ inbound serves every stream on one HTTP/2 connection under a separate stream
 budget; the outbound `H2Pool` keeps up to four connections with 16 streams each
 and 64 streams in flight, so `mux: true` nests over pooled HTTP/2 streams
 (ADR-0031). gRPC is in-tree framing over the same HTTP/2 manager, gun mode only
-(`POST /{serviceName}/Tun`), under ADR-0038; `TunMulti` is P3-13. XHTTP is
+(`POST /{serviceName}/Tun`, protobuf `Hunk` messages), under ADR-0038;
+`TunMulti` is P3-13. XHTTP is
 future work for current Xray compatibility (roadmap P3-6); it needs an ADR and
 `h3` depends on the QUIC adapter. VMess implements the AEAD header only; legacy
 CFB is not planned. Its inbound terminates Mux.Cool for TCP and UDP sessions;
@@ -611,7 +613,7 @@ as VLESS (ADR-0031).
 | Cancellation, task tracking, codecs | `tokio-util` | `CancellationToken`, `TaskTracker`, `Framed` |
 | TLS 1.3 client/server, ALPN, mTLS | `rustls`, `tokio-rustls` | TLS 1.3 only; platform verifier |
 | HTTP/2 | `h2` | framing, HPACK, flow control, 1xx, trailers |
-| gRPC framing | `h2` | in-tree length-prefixed messages and trailers; no `tonic` (ADR-0038) |
+| gRPC framing | `h2` | in-tree gRPC messages with `Hunk` payloads and trailers; no `tonic` (ADR-0038) |
 | WebSocket | `ws-net` | RFC 6455, permessage-deflate, subprotocols |
 | HTTP/1.1 | `httparse` (+ `hyper` only if needed) | the inbound is minimal; no general server |
 | IDN | `idna` | RFC 3492/UTS-46 canonical form for domains and rules |
