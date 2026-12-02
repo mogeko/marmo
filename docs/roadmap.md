@@ -77,8 +77,8 @@ under ADR-0030, and root HTTP/2 multiplexing/pooling under ADR-0031.
 
 ## Phase 3 — QUIC, TUIC, Hysteria2, gRPC, XHTTP
 
-**Status: in progress.** P3-1 through P3-4 are complete; P3-5 through P3-12
-remain.
+**Status: in progress.** P3-1 through P3-4 are complete; P3-5 through P3-13
+remain. P3-13 is a post-baseline gRPC follow-up.
 
 | ID | Item | Status | Depends on | Exit criteria | Estimate |
 | --- | --- | --- | --- | --- | --- |
@@ -86,7 +86,7 @@ remain.
 | P3-2 | QUIC transport adapter (`quinn`) | Done | P3-1 | Stream and datagram adapters, ALPN, idle/close, loopback tests (ADR-0035) | 2–3 d |
 | P3-3 | TUIC inbound/outbound | Done | P3-2 | Auth, stream/datagram relay, congestion config, reference interop (ADR-0036) | 4–6 d |
 | P3-4 | Hysteria2 inbound/outbound | Done | P3-2 | HTTP/3 auth, TLS-over-QUIC, TCP/UDP relay, bounded Brutal policy, reference interop (ADR-0037) | 6–8 d |
-| P3-5 | gRPC transport | Planned | P2-4 | `tonic`/H2 framing, `application/grpc`, trailers, VLESS/VMess interop | 1–2 d |
+| P3-5 | gRPC transport | In progress (ADR-0038) | P2-4 | H2 framing without `tonic`, `application/grpc`, trailers, gun mode, VLESS/VMess interop | 1–2 d |
 | P3-6 | XHTTP transport | Planned (needs ADR) | P2-4; P3-2 for `h3` | `transport.network = "xhttp"`, stream-one first, reference interop, bounded bodies | 2–4 d |
 | P3-7 | TUIC multi-user inbound | Planned | P3-3 | Bounded user table, duplicate-UUID rejection, per-user secret zeroization, constant-time token checks, multi-user auth tests | 1 d |
 | P3-8 | QUIC connection pooling | Planned | P3-2, P3-3 | Bounded physical connections per outbound, per-connection auth and UDP association namespaces, least-loaded selection, reconnect/failover, pool metrics | 2–3 d |
@@ -94,6 +94,7 @@ remain.
 | P3-10 | Hysteria2 Salamander obfuscation | Planned | P3-4 | BLAKE2b-256 key/salt packet wrapper, bounded buffers, reference interop | 1–2 d |
 | P3-11 | Hysteria2 multi-user authentication | Planned | P3-4 | Bounded user table, auth IDs, duplicate rejection, secret zeroization, multi-user tests | 1 d |
 | P3-12 | Hysteria2 injected masquerade provider | Planned | P3-4 | Embedder-supplied file/proxy response source, bounded headers/body, no library filesystem I/O, explicit proxy SSRF policy | 1–2 d |
+| P3-13 | gRPC multi-mode (`TunMulti`) | Planned (follow-up) | P3-5 | `multiMode: true`, `TunMulti`, bounded hunk framing and stream IDs, Xray interop | 1–2 d |
 
 XHTTP is newer than ADR-0002: current Xray releases removed HTTP/2 in favour
 of XHTTP, so it is the compatibility transport to add after the H2 work. It
@@ -110,10 +111,16 @@ authentication (P3-11), exact Brutal pacing parity (P3-9), and an injected
 masquerade provider for file/reverse-proxy content (P3-12) are follow-ups.
 Port hopping, ACLs, and sniffing are deployment features outside the library.
 
+gRPC lands in P3-5 under ADR-0038 with gun mode only
+(`POST /{serviceName}/Tun`). `TunMulti` / `multiMode` is P3-13: it follows the
+P3-5 gun baseline in the Phase 3 follow-up window, may run alongside P3-6
+through P3-12, and is not a Phase 3 gate item. Phase 4 does not depend on it.
+
 **Phase 3 gate:** QUIC adapter bounded and cancellable; TUIC and Hysteria2
-interop against self-hosted reference implementations; gRPC framing/trailer
-tests; XHTTP ADR and stream-one interop; fuzz/decoder coverage where a new
-codec exists; docs updated.
+interop against self-hosted reference implementations; gRPC gun
+framing/trailer tests (P3-13 multi-mode is not a gate item); XHTTP ADR and
+stream-one interop; fuzz/decoder coverage where a new codec exists; docs
+updated.
 
 Open question: Hysteria2's Brutal congestion controller must fit `quinn`'s
 controller trait, or the design needs an ADR before implementation.
@@ -146,7 +153,7 @@ P1 core (net, config, relay, limits)
   +--> P2-2 Trojan --+
   +--> P2-7 VMess --+--> P2-14 client mux
   +--> P2-3 TLS -----+--> P2-4 WS/H2 --+--> P2-12 H2 pooling
-  |                                    +--> P3-5 gRPC
+  |                                    +--> P3-5 gRPC --> P3-13 gRPC TunMulti
   |                                    +--> P3-6 XHTTP (h3 after P3-2)
   +--> P2-5 selectors/health
   +--> P1-6 routing --+--> P2-9 rule sets --> P4-1 TUN
@@ -173,7 +180,8 @@ P1 core (net, config, relay, limits)
 2. P3-2 is closed: `marmo-transport::quic` provides bounded stream and datagram
    adapters. P3-3 TUIC and P3-4 Hysteria2 are closed.
 3. P3-5 gRPC and P3-6 XHTTP can run in parallel once H2 is stable; XHTTP `h3`
-   reuses the QUIC adapter.
+   reuses the QUIC adapter. P3-5 ships gun mode; P3-13 `TunMulti` follows the
+   gun baseline and is not a gate item.
 4. P3-7 and P3-8 follow the P3-3 baseline; they raise the user and connection
    ceilings without changing the TUIC wire format.
 5. P3-9 through P3-12 follow the P3-4 Hysteria2 baseline; they add exact
