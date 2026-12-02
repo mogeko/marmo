@@ -918,6 +918,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn grpc_client_rejects_a_wrong_content_type() {
+        let (client_io, server_io) = duplex(64 * 1024);
+        let task = tokio::spawn(async move {
+            let mut connection = h2::server::handshake(server_io).await.expect("handshake");
+            let (_request, mut respond) =
+                connection.accept().await.expect("accept").expect("request");
+            let response = Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "text/plain")
+                .body(())
+                .expect("response");
+            let mut send = respond.send_response(response, false).expect("response");
+            send.send_data(Bytes::new(), true).expect("end");
+            while let Some(result) = connection.accept().await {
+                if result.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let mut stream = grpc_client("svc")
+            .connect(Box::new(client_io))
+            .await
+            .expect("connect");
+        let mut buffer = [0_u8; 1];
+        let error = stream.read(&mut buffer).await.expect_err("content type");
+        assert!(error.to_string().contains("content-type"));
+        drop(stream);
+        task.await.expect("server task");
+    }
+
+    #[tokio::test]
     async fn grpc_server_sends_trailers() {
         let (client_io, server_io) = duplex(64 * 1024);
         let task = tokio::spawn(async move {
