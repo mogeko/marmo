@@ -26,6 +26,7 @@ ws-net.workspace = true
 tokio-rustls.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [lints]

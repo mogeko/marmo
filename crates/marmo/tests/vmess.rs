@@ -167,6 +167,7 @@ fn vmess_inbound(tls: bool, transport: &str) -> String {
     let transport = match transport {
         "ws" => r#", "transport": { "network": "ws", "path": "/ws", "subprotocols": ["marmo"] }"#,
         "h2" => r#", "transport": { "network": "h2", "path": "/h2" }"#,
+        "grpc" => r#", "transport": { "network": "grpc", "service_name": "svc" }"#,
         _ => "",
     };
     format!(
@@ -184,6 +185,7 @@ fn vmess_outbound(server: SocketAddr, tls: bool, transport: &str) -> String {
     let transport = match transport {
         "ws" => r#", "transport": { "network": "ws", "path": "/ws", "subprotocols": ["marmo"] }"#,
         "h2" => r#", "transport": { "network": "h2", "path": "/h2" }"#,
+        "grpc" => r#", "transport": { "network": "grpc", "service_name": "svc" }"#,
         _ => "",
     };
     format!(
@@ -263,6 +265,16 @@ async fn relays_through_vmess_ws() {
 #[tokio::test]
 async fn relays_through_vmess_h2() {
     tcp_round_trip(true, "h2", "aes-128-gcm", false).await;
+}
+
+#[tokio::test]
+async fn relays_through_vmess_grpc() {
+    tcp_round_trip(true, "grpc", "aes-128-gcm", false).await;
+}
+
+#[tokio::test]
+async fn relays_through_vmess_grpc_mux() {
+    tcp_round_trip(true, "grpc", "aes-128-gcm", true).await;
 }
 
 #[tokio::test]
@@ -751,6 +763,7 @@ async fn h2_client(server: SocketAddr) -> marmo_transport::H2ClientConnection {
         host: "localhost".into(),
         path: "/h2".into(),
         tls: true,
+        mode: marmo_transport::h2::H2Mode::Tunnel,
     })
     .handshake(stream)
     .await

@@ -572,11 +572,11 @@ pub(super) fn validate_outbound_transport(
                 ));
             }
         }
-        StreamNetwork::H2 => {
+        StreamNetwork::H2 | StreamNetwork::Grpc => {
             let tls = outbound.tls.as_ref().ok_or_else(|| {
                 fail(
                     format!("outbounds[{index}].tls"),
-                    "required for the h2 transport",
+                    "required for the h2/grpc transport",
                 )
             })?;
             if let Some(alpn) = tls.alpn.as_deref()
@@ -584,7 +584,7 @@ pub(super) fn validate_outbound_transport(
             {
                 return Err(fail(
                     format!("outbounds[{index}].tls.alpn"),
-                    "must contain 'h2' for the h2 transport",
+                    "must contain 'h2' for the h2/grpc transport",
                 ));
             }
             if let Some(required) = tls.required_alpn.as_deref()
@@ -592,7 +592,7 @@ pub(super) fn validate_outbound_transport(
             {
                 return Err(fail(
                     format!("outbounds[{index}].tls.required_alpn"),
-                    "must be 'h2' for the h2 transport",
+                    "must be 'h2' for the h2/grpc transport",
                 ));
             }
         }

@@ -177,6 +177,8 @@ pub struct StreamTransport {
     pub path: String,
     /// HTTP `Host`/`:authority` for outbounds.
     pub host: Option<String>,
+    /// gRPC service name; the method path is `/{service_name}/Tun`.
+    pub service_name: Option<String>,
     /// WebSocket permessage-deflate.
     pub compression: bool,
     /// WebSocket subprotocols in preference order.
@@ -191,6 +193,7 @@ impl Default for StreamTransport {
             network: StreamNetwork::Tcp,
             path: "/".into(),
             host: None,
+            service_name: None,
             compression: false,
             subprotocols: None,
             origins: None,
@@ -299,6 +302,8 @@ pub enum StreamNetwork {
     Ws,
     /// HTTP/2 stream (PUT on the client per ADR-0022).
     H2,
+    /// gRPC messages over HTTP/2 (ADR-0038).
+    Grpc,
 }
 
 /// Inbound TLS termination.

@@ -382,6 +382,72 @@ fn validates_transport_shapes() {
 }
 
 #[test]
+fn validates_grpc_transport() {
+    let outbound = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com","alpn":["h2"],"required_alpn":"h2"},
+            "transport":{"network":"grpc","service_name":"svc"}
+        }]}"#;
+    assert!(parse(outbound).is_ok());
+
+    let inbound = r#"{"inbounds":[{
+            "tag":"vl","protocol":"vless","listen":"127.0.0.1:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"},
+            "transport":{"network":"grpc","service_name":"a/b"}
+        }]}"#;
+    assert!(parse(inbound).is_ok());
+
+    let missing_tls = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "transport":{"network":"grpc"}
+        }]}"#;
+    assert_path(error(missing_tls), "outbounds[0].tls");
+
+    let non_root_path = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com"},
+            "transport":{"network":"grpc","path":"/Tun"}
+        }]}"#;
+    assert_path(error(non_root_path), "outbounds[0].transport.path");
+
+    let bad_service = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com"},
+            "transport":{"network":"grpc","service_name":"../x"}
+        }]}"#;
+    assert_path(error(bad_service), "outbounds[0].transport.service_name");
+
+    let service_on_h2 = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com"},
+            "transport":{"network":"h2","service_name":"svc"}
+        }]}"#;
+    assert_path(error(service_on_h2), "outbounds[0].transport.service_name");
+
+    let alpn_mismatch = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com","alpn":["http/1.1"]},
+            "transport":{"network":"grpc"}
+        }]}"#;
+    assert_path(error(alpn_mismatch), "outbounds[0].tls.alpn");
+
+    let compression = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com"},
+            "transport":{"network":"grpc","compression":true}
+        }]}"#;
+    assert_path(error(compression), "outbounds[0].transport");
+}
+
+#[test]
 fn rejects_reserved_outbound_tags() {
     assert_path(
         error(r#"{"outbounds":[{"tag":"reject","protocol":"direct"}]}"#),

@@ -5,6 +5,7 @@
 //! upstream crates; this crate owns the relay and the adapter boundaries.
 #![deny(unsafe_code)]
 
+pub mod grpc;
 pub mod h2;
 pub mod h3;
 pub mod quic;
@@ -18,8 +19,9 @@ use std::pin::Pin;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite};
 
+pub use grpc::{GrpcError, GrpcOptions, GrpcRole, GrpcStream};
 pub use h2::{
-    H2Client, H2ClientConnection, H2ClientOptions, H2Error, H2Server, H2ServerConnection,
+    H2Client, H2ClientConnection, H2ClientOptions, H2Error, H2Mode, H2Server, H2ServerConnection,
     H2ServerOptions,
 };
 pub use h3::{H3ClientGuard, H3Error, H3Reply, H3Response, H3ServerGuard};

@@ -234,6 +234,25 @@ fn vless_h2_outbound(server: SocketAddr) -> String {
     )
 }
 
+fn vless_grpc_inbound() -> String {
+    format!(
+        r#"{{ "tag": "vl", "protocol": "vless", "listen": "127.0.0.1:0",
+             "uuid": "{UUID}",
+             "tls": {{ "certificate": {}, "private_key": {} }},
+             "transport": {{ "network": "grpc", "service_name": "svc" }} }}"#,
+        json_string(SERVER_CERT),
+        json_string(SERVER_KEY)
+    )
+}
+
+fn vless_grpc_outbound(server: SocketAddr) -> String {
+    format!(
+        r#"{{ "tag": "vl", "protocol": "vless", "server": "{server}",
+             "uuid": "{UUID}", "tls": {{ "insecure": true }},
+             "transport": {{ "network": "grpc", "service_name": "svc" }} }}"#
+    )
+}
+
 fn vless_xudp_outbound(server: SocketAddr) -> String {
     format!(
         r#"{{ "tag": "vl", "protocol": "vless", "server": "{server}",
@@ -546,6 +565,59 @@ async fn relays_vless_uot_over_http2() {
     let (echo, echo_task) = udp_echo().await;
     let (front, front_handle, front_task, proxy_handle, proxy_task) =
         ws_chain(vless_h2_inbound(), vless_h2_outbound).await;
+
+    let mut control = TcpStream::connect(front).await.expect("connect");
+    let (datagram, relay) = udp_associate(&mut control).await;
+    let payload: Vec<u8> = (0..8_000).map(|index| (index % 251) as u8).collect();
+    datagram
+        .send_to(&udp_request(echo, &payload), relay)
+        .await
+        .expect("send");
+    let mut reply = vec![0_u8; 65_535];
+    let (length, _) = timeout(Duration::from_secs(5), datagram.recv_from(&mut reply))
+        .await
+        .expect("reply timeout")
+        .expect("recv");
+    assert!(length >= 10 + payload.len());
+    assert_eq!(&reply[10..length], &payload[..]);
+
+    drop(control);
+    stop(front_handle, front_task).await;
+    stop(proxy_handle, proxy_task).await;
+    echo_task.abort();
+}
+
+#[tokio::test]
+async fn relays_through_vless_grpc() {
+    let (echo, echo_task) = echo_server().await;
+    let (front, front_handle, front_task, proxy_handle, proxy_task) =
+        ws_chain(vless_grpc_inbound(), vless_grpc_outbound).await;
+
+    let mut client = TcpStream::connect(front).await.expect("connect");
+    socks5_connect(&mut client, echo).await;
+    let payload: Vec<u8> = (0..64_000).map(|index| (index % 251) as u8).collect();
+    let (mut reader, mut writer) = client.into_split();
+    let write = writer.write_all(&payload);
+    let read = async {
+        let mut received = vec![0_u8; payload.len()];
+        reader.read_exact(&mut received).await.expect("read");
+        received
+    };
+    let (written, echoed) = tokio::join!(write, read);
+    written.expect("write");
+    assert_eq!(echoed, payload);
+    assert!(proxy_handle.metrics().h2_streams_accepted >= 1);
+
+    stop(front_handle, front_task).await;
+    stop(proxy_handle, proxy_task).await;
+    echo_task.abort();
+}
+
+#[tokio::test]
+async fn relays_vless_uot_over_grpc() {
+    let (echo, echo_task) = udp_echo().await;
+    let (front, front_handle, front_task, proxy_handle, proxy_task) =
+        ws_chain(vless_grpc_inbound(), vless_grpc_outbound).await;
 
     let mut control = TcpStream::connect(front).await.expect("connect");
     let (datagram, relay) = udp_associate(&mut control).await;
@@ -1067,10 +1139,37 @@ async fn h2_client(server: SocketAddr) -> marmo_transport::H2ClientConnection {
         host: "localhost".into(),
         path: "/h2".into(),
         tls: true,
+        mode: marmo_transport::h2::H2Mode::Tunnel,
     })
     .handshake(stream)
     .await
     .expect("h2 handshake")
+}
+
+async fn grpc_client(server: SocketAddr) -> marmo_transport::H2ClientConnection {
+    let tcp = TcpStream::connect(server).await.expect("connect");
+    let tls = TlsClient::new(&TlsClientOptions {
+        server_name: "localhost",
+        alpn: &["h2".to_owned()],
+        required_alpn: Some("h2"),
+        insecure: true,
+        client_certificate: None,
+        client_private_key: None,
+        handshake_timeout: Some(Duration::from_secs(5)),
+    })
+    .expect("tls client");
+    let stream = tls.wrap(Box::new(tcp)).await.expect("tls handshake");
+    H2Client::new(H2ClientOptions {
+        host: "localhost".into(),
+        path: "/".into(),
+        tls: true,
+        mode: marmo_transport::h2::H2Mode::Grpc(
+            marmo_transport::grpc::GrpcOptions::new("svc").expect("service"),
+        ),
+    })
+    .handshake(stream)
+    .await
+    .expect("grpc handshake")
 }
 
 fn vless_tcp_request(target: &marmo_net::Endpoint) -> Vec<u8> {
@@ -1100,6 +1199,51 @@ async fn serves_multiple_vless_streams_on_one_http2_connection() {
     );
     let (proxy_address, proxy_handle, proxy_task) = start(&proxy).await;
     let connection = h2_client(proxy_address).await;
+    let request = vless_tcp_request(&marmo_net::Endpoint::from(echo));
+
+    let mut streams = Vec::new();
+    for _ in 0..4 {
+        streams.push(connection.open_stream().await.expect("open stream"));
+    }
+
+    for (index, stream) in streams.iter_mut().enumerate() {
+        stream.write_all(&request).await.expect("request header");
+        let mut response = [0_u8; 2];
+        stream.read_exact(&mut response).await.expect("response");
+        assert_eq!(response, [0, 0]);
+
+        let payload = format!("stream-{index}");
+        stream.write_all(payload.as_bytes()).await.expect("write");
+        let mut echoed = vec![0_u8; payload.len()];
+        stream.read_exact(&mut echoed).await.expect("read");
+        assert_eq!(echoed, payload.as_bytes());
+        stream.shutdown().await.expect("shutdown");
+    }
+
+    let metrics = proxy_handle.metrics();
+    assert_eq!(metrics.connections_accepted, 1);
+    assert_eq!(metrics.h2_streams_accepted, 4);
+    assert_eq!(metrics.h2_streams_rejected, 0);
+
+    drop(connection);
+    stop(proxy_handle, proxy_task).await;
+    echo_task.abort();
+}
+
+#[tokio::test]
+async fn serves_multiple_vless_streams_on_one_grpc_connection() {
+    let (echo, echo_task) = echo_server().await;
+    let proxy = format!(
+        r#"{{
+          "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
+          "inbounds": [ {} ],
+          "outbounds": [ {{ "tag": "direct", "protocol": "direct" }} ],
+          "route": {{ "final": "direct" }}
+        }}"#,
+        vless_grpc_inbound()
+    );
+    let (proxy_address, proxy_handle, proxy_task) = start(&proxy).await;
+    let connection = grpc_client(proxy_address).await;
     let request = vless_tcp_request(&marmo_net::Endpoint::from(echo));
 
     let mut streams = Vec::new();

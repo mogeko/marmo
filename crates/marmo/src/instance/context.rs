@@ -11,7 +11,8 @@ use marmo_proto::shadowsocks::{Key, Method};
 use marmo_proto::trojan::PasswordHash;
 use marmo_proto::vless::Uuid;
 use marmo_proto::vmess::{CmdKey, Security as VmessCipher};
-use marmo_transport::h2::{H2ClientOptions, H2ServerOptions};
+use marmo_transport::grpc::GrpcOptions;
+use marmo_transport::h2::{H2ClientOptions, H2Mode, H2ServerOptions};
 use marmo_transport::quic::{QuicClientOptions, QuicCongestion, QuicServerOptions};
 use marmo_transport::tls::{TlsClient, TlsClientOptions, TlsServer, TlsServerOptions};
 use marmo_transport::ws::{WsClient, WsClientOptions, WsServer, WsServerOptions};
@@ -698,12 +699,12 @@ impl OutboundSpec {
 }
 
 pub(super) fn server_transport(
-    transport: Option<&StreamTransport>,
-) -> (Option<WsServerOptions>, Option<H2ServerOptions>) {
+    transport: Option<&StreamTransport>, tag: &str,
+) -> Result<(Option<WsServerOptions>, Option<H2ServerOptions>), BuildError> {
     match transport.map(|transport| transport.network) {
         Some(StreamNetwork::Ws) => {
             let transport = transport.expect("ws transport");
-            (
+            Ok((
                 Some(WsServerOptions {
                     path: transport.path.clone(),
                     subprotocols: transport.subprotocols.clone().unwrap_or_default(),
@@ -711,18 +712,34 @@ pub(super) fn server_transport(
                     origins: transport.origins.clone().unwrap_or_default(),
                 }),
                 None,
-            )
+            ))
         }
         Some(StreamNetwork::H2) => {
             let transport = transport.expect("h2 transport");
-            (
+            Ok((
                 None,
                 Some(H2ServerOptions {
                     path: transport.path.clone(),
+                    mode: H2Mode::Tunnel,
                 }),
-            )
+            ))
         }
-        Some(StreamNetwork::Tcp) | None => (None, None),
+        Some(StreamNetwork::Grpc) => {
+            let transport = transport.expect("grpc transport");
+            let service = transport.service_name.as_deref().unwrap_or_default();
+            let options = GrpcOptions::new(service).map_err(|error| BuildError::InboundOption {
+                tag: tag.to_owned(),
+                reason: error.to_string(),
+            })?;
+            Ok((
+                None,
+                Some(H2ServerOptions {
+                    path: transport.path.clone(),
+                    mode: H2Mode::Grpc(options),
+                }),
+            ))
+        }
+        Some(StreamNetwork::Tcp) | None => Ok((None, None)),
     }
 }
 
@@ -750,8 +767,26 @@ pub(super) fn client_transport(
                 host: transport_host(transport, tls, server, tag, "h2")?,
                 path: transport.path.clone(),
                 tls: tls.is_some(),
+                mode: H2Mode::Tunnel,
             }),
         )),
+        StreamNetwork::Grpc => {
+            let service = transport.service_name.as_deref().unwrap_or_default();
+            let options =
+                GrpcOptions::new(service).map_err(|error| BuildError::OutboundOption {
+                    tag: tag.to_owned(),
+                    reason: error.to_string(),
+                })?;
+            Ok((
+                None,
+                Some(H2ClientOptions {
+                    host: transport_host(transport, tls, server, tag, "grpc")?,
+                    path: transport.path.clone(),
+                    tls: tls.is_some(),
+                    mode: H2Mode::Grpc(options),
+                }),
+            ))
+        }
     }
 }
 

@@ -21,13 +21,14 @@ use std::task::{Context as TaskContext, Poll};
 
 use bytes::Bytes;
 use h2::{RecvStream, SendStream};
-use http::{Method, Request, Response, StatusCode};
+use http::{Method, Request, Response, StatusCode, header};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::BoxStream;
+use crate::grpc::{self, GrpcError, GrpcOptions, GrpcRole, GrpcStream};
 
 /// Largest HTTP/2 frame advertised.
 const MAX_FRAME: u32 = 16 * 1024;
@@ -36,22 +37,36 @@ const MAX_HEADER_LIST: u32 = 8 * 1024;
 /// Concurrent streams advertised by the server.
 const MAX_STREAMS: u32 = 16;
 
+/// How an HTTP/2 stream is framed.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum H2Mode {
+    /// An opaque byte tunnel, used by the VLESS/VMess h2 transport.
+    #[default]
+    Tunnel,
+    /// gRPC messages and trailers (ADR-0038).
+    Grpc(GrpcOptions),
+}
+
 /// Parameters for an HTTP/2 client.
 #[derive(Clone, Debug)]
 pub struct H2ClientOptions {
     /// `:authority`/`Host` value.
     pub host: String,
-    /// Request path, starting with `/`.
+    /// Request path, starting with `/`; must be `/` in gRPC mode.
     pub path: String,
     /// Whether the stream is carried over TLS.
     pub tls: bool,
+    /// Stream framing.
+    pub mode: H2Mode,
 }
 
 /// Parameters for an HTTP/2 server.
 #[derive(Clone, Debug)]
 pub struct H2ServerOptions {
-    /// Accepted request path.
+    /// Accepted request path; must be `/` in gRPC mode.
     pub path: String,
+    /// Stream framing.
+    pub mode: H2Mode,
 }
 
 /// An HTTP/2 client with a fixed authority and path.
@@ -119,6 +134,11 @@ pub struct H2ClientConnection {
 
 impl H2ClientConnection {
     /// Opens one HTTP/2 stream and waits for the `200` response head.
+    ///
+    /// In [`H2Mode::Grpc`] the returned stream is a [`GrpcStream`] and the
+    /// response head is validated on the first read, because gRPC servers
+    /// send headers lazily. In [`H2Mode::Tunnel`] the response head is
+    /// validated before this function returns.
     pub async fn open_stream(&self) -> Result<BoxStream, H2Error> {
         let mut sender = self
             .inner
@@ -130,15 +150,46 @@ impl H2ClientConnection {
         let options = &self.inner.options;
         validate_options(options)?;
         let scheme = if options.tls { "https" } else { "http" };
-        let uri = format!("{scheme}://{}{}", options.host, options.path);
-        let request = Request::builder()
-            .method(Method::PUT)
-            .uri(uri)
-            .body(())
-            .map_err(|error| H2Error::Request(error.to_string()))?;
+        let (request, grpc) = match &options.mode {
+            H2Mode::Tunnel => {
+                let uri = format!("{scheme}://{}{}", options.host, options.path);
+                let request = Request::builder()
+                    .method(Method::PUT)
+                    .uri(uri)
+                    .body(())
+                    .map_err(|error| H2Error::Request(error.to_string()))?;
+                (request, false)
+            }
+            H2Mode::Grpc(grpc) => {
+                if options.path != "/" {
+                    return Err(H2Error::Request(
+                        "gRPC uses service_name; path must be '/'".into(),
+                    ));
+                }
+                let uri = format!("{scheme}://{}{}", options.host, grpc.method_path());
+                let request = Request::builder()
+                    .method(Method::POST)
+                    .uri(uri)
+                    .header(header::CONTENT_TYPE, "application/grpc")
+                    .header(header::TE, "trailers")
+                    .body(())
+                    .map_err(|error| H2Error::Request(error.to_string()))?;
+                (request, true)
+            }
+        };
         let (response, send) = sender
             .send_request(request, false)
             .map_err(|error| H2Error::Handshake(error.to_string()))?;
+        let keepalive = KeepAlive::Client {
+            _connection: Arc::clone(&self.inner),
+        };
+        if grpc {
+            // gRPC servers send response headers lazily. Return the stream
+            // now so the protocol can write its request; the first read
+            // resolves and validates the response head.
+            let inner = bridge(send, None, Some(response), keepalive, None, true);
+            return Ok(Box::new(GrpcStream::new(inner, GrpcRole::Client)));
+        }
         let response = response
             .await
             .map_err(|error| H2Error::Handshake(error.to_string()))?;
@@ -147,10 +198,11 @@ impl H2ClientConnection {
         }
         Ok(bridge(
             send,
-            response.into_body(),
-            KeepAlive::Client {
-                _connection: Arc::clone(&self.inner),
-            },
+            Some(response.into_body()),
+            None,
+            keepalive,
+            None,
+            false,
         ))
     }
 
@@ -196,7 +248,12 @@ impl H2Server {
         };
         let (request, mut respond) =
             accepted.map_err(|error| H2Error::Handshake(error.to_string()))?;
-        let (send, recv) = match accept_request(request, &mut respond, &self.options.path) {
+        let parts = match accept_request(
+            request,
+            &mut respond,
+            &self.options.path,
+            &self.options.mode,
+        ) {
             Ok(value) => value,
             Err(error) => {
                 connection.graceful_shutdown();
@@ -209,6 +266,7 @@ impl H2Server {
         };
 
         let path = self.options.path.clone();
+        let mode = self.options.mode.clone();
         let (stop, mut stopped) = oneshot::channel();
         let connection_task = tokio::spawn(async move {
             loop {
@@ -233,14 +291,13 @@ impl H2Server {
                         };
                         // Extra streams are drained, matching the one-shot
                         // tunnel contract. A bad request is reset with 400.
-                        let _ = accept_request(request, &mut respond, &path);
+                        let _ = accept_request(request, &mut respond, &path, &mode);
                     }
                 }
             }
         });
-        Ok(bridge(
-            send,
-            recv,
+        Ok(finish_stream(
+            parts,
             KeepAlive::Server {
                 connection: connection_task,
                 stop: Some(stop),
@@ -261,9 +318,10 @@ impl H2Server {
             .await
             .map_err(|error| H2Error::Handshake(error.to_string()))?;
         let path = self.options.path.clone();
+        let mode = self.options.mode.clone();
         let (sender, streams) = mpsc::channel(MAX_STREAMS as usize);
         let driver = tokio::spawn(async move {
-            drive_server(connection, path, sender).await;
+            drive_server(connection, path, mode, sender).await;
         });
         Ok(H2ServerConnection { streams, driver })
     }
@@ -295,7 +353,7 @@ impl H2ServerConnection {
 }
 
 async fn drive_server(
-    mut connection: h2::server::Connection<BoxStream, Bytes>, path: String,
+    mut connection: h2::server::Connection<BoxStream, Bytes>, path: String, mode: H2Mode,
     streams: mpsc::Sender<Result<BoxStream, H2Error>>,
 ) {
     loop {
@@ -311,9 +369,9 @@ async fn drive_server(
                 break;
             }
         };
-        match accept_request(request, &mut respond, &path) {
-            Ok((send, recv)) => {
-                let stream = bridge(send, recv, KeepAlive::None);
+        match accept_request(request, &mut respond, &path, &mode) {
+            Ok(parts) => {
+                let stream = finish_stream(parts, KeepAlive::None);
                 if streams.send(Ok(stream)).await.is_err() {
                     break;
                 }
@@ -352,6 +410,9 @@ pub enum H2Error {
     /// The peer closed the connection before a stream was accepted.
     #[error("HTTP/2 connection is closed")]
     Closed,
+    /// gRPC framing or trailer validation failed.
+    #[error(transparent)]
+    Grpc(#[from] GrpcError),
     /// The byte stream failed.
     #[error("HTTP/2 stream failed: {0}")]
     Io(#[from] io::Error),
@@ -370,9 +431,14 @@ enum KeepAlive {
 
 struct H2Stream {
     send: SendStream<Bytes>,
-    recv: RecvStream,
+    recv: Option<RecvStream>,
+    pending_response: Option<h2::client::ResponseFuture>,
     read: Option<Bytes>,
     closed: bool,
+    read_done: bool,
+    trailers_pending: bool,
+    shutdown_trailers: Option<http::HeaderMap>,
+    expect_trailers: bool,
     keepalive: KeepAlive,
 }
 
@@ -396,8 +462,33 @@ impl AsyncRead for H2Stream {
         self: Pin<&mut Self>, cx: &mut TaskContext<'_>, buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let me = self.get_mut();
+        if me.read_done {
+            return Poll::Ready(Ok(()));
+        }
         if buf.remaining() == 0 {
             return Poll::Ready(Ok(()));
+        }
+        if me.pending_response.is_some() {
+            let result = {
+                let response = me.pending_response.as_mut().expect("response");
+                Pin::new(response).poll(cx)
+            };
+            match result {
+                Poll::Ready(Ok(response)) => {
+                    me.pending_response = None;
+                    if let Err(error) = validate_grpc_response(&response) {
+                        me.read_done = true;
+                        return Poll::Ready(Err(io::Error::other(error)));
+                    }
+                    me.recv = Some(response.into_body());
+                }
+                Poll::Ready(Err(error)) => {
+                    me.pending_response = None;
+                    me.read_done = true;
+                    return Poll::Ready(Err(io::Error::other(error)));
+                }
+                Poll::Pending => return Poll::Pending,
+            }
         }
         loop {
             if let Some(chunk) = me.read.take() {
@@ -409,22 +500,76 @@ impl AsyncRead for H2Stream {
                 if copied < chunk.len() {
                     me.read = Some(chunk.slice(copied..));
                 }
-                me.recv
-                    .flow_control()
+                let Some(recv) = me.recv.as_mut() else {
+                    return Poll::Ready(Err(closed()));
+                };
+                recv.flow_control()
                     .release_capacity(copied)
                     .map_err(io::Error::other)?;
                 return Poll::Ready(Ok(()));
             }
-            match me.recv.poll_data(cx) {
+            let Some(recv) = me.recv.as_mut() else {
+                return Poll::Ready(Err(closed()));
+            };
+            match recv.poll_data(cx) {
                 Poll::Ready(Some(Ok(chunk))) => me.read = Some(chunk),
                 Poll::Ready(Some(Err(error))) => {
                     return Poll::Ready(Err(io::Error::other(error)));
                 }
-                Poll::Ready(None) => return Poll::Ready(Ok(())),
+                Poll::Ready(None) => {
+                    if me.expect_trailers {
+                        me.trailers_pending = true;
+                    }
+                    return finish_read(me, cx);
+                }
                 Poll::Pending => return Poll::Pending,
             }
         }
     }
+}
+
+fn validate_grpc_response(response: &Response<RecvStream>) -> Result<(), H2Error> {
+    if response.status() != StatusCode::OK {
+        return Err(H2Error::Status(response.status().as_u16()));
+    }
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    if !grpc::is_content_type(content_type) {
+        return Err(H2Error::Grpc(GrpcError::Protocol(
+            "response content-type is not application/grpc".into(),
+        )));
+    }
+    Ok(())
+}
+
+fn finish_read(me: &mut H2Stream, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+    if me.trailers_pending {
+        let Some(recv) = me.recv.as_mut() else {
+            return Poll::Ready(Err(closed()));
+        };
+        match recv.poll_trailers(cx) {
+            Poll::Ready(Ok(Some(trailers))) => {
+                me.read_done = true;
+                if let Err(error) = grpc::validate_trailers(&trailers) {
+                    return Poll::Ready(Err(error.io()));
+                }
+                return Poll::Ready(Ok(()));
+            }
+            Poll::Ready(Ok(None)) => {
+                me.read_done = true;
+                return Poll::Ready(Ok(()));
+            }
+            Poll::Ready(Err(error)) => {
+                return Poll::Ready(Err(io::Error::other(error)));
+            }
+            Poll::Pending => return Poll::Pending,
+        }
+    }
+    me.read_done = true;
+    Poll::Ready(Ok(()))
 }
 
 impl AsyncWrite for H2Stream {
@@ -467,9 +612,18 @@ impl AsyncWrite for H2Stream {
         if me.closed {
             return Poll::Ready(Ok(()));
         }
-        me.send
-            .send_data(Bytes::new(), true)
-            .map_err(io::Error::other)?;
+        let result = match me.shutdown_trailers.take() {
+            Some(trailers) => me.send.send_trailers(trailers),
+            None => me.send.send_data(Bytes::new(), true),
+        };
+        if let Err(error) = result {
+            // The peer may have ended the stream first. Shutdown is
+            // idempotent, so a user error with no protocol reason means the
+            // stream is already inactive.
+            if error.reason().is_some() || error.is_io() {
+                return Poll::Ready(Err(io::Error::other(error)));
+            }
+        }
         me.closed = true;
         Poll::Ready(Ok(()))
     }
@@ -496,37 +650,101 @@ fn closed() -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "HTTP/2 stream is closed")
 }
 
+struct RequestParts {
+    send: SendStream<Bytes>,
+    recv: RecvStream,
+    grpc: bool,
+}
+
 fn accept_request(
     request: Request<RecvStream>, respond: &mut h2::server::SendResponse<Bytes>, path: &str,
-) -> Result<(SendStream<Bytes>, RecvStream), H2Error> {
-    let valid =
-        matches!(*request.method(), Method::POST | Method::PUT) && request.uri().path() == path;
-    if !valid {
-        let response = Response::builder()
-            .status(StatusCode::BAD_REQUEST)
-            .body(())
-            .map_err(|error| H2Error::Response(error.to_string()))?;
-        let _ = respond.send_response(response, true);
-        return Err(H2Error::Protocol);
+    mode: &H2Mode,
+) -> Result<RequestParts, H2Error> {
+    let grpc = match mode {
+        H2Mode::Tunnel => false,
+        H2Mode::Grpc(options) => {
+            if path != "/" {
+                return Err(H2Error::Request(
+                    "gRPC uses service_name; path must be '/'".into(),
+                ));
+            }
+            let content_type = request
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(grpc::is_content_type);
+            let valid = *request.method() == Method::POST
+                && request.uri().path() == options.method_path()
+                && content_type;
+            if !valid {
+                return reject(respond);
+            }
+            true
+        }
+    };
+    if !grpc {
+        let valid =
+            matches!(*request.method(), Method::POST | Method::PUT) && request.uri().path() == path;
+        if !valid {
+            return reject(respond);
+        }
     }
 
-    let response = Response::builder()
-        .status(StatusCode::OK)
+    let mut response = Response::builder().status(StatusCode::OK);
+    if grpc {
+        response = response.header(header::CONTENT_TYPE, "application/grpc");
+    }
+    let response = response
         .body(())
         .map_err(|error| H2Error::Response(error.to_string()))?;
     let send = respond
         .send_response(response, false)
         .map_err(|error| H2Error::Handshake(error.to_string()))?;
     let recv = request.into_body();
-    Ok((send, recv))
+    Ok(RequestParts { send, recv, grpc })
 }
 
-fn bridge(send: SendStream<Bytes>, recv: RecvStream, keepalive: KeepAlive) -> BoxStream {
+fn reject(respond: &mut h2::server::SendResponse<Bytes>) -> Result<RequestParts, H2Error> {
+    let response = Response::builder()
+        .status(StatusCode::BAD_REQUEST)
+        .body(())
+        .map_err(|error| H2Error::Response(error.to_string()))?;
+    let _ = respond.send_response(response, true);
+    Err(H2Error::Protocol)
+}
+
+fn finish_stream(parts: RequestParts, keepalive: KeepAlive) -> BoxStream {
+    let trailers = parts.grpc.then(grpc::server_trailers);
+    let stream = bridge(
+        parts.send,
+        Some(parts.recv),
+        None,
+        keepalive,
+        trailers,
+        false,
+    );
+    if parts.grpc {
+        Box::new(GrpcStream::new(stream, GrpcRole::Server))
+    } else {
+        stream
+    }
+}
+
+fn bridge(
+    send: SendStream<Bytes>, recv: Option<RecvStream>,
+    pending_response: Option<h2::client::ResponseFuture>, keepalive: KeepAlive,
+    shutdown_trailers: Option<http::HeaderMap>, expect_trailers: bool,
+) -> BoxStream {
     Box::new(H2Stream {
         send,
         recv,
+        pending_response,
         read: None,
         closed: false,
+        read_done: false,
+        trailers_pending: false,
+        shutdown_trailers,
+        expect_trailers,
         keepalive,
     })
 }
@@ -541,11 +759,31 @@ mod tests {
             host: "localhost".into(),
             path: path.into(),
             tls: false,
+            mode: H2Mode::Tunnel,
         })
     }
 
     fn server(path: &str) -> H2Server {
-        H2Server::new(H2ServerOptions { path: path.into() })
+        H2Server::new(H2ServerOptions {
+            path: path.into(),
+            mode: H2Mode::Tunnel,
+        })
+    }
+
+    fn grpc_client(service: &str) -> H2Client {
+        H2Client::new(H2ClientOptions {
+            host: "localhost".into(),
+            path: "/".into(),
+            tls: false,
+            mode: H2Mode::Grpc(GrpcOptions::new(service).expect("service")),
+        })
+    }
+
+    fn grpc_server(service: &str) -> H2Server {
+        H2Server::new(H2ServerOptions {
+            path: "/".into(),
+            mode: H2Mode::Grpc(GrpcOptions::new(service).expect("service")),
+        })
     }
 
     #[test]
@@ -554,12 +792,14 @@ mod tests {
             host: "localhost".into(),
             path: "@evil/".into(),
             tls: true,
+            mode: H2Mode::Tunnel,
         };
         assert!(validate_options(&bad_path).is_err());
         let bad_host = H2ClientOptions {
             host: "user@evil".into(),
             path: "/h2".into(),
             tls: true,
+            mode: H2Mode::Tunnel,
         };
         assert!(validate_options(&bad_host).is_err());
     }
@@ -586,6 +826,201 @@ mod tests {
         let mut buffer = [0_u8; 4];
         stream.read_exact(&mut buffer).await.expect("read");
         assert_eq!(&buffer, b"ping");
+        task.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn echoes_over_grpc() {
+        let (client_io, server_io) = duplex(1024 * 1024);
+        let task = tokio::spawn(async move {
+            let mut stream = grpc_server("svc")
+                .accept(Box::new(server_io))
+                .await
+                .expect("accept");
+            let mut buffer = [0_u8; 4];
+            stream.read_exact(&mut buffer).await.expect("read");
+            stream.write_all(&buffer).await.expect("write");
+            stream.shutdown().await.expect("shutdown");
+        });
+
+        let mut stream = grpc_client("svc")
+            .connect(Box::new(client_io))
+            .await
+            .expect("connect");
+        stream.write_all(b"ping").await.expect("write");
+        let mut buffer = [0_u8; 4];
+        stream.read_exact(&mut buffer).await.expect("read");
+        assert_eq!(&buffer, b"ping");
+        stream.shutdown().await.expect("shutdown");
+        task.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn grpc_preserves_half_close() {
+        let (client_io, server_io) = duplex(1024 * 1024);
+        let task = tokio::spawn(async move {
+            let mut stream = grpc_server("svc")
+                .accept(Box::new(server_io))
+                .await
+                .expect("accept");
+            let mut request = Vec::new();
+            stream.read_to_end(&mut request).await.expect("read");
+            assert_eq!(request, b"ping");
+            stream.write_all(b"pong").await.expect("write");
+            stream.shutdown().await.expect("shutdown");
+        });
+
+        let mut stream = grpc_client("svc")
+            .connect(Box::new(client_io))
+            .await
+            .expect("connect");
+        stream.write_all(b"ping").await.expect("write");
+        stream.shutdown().await.expect("shutdown");
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.expect("read");
+        assert_eq!(response, b"pong");
+        task.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn grpc_client_rejects_a_non_zero_status() {
+        let (client_io, server_io) = duplex(64 * 1024);
+        let task = tokio::spawn(async move {
+            let mut connection = h2::server::handshake(server_io).await.expect("handshake");
+            let (_request, mut respond) =
+                connection.accept().await.expect("accept").expect("request");
+            let response = Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .body(())
+                .expect("response");
+            let mut send = respond.send_response(response, false).expect("response");
+            let mut trailers = http::HeaderMap::new();
+            trailers.insert("grpc-status", http::HeaderValue::from_static("5"));
+            send.send_trailers(trailers).expect("trailers");
+            while let Some(result) = connection.accept().await {
+                if result.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let mut stream = grpc_client("svc")
+            .connect(Box::new(client_io))
+            .await
+            .expect("connect");
+        let mut buffer = [0_u8; 1];
+        let error = stream.read(&mut buffer).await.expect_err("status");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("status 5"));
+        drop(stream);
+        task.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn grpc_server_sends_trailers() {
+        let (client_io, server_io) = duplex(64 * 1024);
+        let task = tokio::spawn(async move {
+            let mut stream = grpc_server("svc")
+                .accept(Box::new(server_io))
+                .await
+                .expect("accept");
+            let mut buffer = [0_u8; 4];
+            stream.read_exact(&mut buffer).await.expect("read");
+            stream.write_all(b"pong").await.expect("write");
+            stream.shutdown().await.expect("shutdown");
+        });
+
+        let (mut sender, connection) = h2::client::handshake(client_io).await.expect("handshake");
+        let connection_task = tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("https://localhost/svc/Tun")
+            .header(header::CONTENT_TYPE, "application/grpc")
+            .header(header::TE, "trailers")
+            .body(())
+            .expect("request");
+        let (response, mut send) = sender.send_request(request, false).expect("send");
+        let response = response.await.expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut recv = response.into_body();
+        send.send_data(Bytes::from_static(b"\0\0\0\0\x06\x0a\x04ping"), false)
+            .expect("data");
+        let mut body = Vec::new();
+        while body.len() < 11 {
+            let chunk = recv.data().await.expect("chunk").expect("bytes");
+            body.extend_from_slice(&chunk);
+            recv.flow_control()
+                .release_capacity(chunk.len())
+                .expect("release");
+        }
+        assert_eq!(&body[..5], &[0, 0, 0, 0, 6]);
+        assert_eq!(&body[5..], b"\x0a\x04pong");
+        assert!(recv.data().await.is_none());
+        let trailers = recv.trailers().await.expect("trailers").expect("status");
+        assert_eq!(trailers.get("grpc-status").expect("status"), "0");
+        task.await.expect("server task");
+        connection_task.abort();
+    }
+
+    #[tokio::test]
+    async fn grpc_server_rejects_a_wrong_path() {
+        let (client_io, server_io) = duplex(64 * 1024);
+        let task = tokio::spawn(async move {
+            assert!(
+                grpc_server("svc")
+                    .accept(Box::new(server_io))
+                    .await
+                    .is_err()
+            );
+        });
+        let (mut sender, connection) = h2::client::handshake(client_io).await.expect("handshake");
+        let connection_task = tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("https://localhost/wrong/Tun")
+            .header(header::CONTENT_TYPE, "application/grpc")
+            .body(())
+            .expect("request");
+        let (response, _send) = sender.send_request(request, true).expect("send");
+        assert_eq!(
+            response.await.expect("response").status(),
+            StatusCode::BAD_REQUEST
+        );
+        connection_task.abort();
+        task.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn grpc_server_rejects_a_missing_content_type() {
+        let (client_io, server_io) = duplex(64 * 1024);
+        let task = tokio::spawn(async move {
+            assert!(
+                grpc_server("svc")
+                    .accept(Box::new(server_io))
+                    .await
+                    .is_err()
+            );
+        });
+        let (mut sender, connection) = h2::client::handshake(client_io).await.expect("handshake");
+        let connection_task = tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("https://localhost/svc/Tun")
+            .body(())
+            .expect("request");
+        let (response, _send) = sender.send_request(request, true).expect("send");
+        assert_eq!(
+            response.await.expect("response").status(),
+            StatusCode::BAD_REQUEST
+        );
+        connection_task.abort();
         task.await.expect("server task");
     }
 
