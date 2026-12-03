@@ -235,6 +235,30 @@ async fn idle_timeout_closes_the_relay() {
 }
 
 #[tokio::test]
+async fn zero_idle_timeout_keeps_the_relay_open() {
+    let (echo, echo_task) = echo_server().await;
+    let json = r#"{
+      "limits": { "handshake_timeout_s": 2, "idle_timeout_s": 0 },
+      "inbounds": [
+        { "tag": "socks", "protocol": "socks5", "listen": "127.0.0.1:0" }
+      ],
+      "route": { "final": "direct" }
+    }"#;
+    let (address, handle, serve) = start(json).await;
+
+    let mut client = TcpStream::connect(address).await.expect("connect");
+    assert_eq!(socks5_connect(&mut client, echo).await, 0);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    client.write_all(b"z").await.expect("write");
+    let mut buffer = [0_u8; 1];
+    client.read_exact(&mut buffer).await.expect("read");
+    assert_eq!(&buffer, b"z");
+
+    stop(handle, serve).await;
+    echo_task.abort();
+}
+
+#[tokio::test]
 async fn connection_limit_rejects_extra_clients() {
     let (echo, echo_task) = echo_server().await;
     let json = r#"{
