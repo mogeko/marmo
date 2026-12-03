@@ -222,6 +222,24 @@ async fn authenticates_and_serves_static_masquerade() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn drops_before_authentication() {
+    let _guard = TEST_LOCK.lock().await;
+    let (server_address, server_handle, server_task) = server().await;
+    let metrics = server_handle.clone();
+
+    let (endpoint, connection) = auth_client(server_address).await;
+    drop(connection);
+    endpoint.close();
+    drop(endpoint);
+
+    stop(server_handle, server_task).await;
+    let snapshot = metrics.metrics();
+    assert_eq!(snapshot.hysteria2_streams_accepted, 0);
+    assert_eq!(snapshot.hysteria2_associations_opened, 0);
+    assert_eq!(snapshot.connections_active, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn relays_tcp_through_hysteria2() {
     let _guard = TEST_LOCK.lock().await;
     let echo = TcpListener::bind(("127.0.0.1", 0)).await.expect("echo");
