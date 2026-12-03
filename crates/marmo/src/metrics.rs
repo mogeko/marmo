@@ -30,6 +30,14 @@ pub struct MetricsSnapshot {
     pub h2_streams_rejected: u64,
     /// HTTP/2 streams whose handler finished.
     pub h2_streams_closed: u64,
+    /// HTTP/3 streams accepted after stream admission.
+    pub h3_streams_accepted: u64,
+    /// HTTP/3 streams currently active.
+    pub h3_streams_active: u64,
+    /// HTTP/3 streams rejected by the stream budget.
+    pub h3_streams_rejected: u64,
+    /// HTTP/3 streams whose handler finished.
+    pub h3_streams_closed: u64,
     /// TUIC streams accepted after stream admission.
     pub tuic_streams_accepted: u64,
     /// TUIC streams currently active.
@@ -92,6 +100,12 @@ pub enum MetricEvent<'a> {
     H2StreamClosed,
     /// The HTTP/2 stream budget rejected a stream.
     H2StreamRejected,
+    /// An HTTP/3 stream passed stream admission.
+    H3StreamAccepted,
+    /// An HTTP/3 stream handler finished.
+    H3StreamClosed,
+    /// The HTTP/3 stream budget rejected a stream.
+    H3StreamRejected,
     /// A TUIC stream passed stream admission.
     TuicStreamAccepted,
     /// A TUIC stream handler finished.
@@ -156,6 +170,9 @@ struct Inner {
     h2_accepted: AtomicU64,
     h2_rejected: AtomicU64,
     h2_closed: AtomicU64,
+    h3_accepted: AtomicU64,
+    h3_rejected: AtomicU64,
+    h3_closed: AtomicU64,
     tuic_accepted: AtomicU64,
     tuic_rejected: AtomicU64,
     tuic_closed: AtomicU64,
@@ -189,6 +206,9 @@ impl Metrics {
                 h2_accepted: AtomicU64::new(0),
                 h2_rejected: AtomicU64::new(0),
                 h2_closed: AtomicU64::new(0),
+                h3_accepted: AtomicU64::new(0),
+                h3_rejected: AtomicU64::new(0),
+                h3_closed: AtomicU64::new(0),
                 tuic_accepted: AtomicU64::new(0),
                 tuic_rejected: AtomicU64::new(0),
                 tuic_closed: AtomicU64::new(0),
@@ -234,6 +254,15 @@ impl Metrics {
             }
             MetricEvent::H2StreamRejected => {
                 self.inner.h2_rejected.fetch_add(1, Ordering::Relaxed);
+            }
+            MetricEvent::H3StreamAccepted => {
+                self.inner.h3_accepted.fetch_add(1, Ordering::Relaxed);
+            }
+            MetricEvent::H3StreamClosed => {
+                self.inner.h3_closed.fetch_add(1, Ordering::Relaxed);
+            }
+            MetricEvent::H3StreamRejected => {
+                self.inner.h3_rejected.fetch_add(1, Ordering::Relaxed);
             }
             MetricEvent::TuicStreamAccepted => {
                 self.inner.tuic_accepted.fetch_add(1, Ordering::Relaxed);
@@ -322,6 +351,8 @@ impl Metrics {
         let closed = self.inner.closed.load(Ordering::Relaxed);
         let h2_accepted = self.inner.h2_accepted.load(Ordering::Relaxed);
         let h2_closed = self.inner.h2_closed.load(Ordering::Relaxed);
+        let h3_accepted = self.inner.h3_accepted.load(Ordering::Relaxed);
+        let h3_closed = self.inner.h3_closed.load(Ordering::Relaxed);
         let tuic_accepted = self.inner.tuic_accepted.load(Ordering::Relaxed);
         let tuic_closed = self.inner.tuic_closed.load(Ordering::Relaxed);
         let hysteria2_accepted = self.inner.hysteria2_accepted.load(Ordering::Relaxed);
@@ -336,6 +367,10 @@ impl Metrics {
             h2_streams_active: h2_accepted.saturating_sub(h2_closed),
             h2_streams_rejected: self.inner.h2_rejected.load(Ordering::Relaxed),
             h2_streams_closed: h2_closed,
+            h3_streams_accepted: h3_accepted,
+            h3_streams_active: h3_accepted.saturating_sub(h3_closed),
+            h3_streams_rejected: self.inner.h3_rejected.load(Ordering::Relaxed),
+            h3_streams_closed: h3_closed,
             tuic_streams_accepted: tuic_accepted,
             tuic_streams_active: tuic_accepted.saturating_sub(tuic_closed),
             tuic_streams_rejected: self.inner.tuic_rejected.load(Ordering::Relaxed),

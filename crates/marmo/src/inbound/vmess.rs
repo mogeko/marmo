@@ -9,6 +9,8 @@ use marmo_proto::vmess::{
     Request, RequestProgress, encode_response, is_mux_target, request_progress, response_keys,
 };
 use marmo_transport::h2::H2ServerOptions;
+use marmo_transport::h3::H3ServerOptions;
+use marmo_transport::quic::QuicConnection;
 use marmo_transport::{AcceptedStream, BoxFuture, BoxStream, Layer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, WriteHalf};
 use tokio::net::TcpStream;
@@ -95,6 +97,32 @@ pub(crate) async fn serve_h2(
             future
         });
     super::h2::serve(client, layers, options, context, deadline, handler).await;
+}
+
+/// Serves every XHTTP stream on one VMess HTTP/3 connection.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn serve_h3(
+    connection: QuicConnection, context: Arc<Context>, inbound: Arc<str>, cmd_key: Arc<CmdKey>,
+    replay: Arc<Mutex<ReplayFilter>>, options: H3ServerOptions, sniffing: Option<Policy>,
+    token: CancellationToken,
+) {
+    let source = Endpoint::from(connection.remote_address());
+    let handler_context = Arc::clone(&context);
+    let handler: Arc<super::h3::StreamHandler> =
+        Arc::new(move |stream, source, deadline, token| {
+            let context = Arc::clone(&handler_context);
+            let inbound = Arc::clone(&inbound);
+            let cmd_key = Arc::clone(&cmd_key);
+            let replay = Arc::clone(&replay);
+            let future: BoxFuture<'static, ()> = Box::pin(async move {
+                handle_stream(
+                    stream, source, context, inbound, cmd_key, replay, sniffing, deadline, token,
+                )
+                .await;
+            });
+            future
+        });
+    super::h3::serve(connection, options, context, source, handler, token).await;
 }
 
 struct Prepared {

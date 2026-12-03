@@ -715,7 +715,7 @@ fn accept_request(
             StreamKind::Grpc
         }
         H2Mode::Xhttp(options) => {
-            if !valid_xhttp_request(&request, options) {
+            if !xhttp::validate_request(&request, options) {
                 return reject(respond);
             }
             StreamKind::Xhttp
@@ -744,18 +744,6 @@ fn accept_request(
         .map_err(|error| H2Error::Handshake(error.to_string()))?;
     let recv = request.into_body();
     Ok(RequestParts { send, recv, kind })
-}
-
-fn valid_xhttp_request(request: &Request<RecvStream>, options: &XhttpOptions) -> bool {
-    let content_type = request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(xhttp::is_content_type);
-    *request.method() == Method::POST
-        && options.matches_path(request.uri().path())
-        && content_type
-        && xhttp::validate_request_padding(request.headers(), request.uri()).is_ok()
 }
 
 fn reject(respond: &mut h2::server::SendResponse<Bytes>) -> Result<RequestParts, H2Error> {

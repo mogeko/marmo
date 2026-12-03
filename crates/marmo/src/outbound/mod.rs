@@ -13,6 +13,7 @@ use crate::outbound::datagram::BoxDatagram;
 
 pub(crate) mod datagram;
 pub(crate) mod h2;
+pub(crate) mod h3;
 pub(crate) mod http_connect;
 pub(crate) mod hysteria2;
 pub(crate) mod mux;

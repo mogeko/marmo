@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use marmo_proto::trojan::PasswordHash;
 use marmo_proto::vmess::{CmdKey, Security as VmessCipher};
+use marmo_transport::quic::QuicCongestion;
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::runtime::Handle;
 
@@ -80,20 +81,28 @@ impl Instance {
             let quic = match &kind {
                 InboundKind::Tuic {
                     tls, congestion, ..
-                } => Some((tls, congestion, None)),
+                } => Some((tls, *congestion, None)),
                 InboundKind::Hysteria2 {
                     tls,
                     congestion,
                     brutal_rate,
                     ..
-                } => Some((tls, congestion, Some(Arc::clone(brutal_rate)))),
+                } => Some((tls, *congestion, Some(Arc::clone(brutal_rate)))),
+                InboundKind::Vless {
+                    h3: Some(_), tls, ..
+                } => Some((tls, QuicCongestion::Cubic, None)),
+                InboundKind::Vmess {
+                    h3: Some(_),
+                    tls: Some(tls),
+                    ..
+                } => Some((tls, QuicCongestion::Cubic, None)),
                 _ => None,
             };
             if let Some((tls, congestion, brutal_rate)) = quic {
                 let endpoint = marmo_transport::quic::QuicServerEndpoint::bind(
                     spec.listen,
                     (limits.max_connections as usize).max(1),
-                    tls.quic_options(*congestion, brutal_rate),
+                    tls.quic_options(congestion, brutal_rate),
                 )
                 .map_err(|error| BindError::Inbound {
                     inbound: spec.tag.to_string(),
@@ -372,10 +381,12 @@ impl InstanceBuilder {
                     transport,
                     ..
                 } => {
-                    let (ws, h2) = server_transport(transport.as_ref(), tag)?;
                     let mut tls = InboundTlsConfig::new(tls);
+                    let (ws, h2, h3) = server_transport(transport.as_ref(), &tls.alpn, tag)?;
                     if tls.alpn.is_empty() {
-                        if h2.is_some() {
+                        if h3.is_some() {
+                            tls.alpn.push("h3".into());
+                        } else if h2.is_some() {
                             tls.alpn.push("h2".into());
                         } else if ws.is_some() {
                             tls.alpn.push("http/1.1".into());
@@ -386,6 +397,7 @@ impl InstanceBuilder {
                         tls,
                         ws,
                         h2,
+                        h3,
                     }
                 }
                 Inbound::Vmess {
@@ -394,19 +406,24 @@ impl InstanceBuilder {
                     transport,
                     ..
                 } => {
-                    let (ws, h2) = server_transport(transport.as_ref(), tag)?;
-                    let tls = tls.as_ref().map(|tls| {
-                        let mut tls = InboundTlsConfig::new(tls);
-                        if tls.alpn.is_empty() {
-                            if h2.is_some() {
-                                tls.alpn.push("h2".into());
-                            } else if ws.is_some() {
-                                tls.alpn.push("http/1.1".into());
-                            }
+                    let mut tls = tls.as_ref().map(InboundTlsConfig::new);
+                    let alpn = tls
+                        .as_ref()
+                        .map(|tls| tls.alpn.as_slice())
+                        .unwrap_or_default();
+                    let (ws, h2, h3) = server_transport(transport.as_ref(), alpn, tag)?;
+                    if let Some(tls) = tls.as_mut()
+                        && tls.alpn.is_empty()
+                    {
+                        if h3.is_some() {
+                            tls.alpn.push("h3".into());
+                        } else if h2.is_some() {
+                            tls.alpn.push("h2".into());
+                        } else if ws.is_some() {
+                            tls.alpn.push("http/1.1".into());
                         }
-                        tls
-                    });
-                    if (ws.is_some() || h2.is_some()) && tls.is_none() {
+                    }
+                    if (ws.is_some() || h2.is_some() || h3.is_some()) && tls.is_none() {
                         return Err(BuildError::InboundOption {
                             tag: tag.to_owned(),
                             reason: "tls is required for vmess ws/h2/grpc/xhttp".into(),
@@ -417,6 +434,7 @@ impl InstanceBuilder {
                         tls,
                         ws,
                         h2,
+                        h3,
                     }
                 }
             };
@@ -511,17 +529,21 @@ impl InstanceBuilder {
                     mux,
                     ..
                 } => {
-                    let (ws, h2) = client_transport(transport.as_ref(), tls.as_ref(), server, tag)?;
+                    let (ws, h2, h3) =
+                        client_transport(transport.as_ref(), tls.as_ref(), server, tag)?;
+                    let default_alpn =
+                        transport_default_alpn(ws.as_ref(), h2.as_ref(), h3.as_ref());
+                    let required_alpn = if h3.is_some() {
+                        Some("h3")
+                    } else if h2.is_some() {
+                        Some("h2")
+                    } else {
+                        None
+                    };
                     let tls = tls
                         .as_ref()
                         .map(|tls| {
-                            outbound_tls_config(
-                                tls,
-                                server,
-                                tag,
-                                transport_default_alpn(ws.as_ref(), h2.as_ref()),
-                                h2.as_ref().map(|_| "h2"),
-                            )
+                            outbound_tls_config(tls, server, tag, default_alpn, required_alpn)
                         })
                         .transpose()?;
                     OutboundConfig::Vless {
@@ -532,6 +554,7 @@ impl InstanceBuilder {
                         mux: *mux,
                         ws,
                         h2,
+                        h3,
                     }
                 }
                 ConfigOutbound::Vmess {
@@ -543,17 +566,21 @@ impl InstanceBuilder {
                     security,
                     ..
                 } => {
-                    let (ws, h2) = client_transport(transport.as_ref(), tls.as_ref(), server, tag)?;
+                    let (ws, h2, h3) =
+                        client_transport(transport.as_ref(), tls.as_ref(), server, tag)?;
+                    let default_alpn =
+                        transport_default_alpn(ws.as_ref(), h2.as_ref(), h3.as_ref());
+                    let required_alpn = if h3.is_some() {
+                        Some("h3")
+                    } else if h2.is_some() {
+                        Some("h2")
+                    } else {
+                        None
+                    };
                     let tls = tls
                         .as_ref()
                         .map(|tls| {
-                            outbound_tls_config(
-                                tls,
-                                server,
-                                tag,
-                                transport_default_alpn(ws.as_ref(), h2.as_ref()),
-                                h2.as_ref().map(|_| "h2"),
-                            )
+                            outbound_tls_config(tls, server, tag, default_alpn, required_alpn)
                         })
                         .transpose()?;
                     let security = match security {
@@ -568,6 +595,7 @@ impl InstanceBuilder {
                         tls,
                         ws,
                         h2,
+                        h3,
                     }
                 }
                 ConfigOutbound::Selector {

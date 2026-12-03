@@ -1,6 +1,7 @@
 //! Inbound protocol handshakes.
 
 pub(crate) mod h2;
+pub(crate) mod h3;
 pub(crate) mod http;
 pub(crate) mod hysteria2;
 pub(crate) mod mux;

@@ -4,12 +4,29 @@
 //! that later carries proxy streams and datagrams. This module only owns that
 //! request; the caller keeps the underlying `quinn::Connection`.
 
-use bytes::Bytes;
-use h3_quinn::Connection as H3Connection;
-use http::{Request, Response};
-use thiserror::Error;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
 
+use bytes::{Buf, Bytes};
+use h3_quinn::Connection as H3Connection;
+use http::header;
+use http::{Request, Response, StatusCode};
+use thiserror::Error;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
+use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+use crate::BoxStream;
 use crate::quic::QuicConnection;
+use crate::xhttp::{self, XhttpError, XhttpOptions};
+
+/// Buffer for each direction of an H3 stream.
+const H3_BUFFER: usize = 16 * 1024;
+/// Largest DATA chunk written to H3.
+const H3_CHUNK: usize = 16 * 1024;
+/// Request streams queued by one server connection.
+const H3_STREAMS: usize = 16;
 
 /// A bounded HTTP/3 response.
 pub type H3Response = Response<()>;
@@ -44,9 +61,15 @@ pub enum H3Error {
     /// The peer closed before the response head arrived.
     #[error("HTTP/3 peer closed")]
     Closed,
+    /// The server answered with a status other than 200.
+    #[error("HTTP/3 server returned status {0}")]
+    Status(u16),
     /// The request head was invalid.
     #[error("invalid HTTP/3 request")]
     Protocol,
+    /// XHTTP metadata or header construction failed.
+    #[error(transparent)]
+    Xhttp(#[from] XhttpError),
     /// The adapter was dropped or cancelled.
     #[error("HTTP/3 operation cancelled")]
     Cancelled,
@@ -162,6 +185,397 @@ where
     Ok(H3ServerGuard { _server: server })
 }
 
+/// Parameters for an XHTTP H3 client.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct H3ClientOptions {
+    /// `:authority` value.
+    pub host: String,
+    /// XHTTP path metadata.
+    pub xhttp: XhttpOptions,
+}
+
+/// Parameters for an XHTTP H3 server.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct H3ServerOptions {
+    /// XHTTP path metadata.
+    pub xhttp: XhttpOptions,
+}
+
+/// One H3 client connection.
+#[derive(Clone)]
+pub struct H3ClientConnection {
+    inner: Arc<ClientInner>,
+}
+
+struct ClientInner {
+    options: H3ClientOptions,
+    sender: Mutex<h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>>,
+    task: JoinHandle<()>,
+    _connection: QuicConnection,
+}
+
+impl Drop for ClientInner {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl H3ClientConnection {
+    /// Opens one XHTTP request stream and returns the duplex byte stream.
+    pub async fn open_stream(&self) -> Result<BoxStream, H3Error> {
+        let options = &self.inner.options;
+        let padding = xhttp::padding()?;
+        let uri = options.xhttp.request_uri("https", &options.host);
+        let referer = options.xhttp.referer_uri("https", &options.host, &padding);
+        let request = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::CONTENT_TYPE, xhttp::CONTENT_TYPE)
+            .header(header::REFERER, referer)
+            .body(())
+            .map_err(|error| H3Error::Request(error.to_string()))?;
+        let mut stream = {
+            let mut sender = self.inner.sender.lock().await;
+            sender
+                .send_request(request)
+                .await
+                .map_err(|error| H3Error::Request(error.to_string()))?
+        };
+        let response = stream
+            .recv_response()
+            .await
+            .map_err(|error| H3Error::Request(error.to_string()))?;
+        if response.status() != StatusCode::OK {
+            return Err(H3Error::Status(response.status().as_u16()));
+        }
+        let (send, recv) = stream.split();
+        Ok(client_stream(send, recv))
+    }
+
+    /// Whether the H3 driver has finished.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.inner.task.is_finished() || self.inner._connection.is_closed()
+    }
+}
+
+/// An H3 client that opens XHTTP streams on one QUIC connection.
+pub struct H3Client {
+    options: H3ClientOptions,
+}
+
+impl H3Client {
+    /// Builds a client from config values.
+    #[must_use]
+    pub fn new(options: H3ClientOptions) -> Self {
+        Self { options }
+    }
+
+    /// Performs the H3 handshake over an established QUIC connection.
+    pub async fn connect(&self, connection: QuicConnection) -> Result<H3ClientConnection, H3Error> {
+        let raw = connection.raw();
+        let (mut driver, sender) = h3::client::new(H3Connection::new(raw))
+            .await
+            .map_err(|error| H3Error::Request(error.to_string()))?;
+        let task = tokio::spawn(async move {
+            let _ = driver.wait_idle().await;
+        });
+        Ok(H3ClientConnection {
+            inner: Arc::new(ClientInner {
+                options: self.options.clone(),
+                sender: Mutex::new(sender),
+                task,
+                _connection: connection,
+            }),
+        })
+    }
+}
+
+/// One H3 server connection that accepts XHTTP request streams.
+pub struct H3ServerConnection {
+    streams: mpsc::Receiver<Result<BoxStream, H3Error>>,
+    driver: JoinHandle<()>,
+    _connection: QuicConnection,
+}
+
+impl Drop for H3ServerConnection {
+    fn drop(&mut self) {
+        self.driver.abort();
+    }
+}
+
+impl H3ServerConnection {
+    /// Accepts the next request stream.
+    ///
+    /// An invalid XHTTP request is answered with `400` and reported as
+    /// [`H3Error::Protocol`]; the caller may accept again.
+    pub async fn accept_stream(&mut self) -> Option<Result<BoxStream, H3Error>> {
+        self.streams.recv().await
+    }
+}
+
+/// An H3 server with fixed XHTTP metadata.
+#[derive(Clone, Debug)]
+pub struct H3Server {
+    options: H3ServerOptions,
+}
+
+impl H3Server {
+    /// Builds a server from config values.
+    #[must_use]
+    pub fn new(options: H3ServerOptions) -> Self {
+        Self { options }
+    }
+
+    /// Performs the H3 handshake and returns a multiplexed server connection.
+    pub async fn accept_connection(
+        &self, connection: QuicConnection,
+    ) -> Result<H3ServerConnection, H3Error> {
+        let raw = connection.raw();
+        let mut server: h3::server::Connection<_, Bytes> =
+            h3::server::Connection::new(H3Connection::new(raw))
+                .await
+                .map_err(|error| H3Error::Request(error.to_string()))?;
+        let options = self.options.clone();
+        let (sender, streams) = mpsc::channel(H3_STREAMS);
+        let driver = tokio::spawn(async move {
+            loop {
+                let resolver = match server.accept().await {
+                    Ok(Some(resolver)) => resolver,
+                    Ok(None) => break,
+                    Err(error) => {
+                        let _ = sender.send(Err(H3Error::Request(error.to_string()))).await;
+                        break;
+                    }
+                };
+                let (request, mut stream) = match resolver.resolve_request().await {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let _ = sender.send(Err(H3Error::Request(error.to_string()))).await;
+                        break;
+                    }
+                };
+                if !xhttp::validate_request(&request, &options.xhttp) {
+                    let response = Response::builder()
+                        .status(StatusCode::BAD_REQUEST)
+                        .body(())
+                        .expect("static response");
+                    let _ = stream.send_response(response).await;
+                    let _ = stream.finish().await;
+                    if sender.send(Err(H3Error::Protocol)).await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                let padding = match xhttp::padding() {
+                    Ok(padding) => padding,
+                    Err(error) => {
+                        let _ = sender.send(Err(error.into())).await;
+                        break;
+                    }
+                };
+                let headers = match xhttp::response_headers(&padding) {
+                    Ok(headers) => headers,
+                    Err(error) => {
+                        let _ = sender.send(Err(error.into())).await;
+                        break;
+                    }
+                };
+                let mut response = Response::builder().status(StatusCode::OK);
+                for (name, value) in &headers {
+                    response = response.header(name.clone(), value.clone());
+                }
+                let response = match response.body(()) {
+                    Ok(response) => response,
+                    Err(error) => {
+                        let _ = sender.send(Err(H3Error::Request(error.to_string()))).await;
+                        break;
+                    }
+                };
+                if stream.send_response(response).await.is_err() {
+                    break;
+                }
+                let (send, recv) = stream.split();
+                if sender.send(Ok(server_stream(send, recv))).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(H3ServerConnection {
+            streams,
+            driver,
+            _connection: connection,
+        })
+    }
+}
+
+fn client_stream<S, R>(
+    mut send: h3::client::RequestStream<S, Bytes>, mut recv: h3::client::RequestStream<R, Bytes>,
+) -> BoxStream
+where
+    S: h3::quic::SendStream<Bytes> + Send + 'static,
+    R: h3::quic::RecvStream + Send + 'static,
+{
+    let (read, mut inbound) = tokio::io::duplex(H3_BUFFER);
+    let (mut outbound, write) = tokio::io::duplex(H3_BUFFER);
+    let (send_done, send_finished) = oneshot::channel();
+    let task = tokio::spawn(async move {
+        let send_loop = async {
+            let mut buffer = vec![0_u8; H3_CHUNK];
+            loop {
+                match outbound.read(&mut buffer).await {
+                    Ok(0) => {
+                        let _ = send.finish().await;
+                        break;
+                    }
+                    Ok(length) => {
+                        if send
+                            .send_data(Bytes::copy_from_slice(&buffer[..length]))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let _ = send_done.send(());
+        };
+        let recv_loop = async {
+            loop {
+                match recv.recv_data().await {
+                    Ok(Some(mut data)) => {
+                        let bytes = data.copy_to_bytes(data.remaining());
+                        if inbound.write_all(&bytes).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(_) => break,
+                }
+            }
+            let _ = inbound.shutdown().await;
+        };
+        tokio::join!(send_loop, recv_loop);
+    });
+    Box::new(H3Stream {
+        read,
+        write,
+        task,
+        send_finished: Some(send_finished),
+    })
+}
+
+fn server_stream<S, R>(
+    mut send: h3::server::RequestStream<S, Bytes>, mut recv: h3::server::RequestStream<R, Bytes>,
+) -> BoxStream
+where
+    S: h3::quic::SendStream<Bytes> + Send + 'static,
+    R: h3::quic::RecvStream + Send + 'static,
+{
+    let (read, mut inbound) = tokio::io::duplex(H3_BUFFER);
+    let (mut outbound, write) = tokio::io::duplex(H3_BUFFER);
+    let (send_done, send_finished) = oneshot::channel();
+    let task = tokio::spawn(async move {
+        let send_loop = async {
+            let mut buffer = vec![0_u8; H3_CHUNK];
+            loop {
+                match outbound.read(&mut buffer).await {
+                    Ok(0) => {
+                        let _ = send.finish().await;
+                        break;
+                    }
+                    Ok(length) => {
+                        if send
+                            .send_data(Bytes::copy_from_slice(&buffer[..length]))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let _ = send_done.send(());
+        };
+        let recv_loop = async {
+            loop {
+                match recv.recv_data().await {
+                    Ok(Some(mut data)) => {
+                        let bytes = data.copy_to_bytes(data.remaining());
+                        if inbound.write_all(&bytes).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(_) => break,
+                }
+            }
+            let _ = inbound.shutdown().await;
+        };
+        tokio::join!(send_loop, recv_loop);
+    });
+    Box::new(H3Stream {
+        read,
+        write,
+        task,
+        send_finished: Some(send_finished),
+    })
+}
+
+struct H3Stream {
+    read: DuplexStream,
+    write: DuplexStream,
+    task: JoinHandle<()>,
+    send_finished: Option<oneshot::Receiver<()>>,
+}
+
+impl Drop for H3Stream {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl AsyncRead for H3Stream {
+    fn poll_read(
+        self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().read).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for H3Stream {
+    fn poll_write(
+        self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.get_mut().write).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().write).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let me = self.get_mut();
+        match Pin::new(&mut me.write).poll_shutdown(cx) {
+            Poll::Ready(Ok(())) => {}
+            other => return other,
+        }
+        let Some(receiver) = me.send_finished.as_mut() else {
+            return Poll::Ready(Ok(()));
+        };
+        match Pin::new(receiver).poll(cx) {
+            Poll::Ready(_) => {
+                me.send_finished = None;
+                Poll::Ready(Ok(()))
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +587,151 @@ mod tests {
 
     const CERT: &str = include_str!("../tests/fixtures/tls/server.pem");
     const KEY: &str = include_str!("../tests/fixtures/tls/server.key");
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn xhttp_stream_one_echoes() {
+        let alpns = vec!["h3".to_owned()];
+        let server = QuicServerEndpoint::bind(
+            ([127, 0, 0, 1], 0).into(),
+            1,
+            QuicServerOptions {
+                certificate: CERT,
+                private_key: KEY,
+                alpn: &alpns,
+                client_ca: None,
+                client_auth: crate::ClientAuth::None,
+                idle_timeout: None,
+                handshake_timeout: None,
+                congestion: None,
+                brutal_rate: None,
+            },
+        )
+        .expect("server");
+        let address = server.local_addr().expect("address");
+        let server_task = tokio::spawn(async move {
+            let connection = server.accept().await.expect("accept");
+            let mut h3 = H3Server::new(H3ServerOptions {
+                xhttp: XhttpOptions::new("/xhttp").expect("xhttp"),
+            })
+            .accept_connection(connection)
+            .await
+            .expect("h3");
+            let mut stream = h3
+                .accept_stream()
+                .await
+                .expect("connection")
+                .expect("stream");
+            let mut buffer = [0_u8; 4];
+            stream.read_exact(&mut buffer).await.expect("read");
+            stream.write_all(&buffer).await.expect("write");
+            stream.shutdown().await.expect("shutdown");
+            let mut eof = [0_u8; 1];
+            let _ = stream.read(&mut eof).await;
+        });
+
+        let client = QuicClientEndpoint::bind(
+            ([127, 0, 0, 1], 0).into(),
+            QuicClientOptions {
+                server_name: "localhost",
+                alpn: &alpns,
+                insecure: true,
+                client_certificate: None,
+                client_private_key: None,
+                idle_timeout: None,
+                handshake_timeout: None,
+                congestion: None,
+                brutal_rate: None,
+            },
+        )
+        .expect("client");
+        let connection = client.connect(address).await.expect("connect");
+        let h3 = H3Client::new(H3ClientOptions {
+            host: "localhost".into(),
+            xhttp: XhttpOptions::new("/xhttp").expect("xhttp"),
+        })
+        .connect(connection)
+        .await
+        .expect("h3");
+        let mut stream = h3.open_stream().await.expect("stream");
+        stream.write_all(b"ping").await.expect("write");
+        let mut buffer = [0_u8; 4];
+        stream.read_exact(&mut buffer).await.expect("read");
+        assert_eq!(&buffer, b"ping");
+        stream.shutdown().await.expect("shutdown");
+        server_task.await.expect("server task");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn xhttp_stream_one_preserves_half_close() {
+        let alpns = vec!["h3".to_owned()];
+        let server = QuicServerEndpoint::bind(
+            ([127, 0, 0, 1], 0).into(),
+            1,
+            QuicServerOptions {
+                certificate: CERT,
+                private_key: KEY,
+                alpn: &alpns,
+                client_ca: None,
+                client_auth: crate::ClientAuth::None,
+                idle_timeout: None,
+                handshake_timeout: None,
+                congestion: None,
+                brutal_rate: None,
+            },
+        )
+        .expect("server");
+        let address = server.local_addr().expect("address");
+        let server_task = tokio::spawn(async move {
+            let connection = server.accept().await.expect("accept");
+            let mut h3 = H3Server::new(H3ServerOptions {
+                xhttp: XhttpOptions::new("/xhttp").expect("xhttp"),
+            })
+            .accept_connection(connection)
+            .await
+            .expect("h3");
+            let mut stream = h3
+                .accept_stream()
+                .await
+                .expect("connection")
+                .expect("stream");
+            let mut request = Vec::new();
+            stream.read_to_end(&mut request).await.expect("read");
+            assert_eq!(request, b"ping");
+            stream.write_all(b"pong").await.expect("write");
+            stream.shutdown().await.expect("shutdown");
+        });
+
+        let client = QuicClientEndpoint::bind(
+            ([127, 0, 0, 1], 0).into(),
+            QuicClientOptions {
+                server_name: "localhost",
+                alpn: &alpns,
+                insecure: true,
+                client_certificate: None,
+                client_private_key: None,
+                idle_timeout: None,
+                handshake_timeout: None,
+                congestion: None,
+                brutal_rate: None,
+            },
+        )
+        .expect("client");
+        let connection = client.connect(address).await.expect("connect");
+        let h3 = H3Client::new(H3ClientOptions {
+            host: "localhost".into(),
+            xhttp: XhttpOptions::new("/xhttp").expect("xhttp"),
+        })
+        .connect(connection)
+        .await
+        .expect("h3");
+        let mut stream = h3.open_stream().await.expect("stream");
+        stream.write_all(b"ping").await.expect("write");
+        stream.shutdown().await.expect("shutdown");
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.expect("read");
+        assert_eq!(response, b"pong");
+        server_task.await.expect("server task");
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn hands_the_quic_connection_to_the_proxy() {
