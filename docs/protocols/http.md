@@ -57,4 +57,5 @@ owns the proxy policy around them (ADR-0018).
   outbound CONNECT loopback tests.
 - Local RFC conformance: curl 8.7.1 forward and proxied-CONNECT requests through
   a marmo HTTP inbound to a local HTTP server passed on 2026-11-24. The
-  differential matrix is in [`interop.md`](interop.md).
+  ignored harness is `crates/marmo/tests/curl_interop.rs`; the differential
+  matrix is in [`interop.md`](interop.md).

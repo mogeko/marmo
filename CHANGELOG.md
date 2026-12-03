@@ -6,7 +6,8 @@ and behavior may change between minor releases.
 ## Unreleased
 
 - Add in-tree, ignored interop harnesses for TUIC (sing-box), Hysteria2
-  (Hysteria), Shadowsocks 2022 (shadowsocks-rust), and Trojan (Xray). The
+  (Hysteria), Shadowsocks 2022 (shadowsocks-rust), Trojan (Xray and
+  trojan-gfw), VLESS HTTP/2 (V2Ray), and HTTP/1 plus SOCKS5 (curl). The
   reference binaries and their configs remain uncommitted, and the harnesses
   stay outside CI. A shared `tests/support` module covers temporary configs,
   process lifetime, readiness, echo servers, and SOCKS5 TCP/UDP helpers.

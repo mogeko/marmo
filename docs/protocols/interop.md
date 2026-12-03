@@ -29,15 +29,20 @@ cargo test -p marmo --test tuic_interop -- --ignored --nocapture
 cargo test -p marmo --test hysteria2_interop -- --ignored --nocapture
 cargo test -p marmo --test shadowsocks_interop -- --ignored --nocapture
 cargo test -p marmo --test trojan_interop -- --ignored --nocapture
+cargo test -p marmo --test curl_interop -- --ignored --nocapture
+cargo test -p marmo --test v2ray_interop -- --ignored --nocapture
+cargo test -p marmo --test trojan_gfw_interop -- --ignored --nocapture
 cargo test -p marmo --test vless_interop -- --ignored --nocapture
 cargo test -p marmo --test vmess_interop -- --ignored --nocapture
 ```
 
 Harness reruns on 2026-12-03 used sing-box 1.14.7, Hysteria 2.14.0,
-shadowsocks-rust 1.25.0, and Xray-core 26.11.9 on macOS arm64. TCP and UDP
-passed in both directions for TUIC (native and quic modes, plus a fragmented
-datagram), Hysteria2 (plus a fragmented datagram), Shadowsocks 2022, and
-Trojan.
+shadowsocks-rust 1.25.0, Xray-core 26.11.9, curl 8.7.1, and V2Ray 5.53.0 on
+macOS arm64. TCP and UDP passed in both directions for TUIC (native and quic
+modes, plus a fragmented datagram), Hysteria2 (plus a fragmented datagram),
+Shadowsocks 2022, Trojan, and VLESS HTTP/2; curl passed forward, CONNECT, and
+SOCKS5 CONNECT. The trojan-gfw harness is in-tree but was not rerun because a
+local trojan-gfw binary was unavailable.
 
 ## Summary
 
