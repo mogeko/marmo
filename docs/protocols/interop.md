@@ -24,6 +24,19 @@ the binary it needs; set `MARMO_XRAY_BIN`, `MARMO_SING_BOX_BIN`,
 `MARMO_HYSTERIA_BIN`, `MARMO_SSSERVER_BIN`, or `MARMO_SSLOCAL_BIN` to override
 the program name. Set `MARMO_INTEROP_LOG=1` to forward reference output.
 
+| ID | Protocol | Reference | Harness | Status |
+| --- | --- | --- | --- | --- |
+| INT-1 | TUIC v5 | sing-box | `tests/tuic_interop.rs` | Done |
+| INT-2 | Hysteria2 | Hysteria | `tests/hysteria2_interop.rs` | Done |
+| INT-3 | Shadowsocks 2022 | shadowsocks-rust | `tests/shadowsocks_interop.rs` | Done |
+| INT-4 | Trojan | Xray-core | `tests/trojan_interop.rs` | Done |
+| INT-5 | HTTP/1, SOCKS5 | curl | `tests/curl_interop.rs` | Done |
+| INT-6 | Trojan | trojan-gfw | `tests/trojan_gfw_interop.rs` | Done |
+| INT-7 | VLESS HTTP/2 | V2Ray 5.53 | `tests/v2ray_interop.rs` | Done |
+
+These are maintenance items for already-implemented protocols. They are not
+roadmap gate items and never run in CI.
+
 ```sh
 cargo test -p marmo --test tuic_interop -- --ignored --nocapture
 cargo test -p marmo --test hysteria2_interop -- --ignored --nocapture
