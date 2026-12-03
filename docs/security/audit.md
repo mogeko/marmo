@@ -29,7 +29,8 @@ Adversaries:
 
 Out of scope: a compromised embedder process, OS/kernel bugs, physical access,
 side-channel and micro-architectural attacks, traffic analysis, and protocols
-not implemented in this revision (Hysteria1, XHTTP, gRPC multi-mode).
+not implemented in this revision (Hysteria1, gRPC multi-mode, XHTTP h3, and
+XHTTP stream-up/packet-up).
 
 ## 2. Implemented controls
 
@@ -40,7 +41,9 @@ not implemented in this revision (Hysteria1, XHTTP, gRPC multi-mode).
   UDP packets, WebSocket messages, and HTTP/2 frames have fixed bounds checked
   before allocation or copying. gRPC gun mode validates `POST`, the service
   path, `application/grpc`, a 4 MiB message cap, the protobuf `Hunk` field, and
-  `grpc-status` trailers.
+  `grpc-status` trailers. XHTTP stream-one validates `POST`, the normalized
+  path, `application/grpc`, and a bounded `x_padding` value; request and
+  response bodies remain streamed.
 - **Cancellation.** Every connection owns a child token; spawned tasks are
   owned by a `JoinSet`, a `TaskTracker`, or an explicitly held abort handle. A
   dropped handshake does not leave an authenticated session reachable. Process

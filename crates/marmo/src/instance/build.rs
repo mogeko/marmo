@@ -409,7 +409,7 @@ impl InstanceBuilder {
                     if (ws.is_some() || h2.is_some()) && tls.is_none() {
                         return Err(BuildError::InboundOption {
                             tag: tag.to_owned(),
-                            reason: "tls is required for vmess ws/h2/grpc".into(),
+                            reason: "tls is required for vmess ws/h2/grpc/xhttp".into(),
                         });
                     }
                     InboundConfig::Vmess {

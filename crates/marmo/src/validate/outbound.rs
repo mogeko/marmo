@@ -558,6 +558,12 @@ pub(super) fn validate_outbound_transport(
             "only applies to a WebSocket inbound",
         ));
     }
+    if transport.network == StreamNetwork::Xhttp && outbound.mux {
+        return Err(fail(
+            format!("outbounds[{index}].mux"),
+            "mux is not supported over xhttp",
+        ));
+    }
 
     match transport.network {
         StreamNetwork::Ws => {
@@ -572,11 +578,11 @@ pub(super) fn validate_outbound_transport(
                 ));
             }
         }
-        StreamNetwork::H2 | StreamNetwork::Grpc => {
+        StreamNetwork::H2 | StreamNetwork::Grpc | StreamNetwork::Xhttp => {
             let tls = outbound.tls.as_ref().ok_or_else(|| {
                 fail(
                     format!("outbounds[{index}].tls"),
-                    "required for the h2/grpc transport",
+                    "required for the h2/grpc/xhttp transport",
                 )
             })?;
             if let Some(alpn) = tls.alpn.as_deref()
@@ -584,7 +590,7 @@ pub(super) fn validate_outbound_transport(
             {
                 return Err(fail(
                     format!("outbounds[{index}].tls.alpn"),
-                    "must contain 'h2' for the h2/grpc transport",
+                    "must contain 'h2' for the h2/grpc/xhttp transport",
                 ));
             }
             if let Some(required) = tls.required_alpn.as_deref()
@@ -592,7 +598,7 @@ pub(super) fn validate_outbound_transport(
             {
                 return Err(fail(
                     format!("outbounds[{index}].tls.required_alpn"),
-                    "must be 'h2' for the h2/grpc transport",
+                    "must be 'h2' for the h2/grpc/xhttp transport",
                 ));
             }
         }

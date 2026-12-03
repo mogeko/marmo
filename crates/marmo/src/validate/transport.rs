@@ -21,7 +21,7 @@ pub(super) fn validate_transport_shape(
                 ));
             }
         }
-        StreamNetwork::Ws | StreamNetwork::H2 | StreamNetwork::Grpc => {
+        StreamNetwork::Ws | StreamNetwork::H2 | StreamNetwork::Grpc | StreamNetwork::Xhttp => {
             if !valid_path(&transport.path) {
                 return Err(fail(
                     format!("{base}.path"),
@@ -68,6 +68,23 @@ pub(super) fn validate_transport_shape(
                             "compression, subprotocols, and origins only apply to ws",
                         ));
                     }
+                }
+                StreamNetwork::Xhttp => {
+                    if transport.service_name.is_some() {
+                        return Err(fail(format!("{base}.service_name"), "only applies to grpc"));
+                    }
+                    if transport.compression
+                        || transport.subprotocols.is_some()
+                        || transport.origins.is_some()
+                    {
+                        return Err(fail(
+                            base.to_string(),
+                            "compression, subprotocols, and origins only apply to ws",
+                        ));
+                    }
+                    marmo_transport::xhttp::XhttpOptions::new(transport.path.clone())
+                        .map(|_| ())
+                        .map_err(|error| fail(format!("{base}.path"), error.to_string()))?;
                 }
                 StreamNetwork::Ws => {
                     if transport.service_name.is_some() {

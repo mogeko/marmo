@@ -273,8 +273,9 @@ than `quinn`'s defaults: four client connections per endpoint, 64 streams per
 direction per connection, 30 s idle, 256 KiB stream and 1 MiB connection
 windows, 256 KiB datagram buffers, and a 64-entry server incoming queue with a
 1 MiB total handshake buffer. TUIC implements its protocol framing in `marmo`
-over these primitives; Hysteria2 does the same, and XHTTP `h3` can reuse the
-same endpoint.
+over these primitives; Hysteria2 does the same. XHTTP `stream-one` is an H2
+mode under ADR-0039; its `h3` path (P3-14) reuses the same QUIC
+endpoint.
 
 TUIC v5 is the first protocol over that endpoint (ADR-0036). A TUIC inbound is
 a UDP-only QUIC listener; `BoundInbound` carries either a TCP listener or a QUIC
@@ -576,8 +577,8 @@ and interop suite. `Future` means it is not part of the current release.
 | HTTP proxy | TCP | yes | no | yes | yes | supported |
 | Shadowsocks 2022 | TCP/UDP | yes | yes | yes | yes | supported |
 | Trojan | TLS | yes | yes | yes | yes | supported |
-| VLESS | TCP/TLS/WS/H2/gRPC | yes | yes | yes | yes | supported |
-| VMess | TCP/TLS/WS/H2/gRPC | yes | yes | yes | yes | supported |
+| VLESS | TCP/TLS/WS/H2/gRPC/XHTTP | yes | yes | yes | yes | supported |
+| VMess | TCP/TLS/WS/H2/gRPC/XHTTP | yes | yes | yes | yes | supported |
 | TUIC | QUIC | yes | yes | yes | yes | supported |
 | Hysteria2 | QUIC + TLS | yes | yes | yes | yes | supported |
 
@@ -597,9 +598,10 @@ budget; the outbound `H2Pool` keeps up to four connections with 16 streams each
 and 64 streams in flight, so `mux: true` nests over pooled HTTP/2 streams
 (ADR-0031). gRPC is in-tree framing over the same HTTP/2 manager, gun mode only
 (`POST /{serviceName}/Tun`, protobuf `Hunk` messages), under ADR-0038;
-`TunMulti` is P3-13. XHTTP is
-future work for current Xray compatibility (roadmap P3-6); it needs an ADR and
-`h3` depends on the QUIC adapter. VMess implements the AEAD header only; legacy
+`TunMulti` is P3-13. XHTTP `stream-one` over TLS + h2 is implemented under
+ADR-0039 for roadmap P3-6; it is an H2 mode and reuses the H2
+manager. `h3` (P3-14), `stream-up` (P3-15), and `packet-up` (P3-16) are
+follow-ups. VMess implements the AEAD header only; legacy
 CFB is not planned. Its inbound terminates Mux.Cool for TCP and UDP sessions;
 the outbound uses direct UDP by default and `mux: true` for client-side pooling
 (ADR-0027). VMess uses the same inbound stream budget and outbound HTTP/2 pool
@@ -626,6 +628,7 @@ as VLESS (ADR-0031).
 | Errors | `thiserror` | typed errors; `anyhow` only in examples/tests |
 | Secrets | `zeroize` | redacted `Debug` and explicit zeroization for credential-bearing types |
 | Buffers | `bytes` | zero-copy header parsing |
+| Random | `getrandom` | protocol nonces and XHTTP padding; no deterministic fallback |
 | Reload (post-1.0) | `arc-swap` | lock-free config swap |
 | Sockets | `tokio` | TCP/UDP sockets; keepalive/buffer tuning is not implemented |
 | IP/CIDR | `std` | hand-written compiled ranges; no `ipnet` dependency |

@@ -304,6 +304,8 @@ pub enum StreamNetwork {
     H2,
     /// gRPC messages over HTTP/2 (ADR-0038).
     Grpc,
+    /// XHTTP stream-one over HTTP/2 (ADR-0039).
+    Xhttp,
 }
 
 /// Inbound TLS termination.

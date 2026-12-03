@@ -12,6 +12,7 @@ pub mod quic;
 mod relay;
 pub mod tls;
 pub mod ws;
+pub mod xhttp;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -37,6 +38,7 @@ pub use tls::{
     AcceptedTls, ClientAuth, TlsClient, TlsClientOptions, TlsError, TlsServer, TlsServerOptions,
 };
 pub use ws::{WsClient, WsClientOptions, WsConnection, WsError, WsServer, WsServerOptions};
+pub use xhttp::{XhttpError, XhttpOptions};
 
 /// Duplex, ordered bytes with half-close support.
 ///
