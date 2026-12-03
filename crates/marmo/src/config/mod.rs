@@ -56,6 +56,21 @@ impl Config {
     /// [`MAX_CONFIG_BYTES`]. Unknown fields, duplicate fields, bad enum tags,
     /// and trailing data are errors carrying a JSON path. A parsed value is
     /// semantically valid.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use marmo::Config;
+    ///
+    /// let config = Config::from_json(r#"{
+    ///   "inbounds": [
+    ///     { "tag": "socks", "protocol": "socks5", "listen": "127.0.0.1:1080" }
+    ///   ],
+    ///   "route": { "final": "direct" }
+    /// }"#)?;
+    /// assert_eq!(config.inbounds()[0].tag(), "socks");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn from_json(text: &str) -> Result<Self, ConfigError> {
         let raw = RawConfig::from_json(text)?;
         raw.validate()?;

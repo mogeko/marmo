@@ -186,6 +186,16 @@ impl Endpoint {
     ///
     /// A host that is not a valid IPv4 literal is treated as a domain.
     /// Unbracketed IPv6 is rejected.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use marmo_net::Endpoint;
+    ///
+    /// let endpoint = Endpoint::parse("example.com:443")?;
+    /// assert_eq!(endpoint.port(), 443);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn parse(text: &str) -> Result<Self, EndpointError> {
         if text.is_empty() {
             return Err(EndpointError::EmptyEndpoint);

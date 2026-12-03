@@ -125,6 +125,16 @@ impl Router {
     /// Rule sets referenced by `domain_set` or `geoip` are missing from an
     /// empty registry, so configs that use them need
     /// [`Router::compile_with_sets`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use marmo::{Config, Router};
+    ///
+    /// let config = Config::from_json(r#"{ "route": { "final": "direct" } }"#)?;
+    /// let _router = Router::compile(&config)?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn compile(config: &Config) -> Result<Self, RoutingError> {
         Self::compile_with_sets(config, &RuleSets::default())
     }
