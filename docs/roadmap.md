@@ -126,6 +126,21 @@ updated.
 Open question: Hysteria2's Brutal congestion controller must fit `quinn`'s
 controller trait, or the design needs an ADR before implementation.
 
+## Interop harnesses (non-gating)
+
+These are maintenance items for already-implemented protocols, not Phase 3
+gate items. They run only on explicit local invocation and never in CI.
+
+| ID | Protocol | Reference | Harness | Status |
+| --- | --- | --- | --- | --- |
+| INT-1 | TUIC v5 | sing-box | `tests/tuic_interop.rs` | Done |
+| INT-2 | Hysteria2 | Hysteria | `tests/hysteria2_interop.rs` | Done |
+| INT-3 | Shadowsocks 2022 | shadowsocks-rust | `tests/shadowsocks_interop.rs` | Done |
+| INT-4 | Trojan | Xray-core | `tests/trojan_interop.rs` | Done |
+| INT-5 | HTTP/1, SOCKS5 | curl | — | Optional, low value: loopback and RFC coverage already exist |
+| INT-6 | Trojan | trojan-gfw | — | Optional: legacy/Rosetta setup |
+| INT-7 | HTTP/2 | V2Ray | — | Optional: version-specific, superseded by XHTTP |
+
 ## Phase 4 — TUN, platforms, production readiness
 
 **Status: not started.** Windows is already a CI target; this phase is about

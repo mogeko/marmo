@@ -249,7 +249,8 @@ Planned scope when it is taken up:
   Mux.Cool metadata; the bounded corpus smoke runs in the `Fuzz` workflow. See
   `docs/security/audit.md`.
 - Reference interop: TCP/WS/H2 and UDP/XUDP were checked locally against
-  Xray-core and V2Ray; the harness is not committed.
+  Xray-core and V2Ray; the ignored harness is
+  `crates/marmo/tests/vless_interop.rs`.
 - Standalone example: `crates/marmo/examples/vless.rs` runs a TLS server over
   TCP, WebSocket, or HTTP/2 and a SOCKS5 client with simple UoT, XUDP, or
   `mux` pooling.

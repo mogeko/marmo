@@ -8,13 +8,36 @@ Rules:
 
 - Only self-hosted references on loopback are used. No live third-party
   servers.
-- Reference binaries, configs, certificates, and the harness are not committed;
-  only the observations below are.
+- Reference binaries, their config files, and certificates are not committed.
+  The ignored harnesses live in `crates/marmo/tests/*_interop.rs`; they write
+  temporary configs and clean them up on exit.
 - Reference projects may be GPL/AGPL/MPL. Only their published wire behavior
   was exercised; no code, patch, or fixture is copied (ADR-0009).
 - A missing direction or transport is a gap, not an implied pass.
 - Records below were collected during Phase 2 development (2026-11-19 through
   2026-11-24) unless a different date is noted.
+
+## In-tree harnesses
+
+These tests are `#[ignore]`d by default and never run in CI. Each harness names
+the binary it needs; set `MARMO_XRAY_BIN`, `MARMO_SING_BOX_BIN`,
+`MARMO_HYSTERIA_BIN`, `MARMO_SSSERVER_BIN`, or `MARMO_SSLOCAL_BIN` to override
+the program name. Set `MARMO_INTEROP_LOG=1` to forward reference output.
+
+```sh
+cargo test -p marmo --test tuic_interop -- --ignored --nocapture
+cargo test -p marmo --test hysteria2_interop -- --ignored --nocapture
+cargo test -p marmo --test shadowsocks_interop -- --ignored --nocapture
+cargo test -p marmo --test trojan_interop -- --ignored --nocapture
+cargo test -p marmo --test vless_interop -- --ignored --nocapture
+cargo test -p marmo --test vmess_interop -- --ignored --nocapture
+```
+
+Harness reruns on 2026-12-03 used sing-box 1.14.7, Hysteria 2.14.0,
+shadowsocks-rust 1.25.0, and Xray-core 26.11.9 on macOS arm64. TCP and UDP
+passed in both directions for TUIC (native and quic modes, plus a fragmented
+datagram), Hysteria2 (plus a fragmented datagram), Shadowsocks 2022, and
+Trojan.
 
 ## Summary
 
@@ -60,8 +83,8 @@ Local self-hosted `shadowsocks-rust` 1.25.0:
 - marmo outbound -> reference server: TCP and UDP passed;
 - both directions used the same 2022-blake3 AES-128-GCM method.
 
-The harness is intentionally not committed. The protocol notes and limits are
-in [`shadowsocks.md`](shadowsocks.md).
+The ignored harness is `crates/marmo/tests/shadowsocks_interop.rs`. The
+protocol notes and limits are in [`shadowsocks.md`](shadowsocks.md).
 
 ## Trojan
 

@@ -56,7 +56,8 @@ Source: [SIP022 AEAD-2022 Ciphers](https://github.com/shadowsocks/shadowsocks-or
 - Integration: SOCKS5 UDP ASSOCIATE -> Shadowsocks 2022 UDP outbound ->
   Shadowsocks 2022 UDP server -> direct UDP echo.
 - Reference interop: verified locally against shadowsocks-rust 1.25.0, TCP/UDP
-  in both directions; the harness is intentionally not committed.
+  in both directions; the ignored harness is
+  `crates/marmo/tests/shadowsocks_interop.rs`.
 - Golden SS2022 TCP/UDP fixtures live in
   `crates/marmo-proto/tests/fixtures/shadowsocks/`; synthetic malformed request
   and datagram bytes live in `fuzz/corpus/ss2022_*`. The mutation targets feed

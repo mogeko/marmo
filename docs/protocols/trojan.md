@@ -142,8 +142,9 @@ that points at the same listener.
 
 ## Interop
 
-Local, self-hosted checks only. Reference binaries, configs, certificates, and
-the harness are not committed and are not part of CI.
+Local, self-hosted checks only. Reference binaries, configs, and certificates
+are not committed. The ignored harness is
+`crates/marmo/tests/trojan_interop.rs`; it is not part of CI.
 
 ### Xray-core 26.11.9 (darwin/arm64)
 
