@@ -76,7 +76,7 @@ async fn connect_tunnels_and_forwards_body_prefix() {
 async fn forward_rewrites_absolute_form_and_strips_hop_headers() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
     let upstream = listener.local_addr().expect("addr");
-    let server = tokio::spawn(async move {
+    let server = TestTask::spawn("http server", async move {
         let (mut stream, _) = listener.accept().await.expect("accept");
         let head = read_head(&mut stream).await;
         let text = String::from_utf8_lossy(&head);
@@ -123,7 +123,7 @@ async fn forward_rewrites_absolute_form_and_strips_hop_headers() {
     assert_eq!(&body, b"ok");
 
     instance.stop().await;
-    server.abort();
+    server.shutdown().await;
 }
 
 #[tokio::test]

@@ -81,7 +81,7 @@ async fn rejects_a_replayed_tcp_request_salt() {
     let target = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
     let target_addr = target.local_addr().expect("target addr");
     let (accepted_tx, mut accepted_rx) = mpsc::unbounded_channel();
-    let target_task = tokio::spawn(async move {
+    let target_task = TestTask::spawn("target", async move {
         loop {
             let Ok((stream, _)) = target.accept().await else {
                 break;
@@ -150,5 +150,5 @@ async fn rejects_a_replayed_tcp_request_salt() {
     drop(first);
     drop(replay);
     instance.stop().await;
-    target_task.abort();
+    target_task.shutdown().await;
 }
