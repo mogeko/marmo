@@ -138,7 +138,7 @@ gate items. They run only on explicit local invocation and never in CI.
 | INT-3 | Shadowsocks 2022 | shadowsocks-rust | `tests/shadowsocks_interop.rs` | Done |
 | INT-4 | Trojan | Xray-core | `tests/trojan_interop.rs` | Done |
 | INT-5 | HTTP/1, SOCKS5 | curl | `tests/curl_interop.rs` | Done |
-| INT-6 | Trojan | trojan-gfw | `tests/trojan_gfw_interop.rs` | Harness done; local rerun needs a trojan-gfw binary |
+| INT-6 | Trojan | trojan-gfw | `tests/trojan_gfw_interop.rs` | Done |
 | INT-7 | VLESS HTTP/2 | V2Ray 5.53 | `tests/v2ray_interop.rs` | Done |
 
 ## Phase 4 — TUN, platforms, production readiness
