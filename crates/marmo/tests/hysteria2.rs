@@ -21,7 +21,7 @@ const PASSWORD: &str = "hy2-secret";
 static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn server() -> (SocketAddr, MarmoInstance) {
-    let instance = MarmoInstance::start(
+    let instance = MarmoInstance::start_udp(
         &json!({
             "limits": { "max_connections": 16, "handshake_timeout_s": 10, "idle_timeout_s": 10 },
             "inbounds": [{

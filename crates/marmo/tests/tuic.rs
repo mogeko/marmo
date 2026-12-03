@@ -27,7 +27,7 @@ async fn server() -> (SocketAddr, MarmoInstance) {
 }
 
 async fn server_with_auth_timeout(auth_timeout: u16) -> (SocketAddr, MarmoInstance) {
-    let instance = MarmoInstance::start(
+    let instance = MarmoInstance::start_udp(
         &json!({
             "limits": { "max_connections": 16, "handshake_timeout_s": 10, "idle_timeout_s": 10 },
             "inbounds": [{
