@@ -533,6 +533,41 @@ async fn selector_falls_back_after_a_dead_node() {
     echo_task.abort();
 }
 
+#[tokio::test]
+async fn selector_health_probes_run_and_update_metrics() {
+    let (echo, echo_task) = echo_server().await;
+    let json = format!(
+        r#"{{
+          "limits": {{ "handshake_timeout_s": 2, "idle_timeout_s": 5 }},
+          "inbounds": [
+            {{ "tag": "socks", "protocol": "socks5", "listen": "127.0.0.1:0" }}
+          ],
+          "outbounds": [
+            {{ "tag": "direct", "protocol": "direct" }},
+            {{ "tag": "group", "protocol": "selector", "nodes": ["direct"],
+               "strategy": "least_latency",
+               "health_check": {{ "target": "127.0.0.1:{}", "interval_s": 1, "timeout_s": 1 }} }}
+          ],
+          "route": {{ "final": "group" }}
+        }}"#,
+        echo.port()
+    );
+    let (address, handle, serve) = start(&json).await;
+    let metrics = handle.clone();
+    wait_until(|| metrics.metrics().health_probes >= 1, "health probe").await;
+    assert_eq!(metrics.metrics().health_failures, 0);
+
+    let mut client = TcpStream::connect(address).await.expect("connect");
+    assert_eq!(socks5_connect(&mut client, echo).await, 0);
+    client.write_all(b"h").await.expect("write");
+    let mut buffer = [0_u8; 1];
+    client.read_exact(&mut buffer).await.expect("read");
+    assert_eq!(&buffer, b"h");
+
+    stop(handle, serve).await;
+    echo_task.abort();
+}
+
 struct EmptyDomains;
 
 impl marmo::DomainSet for EmptyDomains {
