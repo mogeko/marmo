@@ -1,9 +1,12 @@
 //! VMess loopback tests through the public `Instance`, plus Mux.Cool.
 
+mod support;
+
+use support::*;
+
 use std::net::SocketAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use marmo::{Config, Instance, InstanceHandle, ServeError};
 use marmo_net::Endpoint;
 use marmo_proto::mux::{
     KEEPALIVE_META, NETWORK_TCP, NETWORK_UDP, STATUS_END, STATUS_KEEP, encode_header,
@@ -20,139 +23,13 @@ use marmo_transport::Layer;
 use marmo_transport::h2::{H2Client, H2ClientOptions};
 use marmo_transport::tls::{TlsClient, TlsClientOptions};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
-use tokio::task::JoinHandle;
+use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::timeout;
 
 const SERVER_CERT: &str = include_str!("../../marmo-transport/tests/fixtures/tls/server.pem");
 const SERVER_KEY: &str = include_str!("../../marmo-transport/tests/fixtures/tls/server.key");
 const UUID: &str = "00112233-4455-6677-8899-aabbccddeeff";
 const OPTION: u8 = OPTION_STREAM | OPTION_MASKING | OPTION_PADDING;
-
-async fn echo_server() -> (SocketAddr, JoinHandle<()>) {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
-    let address = listener.local_addr().expect("addr");
-    let task = tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            tokio::spawn(async move {
-                let (mut reader, mut writer) = stream.into_split();
-                let _ = tokio::io::copy(&mut reader, &mut writer).await;
-            });
-        }
-    });
-    (address, task)
-}
-
-async fn udp_echo() -> (SocketAddr, JoinHandle<()>) {
-    let socket = UdpSocket::bind(("127.0.0.1", 0)).await.expect("bind");
-    let address = socket.local_addr().expect("addr");
-    let task = tokio::spawn(async move {
-        let mut buffer = vec![0_u8; 65_535];
-        while let Ok((length, peer)) = socket.recv_from(&mut buffer).await {
-            let _ = socket.send_to(&buffer[..length], peer).await;
-        }
-    });
-    (address, task)
-}
-
-async fn start(
-    json: &str,
-) -> (
-    SocketAddr,
-    InstanceHandle,
-    JoinHandle<Result<(), ServeError>>,
-) {
-    let config = Config::from_json(json).expect("config");
-    let instance = Instance::builder(config).build().expect("build");
-    let bound = instance.bind().await.expect("bind");
-    let address = bound.local_addrs().next().expect("inbound").addr;
-    let handle = bound.handle();
-    let task = tokio::spawn(bound.serve());
-    (address, handle, task)
-}
-
-async fn stop(handle: InstanceHandle, task: JoinHandle<Result<(), ServeError>>) {
-    handle.shutdown();
-    timeout(Duration::from_secs(2), task)
-        .await
-        .expect("serve timeout")
-        .expect("join")
-        .expect("serve");
-}
-
-async fn socks5_connect(client: &mut TcpStream, target: SocketAddr) {
-    client.write_all(&[5, 1, 0]).await.expect("greeting");
-    let mut method = [0_u8; 2];
-    client.read_exact(&mut method).await.expect("method");
-    assert_eq!(method, [5, 0]);
-    let SocketAddr::V4(target) = target else {
-        panic!("test target must be IPv4");
-    };
-    let mut request = Vec::with_capacity(10);
-    request.extend_from_slice(&[5, 1, 0, 1]);
-    request.extend_from_slice(&target.ip().octets());
-    request.extend_from_slice(&target.port().to_be_bytes());
-    client.write_all(&request).await.expect("request");
-    let mut reply = [0_u8; 10];
-    client.read_exact(&mut reply).await.expect("reply");
-    assert_eq!(reply[1], 0);
-}
-
-async fn udp_associate(client: &mut TcpStream) -> (UdpSocket, SocketAddr) {
-    client.write_all(&[5, 1, 0]).await.expect("greeting");
-    let mut method = [0_u8; 2];
-    client.read_exact(&mut method).await.expect("method");
-    assert_eq!(method, [5, 0]);
-    client
-        .write_all(&[5, 3, 0, 1, 0, 0, 0, 0, 0, 0])
-        .await
-        .expect("associate");
-    let mut reply = [0_u8; 10];
-    client.read_exact(&mut reply).await.expect("reply");
-    assert_eq!(reply[1], 0);
-    let relay = SocketAddr::new(
-        std::net::IpAddr::V4(std::net::Ipv4Addr::new(
-            reply[4], reply[5], reply[6], reply[7],
-        )),
-        u16::from_be_bytes([reply[8], reply[9]]),
-    );
-    let socket = UdpSocket::bind(("127.0.0.1", 0)).await.expect("udp bind");
-    (socket, relay)
-}
-
-fn udp_request(target: SocketAddr, payload: &[u8]) -> Vec<u8> {
-    let SocketAddr::V4(target) = target else {
-        panic!("test target must be IPv4");
-    };
-    let mut packet = Vec::with_capacity(10 + payload.len());
-    packet.extend_from_slice(&[0, 0, 0, 1]);
-    packet.extend_from_slice(&target.ip().octets());
-    packet.extend_from_slice(&target.port().to_be_bytes());
-    packet.extend_from_slice(payload);
-    packet
-}
-
-fn json_string(value: &str) -> String {
-    use std::fmt::Write as _;
-
-    let mut escaped = String::with_capacity(value.len() + 2);
-    escaped.push('"');
-    for character in value.chars() {
-        match character {
-            '"' => escaped.push_str("\\\""),
-            '\\' => escaped.push_str("\\\\"),
-            '\n' => escaped.push_str("\\n"),
-            '\r' => escaped.push_str("\\r"),
-            '\t' => escaped.push_str("\\t"),
-            control if control < ' ' => {
-                let _ = write!(escaped, "\\u{:04x}", u32::from(control));
-            }
-            other => escaped.push(other),
-        }
-    }
-    escaped.push('"');
-    escaped
-}
 
 fn vmess_inbound(tls: bool, transport: &str) -> String {
     let tls = if tls {
@@ -195,7 +72,7 @@ fn vmess_outbound(server: SocketAddr, tls: bool, transport: &str) -> String {
 }
 
 async fn tcp_round_trip(tls: bool, transport: &str, security: &str, mux: bool) {
-    let (echo, echo_task) = echo_server().await;
+    let (echo, echo_task) = tcp_echo().await;
     let proxy = format!(
         r#"{{
           "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
@@ -205,7 +82,8 @@ async fn tcp_round_trip(tls: bool, transport: &str, security: &str, mux: bool) {
         }}"#,
         vmess_inbound(tls, transport)
     );
-    let (proxy_address, proxy_handle, proxy_task) = start(&proxy).await;
+    let proxy_instance = MarmoInstance::start(&proxy).await;
+    let proxy_address = proxy_instance.address();
 
     let outbound = vmess_outbound(proxy_address, tls, transport).replace(
         r#""uuid": "#,
@@ -221,10 +99,11 @@ async fn tcp_round_trip(tls: bool, transport: &str, security: &str, mux: bool) {
           "route": {{ "final": "vm" }}
         }}"#
     );
-    let (front_address, front_handle, front_task) = start(&front).await;
+    let front_instance = MarmoInstance::start(&front).await;
+    let front_address = front_instance.address();
 
     let mut client = TcpStream::connect(front_address).await.expect("connect");
-    socks5_connect(&mut client, echo).await;
+    socks5_connect_on(&mut client, echo).await;
     let payload: Vec<u8> = (0..64_000).map(|index| (index % 251) as u8).collect();
     let (mut reader, mut writer) = client.into_split();
     let write = writer.write_all(&payload);
@@ -237,9 +116,9 @@ async fn tcp_round_trip(tls: bool, transport: &str, security: &str, mux: bool) {
     written.expect("write");
     assert_eq!(echoed, payload);
 
-    stop(front_handle, front_task).await;
-    stop(proxy_handle, proxy_task).await;
-    echo_task.abort();
+    front_instance.stop().await;
+    proxy_instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 #[tokio::test]
@@ -294,7 +173,8 @@ async fn relays_through_vmess_udp() {
         }}"#,
         vmess_inbound(false, "tcp")
     );
-    let (proxy_address, proxy_handle, proxy_task) = start(&proxy).await;
+    let proxy_instance = MarmoInstance::start(&proxy).await;
+    let proxy_address = proxy_instance.address();
     let front = format!(
         r#"{{
           "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
@@ -306,13 +186,14 @@ async fn relays_through_vmess_udp() {
         }}"#,
         vmess_outbound(proxy_address, false, "tcp")
     );
-    let (front_address, front_handle, front_task) = start(&front).await;
+    let front_instance = MarmoInstance::start(&front).await;
+    let front_address = front_instance.address();
 
-    let mut control = TcpStream::connect(front_address).await.expect("connect");
-    let (datagram, relay) = udp_associate(&mut control).await;
+    let (control, relay) = socks5_udp_associate(front_address).await;
+    let datagram = UdpSocket::bind(("127.0.0.1", 0)).await.expect("udp bind");
     let payload: Vec<u8> = (0..8_000).map(|index| (index % 251) as u8).collect();
     datagram
-        .send_to(&udp_request(echo, &payload), relay)
+        .send_to(&socks5_udp_packet(echo, &payload), relay)
         .await
         .expect("send");
     let mut reply = vec![0_u8; 65_535];
@@ -324,9 +205,9 @@ async fn relays_through_vmess_udp() {
     assert_eq!(&reply[10..length], &payload[..]);
 
     drop(control);
-    stop(front_handle, front_task).await;
-    stop(proxy_handle, proxy_task).await;
-    echo_task.abort();
+    front_instance.stop().await;
+    proxy_instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 #[tokio::test]
@@ -341,7 +222,8 @@ async fn relays_through_vmess_udp_mux() {
         }}"#,
         vmess_inbound(false, "tcp")
     );
-    let (proxy_address, proxy_handle, proxy_task) = start(&proxy).await;
+    let proxy_instance = MarmoInstance::start(&proxy).await;
+    let proxy_address = proxy_instance.address();
     let outbound = vmess_outbound(proxy_address, false, "tcp")
         .replace(r#""uuid": "#, r#""mux": true, "uuid": "#);
     let front = format!(
@@ -354,13 +236,14 @@ async fn relays_through_vmess_udp_mux() {
           "route": {{ "final": "vm" }}
         }}"#
     );
-    let (front_address, front_handle, front_task) = start(&front).await;
+    let front_instance = MarmoInstance::start(&front).await;
+    let front_address = front_instance.address();
 
-    let mut control = TcpStream::connect(front_address).await.expect("connect");
-    let (datagram, relay) = udp_associate(&mut control).await;
+    let (control, relay) = socks5_udp_associate(front_address).await;
+    let datagram = UdpSocket::bind(("127.0.0.1", 0)).await.expect("udp bind");
     let payload: Vec<u8> = (0..8_000).map(|index| (index % 251) as u8).collect();
     datagram
-        .send_to(&udp_request(echo, &payload), relay)
+        .send_to(&socks5_udp_packet(echo, &payload), relay)
         .await
         .expect("send");
     let mut reply = vec![0_u8; 65_535];
@@ -372,9 +255,9 @@ async fn relays_through_vmess_udp_mux() {
     assert_eq!(&reply[10..length], &payload[..]);
 
     drop(control);
-    stop(front_handle, front_task).await;
-    stop(proxy_handle, proxy_task).await;
-    echo_task.abort();
+    front_instance.stop().await;
+    proxy_instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 #[derive(Default)]
@@ -580,7 +463,7 @@ fn take_mux_frame(buffer: &mut Vec<u8>) -> Option<(marmo_proto::mux::Meta, Vec<u
 
 #[tokio::test]
 async fn terminates_mux_tcp_and_udp_sessions() {
-    let (tcp_echo, tcp_task) = echo_server().await;
+    let (tcp_echo, tcp_task) = tcp_echo().await;
     let (udp_echo, udp_task) = udp_echo().await;
     let proxy = format!(
         r#"{{
@@ -591,7 +474,8 @@ async fn terminates_mux_tcp_and_udp_sessions() {
         }}"#,
         vmess_inbound(false, "tcp")
     );
-    let (proxy_address, proxy_handle, proxy_task) = start(&proxy).await;
+    let proxy_instance = MarmoInstance::start(&proxy).await;
+    let proxy_address = proxy_instance.address();
 
     let mux_target = Endpoint::from_domain("v1.mux.cool", 0).expect("mux target");
     let mut client =
@@ -632,9 +516,9 @@ async fn terminates_mux_tcp_and_udp_sessions() {
     client.send_chunk(&mux_frame(&KEEPALIVE_META, &[])).await;
 
     drop(client);
-    stop(proxy_handle, proxy_task).await;
-    tcp_task.abort();
-    udp_task.abort();
+    proxy_instance.stop().await;
+    tcp_task.shutdown().await;
+    udp_task.shutdown().await;
 }
 
 #[tokio::test]
@@ -647,7 +531,8 @@ async fn rejects_an_invalid_uuid() {
         }}"#,
         vmess_inbound(false, "tcp")
     );
-    let (proxy_address, proxy_handle, proxy_task) = start(&proxy).await;
+    let proxy_instance = MarmoInstance::start(&proxy).await;
+    let proxy_address = proxy_instance.address();
     let uuid = Uuid::parse("ffffffff-ffff-ffff-ffff-ffffffffffff").expect("uuid");
     let key = CmdKey::derive(&uuid);
     let now = SystemTime::now()
@@ -682,12 +567,12 @@ async fn rejects_an_invalid_uuid() {
     let read = timeout(Duration::from_secs(2), stream.read(&mut buffer)).await;
     assert!(matches!(read, Ok(Ok(0)) | Ok(Err(_))));
 
-    stop(proxy_handle, proxy_task).await;
+    proxy_instance.stop().await;
 }
 
 #[tokio::test]
 async fn rejects_a_replayed_auth_id() {
-    let (echo, echo_task) = echo_server().await;
+    let (echo, echo_task) = tcp_echo().await;
     let proxy = format!(
         r#"{{
           "inbounds": [ {} ],
@@ -696,7 +581,8 @@ async fn rejects_a_replayed_auth_id() {
         }}"#,
         vmess_inbound(false, "tcp")
     );
-    let (proxy_address, proxy_handle, proxy_task) = start(&proxy).await;
+    let proxy_instance = MarmoInstance::start(&proxy).await;
+    let proxy_address = proxy_instance.address();
 
     let uuid = Uuid::parse(UUID).expect("uuid");
     let key = CmdKey::derive(&uuid);
@@ -742,8 +628,8 @@ async fn rejects_a_replayed_auth_id() {
     let read = timeout(Duration::from_secs(2), replay.read(&mut buffer)).await;
     assert!(matches!(read, Ok(Ok(0)) | Ok(Err(_))));
 
-    stop(proxy_handle, proxy_task).await;
-    echo_task.abort();
+    proxy_instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 async fn h2_client(server: SocketAddr) -> marmo_transport::H2ClientConnection {
@@ -772,7 +658,7 @@ async fn h2_client(server: SocketAddr) -> marmo_transport::H2ClientConnection {
 
 #[tokio::test]
 async fn serves_multiple_vmess_streams_on_one_http2_connection() {
-    let (echo, echo_task) = echo_server().await;
+    let (echo, echo_task) = tcp_echo().await;
     let proxy = format!(
         r#"{{
           "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
@@ -782,7 +668,8 @@ async fn serves_multiple_vmess_streams_on_one_http2_connection() {
         }}"#,
         vmess_inbound(true, "h2")
     );
-    let (proxy_address, proxy_handle, proxy_task) = start(&proxy).await;
+    let proxy_instance = MarmoInstance::start(&proxy).await;
+    let proxy_address = proxy_instance.address();
     let connection = h2_client(proxy_address).await;
     let target = Endpoint::from(echo);
 
@@ -799,20 +686,20 @@ async fn serves_multiple_vmess_streams_on_one_http2_connection() {
         assert_eq!(echoed, payload.as_bytes());
     }
 
-    let metrics = proxy_handle.metrics();
+    let metrics = proxy_instance.metrics();
     assert_eq!(metrics.connections_accepted, 1);
     assert_eq!(metrics.h2_streams_accepted, 4);
     assert_eq!(metrics.h2_streams_rejected, 0);
 
     drop(clients);
     drop(connection);
-    stop(proxy_handle, proxy_task).await;
-    echo_task.abort();
+    proxy_instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 #[tokio::test]
 async fn pools_vmess_http2_connections() {
-    let (echo, echo_task) = echo_server().await;
+    let (echo, echo_task) = tcp_echo().await;
     let proxy = format!(
         r#"{{
           "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
@@ -822,7 +709,8 @@ async fn pools_vmess_http2_connections() {
         }}"#,
         vmess_inbound(true, "h2")
     );
-    let (proxy_address, proxy_handle, proxy_task) = start(&proxy).await;
+    let proxy_instance = MarmoInstance::start(&proxy).await;
+    let proxy_address = proxy_instance.address();
 
     let front = format!(
         r#"{{
@@ -835,12 +723,13 @@ async fn pools_vmess_http2_connections() {
         }}"#,
         vmess_outbound(proxy_address, true, "h2")
     );
-    let (front_address, front_handle, front_task) = start(&front).await;
+    let front_instance = MarmoInstance::start(&front).await;
+    let front_address = front_instance.address();
 
     let mut clients = Vec::new();
     for _ in 0..4 {
         let mut client = TcpStream::connect(front_address).await.expect("connect");
-        socks5_connect(&mut client, echo).await;
+        socks5_connect_on(&mut client, echo).await;
         clients.push(client);
     }
 
@@ -852,11 +741,11 @@ async fn pools_vmess_http2_connections() {
         assert_eq!(echoed, payload.as_bytes());
     }
 
-    let metrics = proxy_handle.metrics();
+    let metrics = proxy_instance.metrics();
     assert_eq!(metrics.connections_accepted, 1);
     assert!(metrics.h2_streams_accepted >= 4);
 
-    stop(front_handle, front_task).await;
-    stop(proxy_handle, proxy_task).await;
-    echo_task.abort();
+    front_instance.stop().await;
+    proxy_instance.stop().await;
+    echo_task.shutdown().await;
 }
