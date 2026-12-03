@@ -1,88 +1,23 @@
 //! Shadowsocks 2022 UDP loopback tests through the public `Instance`.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+mod support;
+
+use support::*;
+
+use std::net::Ipv4Addr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use marmo::{Config, Endpoint, Instance, InstanceHandle, Network, ServeError};
+use marmo::{Endpoint, Network};
 use marmo_proto::shadowsocks::{
     Direction, Key, Method, UdpPacket, decode_udp_packet, encode_udp_packet,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpStream, UdpSocket};
-use tokio::task::JoinHandle;
+use tokio::net::UdpSocket;
 use tokio::time::timeout;
 
 const KEY_128: &str = "AAECAwQFBgcICQoLDA0ODw==";
 const KEY_256: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
 const METHOD_128: &str = "2022-blake3-aes-128-gcm";
 const METHOD_256: &str = "2022-blake3-aes-256-gcm";
-
-async fn udp_echo() -> (SocketAddr, JoinHandle<()>) {
-    let socket = UdpSocket::bind(("127.0.0.1", 0)).await.expect("bind");
-    let address = socket.local_addr().expect("addr");
-    let task = tokio::spawn(async move {
-        let mut buffer = vec![0_u8; 65_535];
-        loop {
-            let Ok((length, peer)) = socket.recv_from(&mut buffer).await else {
-                break;
-            };
-            let _ = socket.send_to(&buffer[..length], peer).await;
-        }
-    });
-    (address, task)
-}
-
-async fn start(
-    json: &str,
-) -> (
-    SocketAddr,
-    InstanceHandle,
-    JoinHandle<Result<(), ServeError>>,
-) {
-    let config = Config::from_json(json).expect("config");
-    let instance = Instance::builder(config).build().expect("build");
-    let bound = instance.bind().await.expect("bind");
-    let address = bound.local_addrs().next().expect("inbound").addr;
-    let handle = bound.handle();
-    let task = tokio::spawn(bound.serve());
-    (address, handle, task)
-}
-
-async fn stop(handle: InstanceHandle, task: JoinHandle<Result<(), ServeError>>) {
-    handle.shutdown();
-    timeout(Duration::from_secs(2), task)
-        .await
-        .expect("serve timeout")
-        .expect("join")
-        .expect("serve");
-}
-
-async fn start_shadowsocks(
-    json: &str,
-) -> (
-    SocketAddr,
-    SocketAddr,
-    InstanceHandle,
-    JoinHandle<Result<(), ServeError>>,
-) {
-    let config = Config::from_json(json).expect("config");
-    let instance = Instance::builder(config).build().expect("build");
-    let bound = instance.bind().await.expect("bind");
-    let addresses: Vec<_> = bound.local_addrs().collect();
-    let tcp = addresses
-        .iter()
-        .find(|address| address.network == Network::Tcp)
-        .expect("tcp")
-        .addr;
-    let udp = addresses
-        .iter()
-        .find(|address| address.network == Network::Udp)
-        .expect("udp")
-        .addr;
-    let handle = bound.handle();
-    let task = tokio::spawn(bound.serve());
-    (tcp, udp, handle, task)
-}
 
 fn unix_now() -> u64 {
     SystemTime::now()
@@ -91,44 +26,9 @@ fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-async fn udp_associate(client: &mut TcpStream) -> (UdpSocket, SocketAddr) {
-    client.write_all(&[5, 1, 0]).await.expect("greeting");
-    let mut method = [0_u8; 2];
-    client.read_exact(&mut method).await.expect("method");
-    assert_eq!(method, [5, 0]);
-
-    client
-        .write_all(&[5, 3, 0, 1, 0, 0, 0, 0, 0, 0])
-        .await
-        .expect("associate");
-    let mut reply = [0_u8; 10];
-    client.read_exact(&mut reply).await.expect("reply");
-    assert_eq!(reply[0], 5);
-    assert_eq!(reply[1], 0);
-
-    let relay = SocketAddr::new(
-        IpAddr::V4(Ipv4Addr::new(reply[4], reply[5], reply[6], reply[7])),
-        u16::from_be_bytes([reply[8], reply[9]]),
-    );
-    let socket = UdpSocket::bind(("127.0.0.1", 0)).await.expect("udp bind");
-    (socket, relay)
-}
-
-fn udp_request(target: SocketAddr, payload: &[u8]) -> Vec<u8> {
-    let SocketAddr::V4(target) = target else {
-        panic!("test target must be IPv4");
-    };
-    let mut packet = Vec::with_capacity(10 + payload.len());
-    packet.extend_from_slice(&[0, 0, 0, 1]);
-    packet.extend_from_slice(&target.ip().octets());
-    packet.extend_from_slice(&target.port().to_be_bytes());
-    packet.extend_from_slice(payload);
-    packet
-}
-
 #[tokio::test]
 async fn binds_udp_beside_tcp_for_shadowsocks() {
-    let config = Config::from_json(&format!(
+    let instance = MarmoInstance::start(&format!(
         r#"{{
           "inbounds": [
             {{ "tag": "ss", "protocol": "shadowsocks", "listen": "127.0.0.1:0",
@@ -137,24 +37,12 @@ async fn binds_udp_beside_tcp_for_shadowsocks() {
           "route": {{ "final": "direct" }}
         }}"#
     ))
-    .expect("config");
-    let bound = Instance::builder(config)
-        .build()
-        .expect("build")
-        .bind()
-        .await
-        .expect("bind");
-    let addresses: Vec<_> = bound.local_addrs().collect();
-    assert_eq!(addresses.len(), 2);
-    let tcp = addresses
-        .iter()
-        .find(|address| address.network == Network::Tcp)
-        .expect("tcp");
-    let udp = addresses
-        .iter()
-        .find(|address| address.network == Network::Udp)
-        .expect("udp");
-    assert_eq!(tcp.addr.port(), udp.addr.port());
+    .await;
+    assert_eq!(instance.addrs.len(), 2);
+    let tcp = instance.address_for(Network::Tcp).expect("tcp");
+    let udp = instance.address_for(Network::Udp).expect("udp");
+    assert_eq!(tcp.port(), udp.port());
+    instance.stop().await;
 }
 
 async fn relay_datagram(method: &str, key: &str) {
@@ -171,7 +59,8 @@ async fn relay_datagram(method: &str, key: &str) {
           "route": {{ "final": "direct" }}
         }}"#
     );
-    let (proxy, proxy_handle, proxy_task) = start(&server).await;
+    let proxy_instance = MarmoInstance::start(&server).await;
+    let proxy = proxy_instance.address();
 
     let client_config = format!(
         r#"{{
@@ -186,13 +75,14 @@ async fn relay_datagram(method: &str, key: &str) {
           "route": {{ "final": "ss" }}
         }}"#
     );
-    let (front, front_handle, front_task) = start(&client_config).await;
+    let front_instance = MarmoInstance::start(&client_config).await;
+    let front = front_instance.address();
 
-    let mut control = TcpStream::connect(front).await.expect("connect");
-    let (datagram, relay) = udp_associate(&mut control).await;
+    let (control, relay) = socks5_udp_associate(front).await;
+    let datagram = UdpSocket::bind(("127.0.0.1", 0)).await.expect("udp bind");
 
     let payload: Vec<u8> = (0..8_000).map(|index| (index % 251) as u8).collect();
-    let request = udp_request(echo, &payload);
+    let request = socks5_udp_packet(echo, &payload);
     datagram.send_to(&request, relay).await.expect("send");
     let mut reply = vec![0_u8; 65_535];
     let (length, _) = timeout(Duration::from_secs(2), datagram.recv_from(&mut reply))
@@ -214,9 +104,9 @@ async fn relay_datagram(method: &str, key: &str) {
     assert_eq!(&reply[10..length], &payload[..]);
 
     drop(control);
-    stop(front_handle, front_task).await;
-    stop(proxy_handle, proxy_task).await;
-    echo_task.abort();
+    front_instance.stop().await;
+    proxy_instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 #[tokio::test]
@@ -238,7 +128,8 @@ async fn rejects_a_stale_udp_packet() {
           "route": {{ "final": "direct" }}
         }}"#
     );
-    let (_tcp, udp, handle, task) = start_shadowsocks(&json).await;
+    let instance = MarmoInstance::start(&json).await;
+    let udp = instance.address_for(Network::Udp).expect("udp");
 
     let method = Method::Aes128Gcm;
     let key = Key::parse(method, KEY_128).expect("key");
@@ -291,6 +182,6 @@ async fn rejects_a_stale_udp_packet() {
     .expect("reply");
     assert_eq!(decoded.payload, b"stale");
 
-    stop(handle, task).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
 }

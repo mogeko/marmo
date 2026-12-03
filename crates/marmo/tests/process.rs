@@ -1,18 +1,13 @@
 //! Injected process-identity routing over loopback.
 
-use std::net::SocketAddr;
+mod support;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
-use marmo::{
-    BuildError, Config, Instance, InstanceHandle, ProcessInfo, ProcessRequest, ProcessResolver,
-    ServeError,
-};
+use marmo::{BuildError, Config, Instance, ProcessInfo, ProcessRequest, ProcessResolver};
+use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::task::JoinHandle;
-use tokio::time::timeout;
 
 const PROCESS_ROUTE: &str = r#"{
   "limits": { "handshake_timeout_s": 2, "idle_timeout_s": 5 },
@@ -56,116 +51,57 @@ impl ProcessResolver for FixedResolver {
     }
 }
 
-async fn echo_server() -> (SocketAddr, JoinHandle<()>) {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
-    let address = listener.local_addr().expect("addr");
-    let task = tokio::spawn(async move {
-        loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                break;
-            };
-            tokio::spawn(async move {
-                let (mut reader, mut writer) = stream.into_split();
-                let _ = tokio::io::copy(&mut reader, &mut writer).await;
-            });
-        }
-    });
-    (address, task)
-}
-
-async fn start(
-    json: &str, resolver: Option<Arc<dyn ProcessResolver>>,
-) -> (
-    SocketAddr,
-    InstanceHandle,
-    JoinHandle<Result<(), ServeError>>,
-) {
-    let config = Config::from_json(json).expect("config");
-    let mut builder = Instance::builder(config);
-    if let Some(resolver) = resolver {
-        builder = builder.process_resolver(resolver);
-    }
-    let bound = builder.build().expect("build").bind().await.expect("bind");
-    let address = bound.local_addrs().next().expect("inbound").addr;
-    let handle = bound.handle();
-    let task = tokio::spawn(bound.serve());
-    (address, handle, task)
-}
-
-async fn stop(handle: InstanceHandle, task: JoinHandle<Result<(), ServeError>>) {
-    handle.shutdown();
-    timeout(Duration::from_secs(2), task)
-        .await
-        .expect("serve timeout")
-        .expect("join")
-        .expect("serve");
-}
-
-async fn socks5_connect(client: &mut TcpStream, target: SocketAddr) -> u8 {
-    client.write_all(&[5, 1, 0]).await.expect("greeting");
-    let mut method = [0_u8; 2];
-    client.read_exact(&mut method).await.expect("method");
-    assert_eq!(method, [5, 0]);
-
-    let SocketAddr::V4(target) = target else {
-        panic!("test target must be IPv4");
-    };
-    let mut request = Vec::with_capacity(10);
-    request.extend_from_slice(&[5, 1, 0, 1]);
-    request.extend_from_slice(&target.ip().octets());
-    request.extend_from_slice(&target.port().to_be_bytes());
-    client.write_all(&request).await.expect("request");
-
-    let mut reply = [0_u8; 10];
-    client.read_exact(&mut reply).await.expect("reply");
-    assert_eq!(reply[0], 5);
-    reply[1]
-}
-
 #[tokio::test]
 async fn matches_an_injected_process_name() {
-    let (echo, echo_task) = echo_server().await;
+    let (echo, echo_task) = tcp_echo().await;
     let resolver = FixedResolver::new(Some("curl"));
-    let (address, handle, serve) = start(PROCESS_ROUTE, Some(resolver.clone())).await;
-
-    let mut client = TcpStream::connect(address).await.expect("connect");
-    let status = socks5_connect(&mut client, echo).await;
+    let instance = MarmoInstance::start_with(PROCESS_ROUTE, |builder| {
+        builder.process_resolver(resolver.clone())
+    })
+    .await;
+    let (_client, status) = socks5_connect_status(instance.address(), echo).await;
     assert_ne!(status, 0, "reject rule should not connect");
 
-    stop(handle, serve).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
     assert_eq!(resolver.calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
 async fn unknown_process_fails_open() {
-    let (echo, echo_task) = echo_server().await;
+    let (echo, echo_task) = tcp_echo().await;
     let resolver = FixedResolver::new(None);
-    let (address, handle, serve) = start(PROCESS_ROUTE, Some(resolver.clone())).await;
+    let instance = MarmoInstance::start_with(PROCESS_ROUTE, |builder| {
+        builder.process_resolver(resolver.clone())
+    })
+    .await;
 
-    let mut client = TcpStream::connect(address).await.expect("connect");
-    assert_eq!(socks5_connect(&mut client, echo).await, 0);
+    let mut client = socks5_connect(instance.address(), echo).await;
     client.write_all(b"hello").await.expect("write");
     let mut buffer = [0_u8; 5];
     client.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"hello");
 
-    stop(handle, serve).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
     assert_eq!(resolver.calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
 async fn resolver_is_not_called_without_process_rules() {
-    let (echo, echo_task) = echo_server().await;
+    let (echo, echo_task) = tcp_echo().await;
     let resolver = FixedResolver::new(Some("curl"));
-    let (address, handle, serve) = start(DIRECT, Some(resolver.clone())).await;
+    let instance =
+        MarmoInstance::start_with(DIRECT, |builder| builder.process_resolver(resolver.clone()))
+            .await;
 
-    let mut client = TcpStream::connect(address).await.expect("connect");
-    assert_eq!(socks5_connect(&mut client, echo).await, 0);
+    let mut client = socks5_connect(instance.address(), echo).await;
+    client.write_all(b"?").await.expect("write");
+    let mut buffer = [0_u8; 1];
+    client.read_exact(&mut buffer).await.expect("read");
 
-    stop(handle, serve).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
     assert_eq!(resolver.calls.load(Ordering::SeqCst), 0);
 }
 

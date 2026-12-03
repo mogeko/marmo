@@ -1,13 +1,14 @@
 //! HTTP/1.1 inbound tests over loopback.
 
-use std::net::SocketAddr;
+mod support;
+
+use support::*;
+
 use std::time::Duration;
 
-use marmo::{Config, Instance, InstanceHandle, ServeError};
 use marmo_proto::http::HEAD_MAX;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 const DIRECT: &str = r#"{
@@ -27,69 +28,6 @@ const REJECT: &str = r#"{
   "route": { "final": "reject" }
 }"#;
 
-async fn echo_server() -> (SocketAddr, JoinHandle<()>) {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
-    let address = listener.local_addr().expect("addr");
-    let task = tokio::spawn(async move {
-        loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                break;
-            };
-            tokio::spawn(async move {
-                let (mut reader, mut writer) = stream.into_split();
-                let _ = tokio::io::copy(&mut reader, &mut writer).await;
-            });
-        }
-    });
-    (address, task)
-}
-
-async fn start(
-    json: &str,
-) -> (
-    SocketAddr,
-    InstanceHandle,
-    JoinHandle<Result<(), ServeError>>,
-) {
-    let config = Config::from_json(json).expect("config");
-    let instance = Instance::builder(config).build().expect("build");
-    let bound = instance.bind().await.expect("bind");
-    let address = bound.local_addrs().next().expect("inbound").addr;
-    let handle = bound.handle();
-    let task = tokio::spawn(bound.serve());
-    (address, handle, task)
-}
-
-async fn stop(handle: InstanceHandle, task: JoinHandle<Result<(), ServeError>>) {
-    handle.shutdown();
-    timeout(Duration::from_secs(2), task)
-        .await
-        .expect("serve timeout")
-        .expect("join")
-        .expect("serve");
-}
-
-async fn socks5_connect(client: &mut TcpStream, target: SocketAddr) -> u8 {
-    client.write_all(&[5, 1, 0]).await.expect("greeting");
-    let mut method = [0_u8; 2];
-    client.read_exact(&mut method).await.expect("method");
-    assert_eq!(method, [5, 0]);
-
-    let SocketAddr::V4(target) = target else {
-        panic!("test target must be IPv4");
-    };
-    let mut request = Vec::with_capacity(10);
-    request.extend_from_slice(&[5, 1, 0, 1]);
-    request.extend_from_slice(&target.ip().octets());
-    request.extend_from_slice(&target.port().to_be_bytes());
-    client.write_all(&request).await.expect("request");
-
-    let mut reply = [0_u8; 10];
-    client.read_exact(&mut reply).await.expect("reply");
-    assert_eq!(reply[0], 5);
-    reply[1]
-}
-
 async fn read_head(stream: &mut TcpStream) -> Vec<u8> {
     let mut head = Vec::with_capacity(256);
     loop {
@@ -105,8 +43,9 @@ async fn read_head(stream: &mut TcpStream) -> Vec<u8> {
 
 #[tokio::test]
 async fn connect_tunnels_and_forwards_body_prefix() {
-    let (echo, echo_task) = echo_server().await;
-    let (address, handle, serve) = start(DIRECT).await;
+    let (echo, echo_task) = tcp_echo().await;
+    let instance = MarmoInstance::start(DIRECT).await;
+    let address = instance.address();
 
     let mut client = TcpStream::connect(address).await.expect("connect");
     let request = format!(
@@ -129,8 +68,8 @@ async fn connect_tunnels_and_forwards_body_prefix() {
     client.read_exact(&mut buffer).await.expect("echo");
     assert_eq!(&buffer, b"hello");
 
-    stop(handle, serve).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 #[tokio::test]
@@ -164,7 +103,8 @@ async fn forward_rewrites_absolute_form_and_strips_hop_headers() {
         let _ = stream.shutdown().await;
     });
 
-    let (address, handle, serve) = start(DIRECT).await;
+    let instance = MarmoInstance::start(DIRECT).await;
+    let address = instance.address();
     let mut client = TcpStream::connect(address).await.expect("connect");
     let request = format!(
         "GET http://127.0.0.1:{}/path?q=1 HTTP/1.1\r\nHost: ignored\r\nProxy-Connection: keep-alive\r\n\r\n",
@@ -182,7 +122,7 @@ async fn forward_rewrites_absolute_form_and_strips_hop_headers() {
     client.read_exact(&mut body).await.expect("body");
     assert_eq!(&body, b"ok");
 
-    stop(handle, serve).await;
+    instance.stop().await;
     server.abort();
 }
 
@@ -216,7 +156,8 @@ async fn forward_preserves_body_prefix_and_framing_headers() {
         let _ = stream.shutdown().await;
     });
 
-    let (address, handle, serve) = start(DIRECT).await;
+    let instance = MarmoInstance::start(DIRECT).await;
+    let address = instance.address();
     let mut client = TcpStream::connect(address).await.expect("connect");
     let request = format!(
         "POST http://127.0.0.1:{}/form HTTP/1.1\r\nHost: ignored\r\n\
@@ -232,7 +173,7 @@ async fn forward_preserves_body_prefix_and_framing_headers() {
         String::from_utf8_lossy(&head)
     );
 
-    stop(handle, serve).await;
+    instance.stop().await;
     server.await.expect("server");
 }
 
@@ -266,7 +207,8 @@ async fn pipelined_request_is_relayed_as_body_bytes() {
         let _ = stream.shutdown().await;
     });
 
-    let (address, handle, serve) = start(DIRECT).await;
+    let instance = MarmoInstance::start(DIRECT).await;
+    let address = instance.address();
     let mut client = TcpStream::connect(address).await.expect("connect");
     let request = format!(
         "POST http://127.0.0.1:{}/first HTTP/1.1\r\nHost: ignored\r\n\
@@ -290,13 +232,14 @@ async fn pipelined_request_is_relayed_as_body_bytes() {
         "pipelined request was routed as a second request"
     );
 
-    stop(handle, serve).await;
+    instance.stop().await;
     server.await.expect("server");
 }
 
 #[tokio::test]
 async fn oversized_head_returns_431() {
-    let (address, handle, serve) = start(DIRECT).await;
+    let instance = MarmoInstance::start(DIRECT).await;
+    let address = instance.address();
     let mut client = TcpStream::connect(address).await.expect("connect");
     let head_start = b"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n";
     client.write_all(head_start).await.expect("head start");
@@ -312,12 +255,13 @@ async fn oversized_head_returns_431() {
         "unexpected head: {}",
         String::from_utf8_lossy(&head)
     );
-    stop(handle, serve).await;
+    instance.stop().await;
 }
 
 #[tokio::test]
 async fn reject_returns_forbidden() {
-    let (address, handle, serve) = start(REJECT).await;
+    let instance = MarmoInstance::start(REJECT).await;
+    let address = instance.address();
     let mut client = TcpStream::connect(address).await.expect("connect");
     client
         .write_all(b"CONNECT 127.0.0.1:9 HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n")
@@ -330,12 +274,13 @@ async fn reject_returns_forbidden() {
         "unexpected head: {}",
         String::from_utf8_lossy(&head)
     );
-    stop(handle, serve).await;
+    instance.stop().await;
 }
 
 #[tokio::test]
 async fn origin_form_forward_is_not_implemented() {
-    let (address, handle, serve) = start(DIRECT).await;
+    let instance = MarmoInstance::start(DIRECT).await;
+    let address = instance.address();
     let mut client = TcpStream::connect(address).await.expect("connect");
     client
         .write_all(b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")
@@ -348,16 +293,16 @@ async fn origin_form_forward_is_not_implemented() {
         "unexpected head: {}",
         String::from_utf8_lossy(&head)
     );
-    stop(handle, serve).await;
+    instance.stop().await;
 }
 
 #[tokio::test]
 async fn http_connect_outbound_tunnels() {
-    let (echo, echo_task) = echo_server().await;
+    let (echo, echo_task) = tcp_echo().await;
 
     let proxy_listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
     let proxy_address = proxy_listener.local_addr().expect("addr");
-    let proxy = tokio::spawn(async move {
+    let proxy = TestTask::spawn("http proxy", async move {
         let (mut client, _) = proxy_listener.accept().await.expect("accept");
         let head = read_head(&mut client).await;
         let text = String::from_utf8_lossy(&head);
@@ -386,16 +331,17 @@ async fn http_connect_outbound_tunnels() {
         }}"#,
         proxy_address.port()
     );
-    let (address, handle, serve) = start(&json).await;
+    let instance = MarmoInstance::start(&json).await;
+    let address = instance.address();
 
     let mut client = TcpStream::connect(address).await.expect("connect");
-    assert_eq!(socks5_connect(&mut client, echo).await, 0);
+    assert_eq!(socks5_connect_on(&mut client, echo).await, 0);
     client.write_all(b"hello").await.expect("write");
     let mut buffer = [0_u8; 5];
     client.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"hello");
 
-    stop(handle, serve).await;
-    echo_task.abort();
-    proxy.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
+    proxy.shutdown().await;
 }

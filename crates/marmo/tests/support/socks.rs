@@ -7,9 +7,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::timeout;
 
-/// Opens a SOCKS5 CONNECT tunnel and returns its reply status.
-pub async fn socks5_connect_status(proxy: SocketAddr, target: SocketAddr) -> (TcpStream, u8) {
-    let mut stream = TcpStream::connect(proxy).await.expect("socks connect");
+/// Negotiates a SOCKS5 CONNECT tunnel on an existing stream and returns its reply status.
+pub async fn socks5_connect_on(stream: &mut TcpStream, target: SocketAddr) -> u8 {
     stream.write_all(&[5, 1, 0]).await.expect("greeting");
     let mut method = [0_u8; 2];
     stream.read_exact(&mut method).await.expect("method");
@@ -25,7 +24,14 @@ pub async fn socks5_connect_status(proxy: SocketAddr, target: SocketAddr) -> (Tc
     let mut reply = [0_u8; 10];
     stream.read_exact(&mut reply).await.expect("reply");
     assert_eq!(reply[0], 5);
-    (stream, reply[1])
+    reply[1]
+}
+
+/// Opens a SOCKS5 CONNECT tunnel and returns its reply status.
+pub async fn socks5_connect_status(proxy: SocketAddr, target: SocketAddr) -> (TcpStream, u8) {
+    let mut stream = TcpStream::connect(proxy).await.expect("socks connect");
+    let status = socks5_connect_on(&mut stream, target).await;
+    (stream, status)
 }
 
 /// Opens a SOCKS5 CONNECT tunnel and asserts success.
@@ -58,16 +64,21 @@ pub async fn socks5_udp_associate(proxy: SocketAddr) -> (TcpStream, SocketAddr) 
     (control, relay)
 }
 
-/// Encodes one SOCKS5 UDP request.
-pub fn socks5_udp_packet(target: SocketAddr, payload: &[u8]) -> Vec<u8> {
+/// Encodes one SOCKS5 UDP request with an explicit fragment byte.
+pub fn socks5_udp_packet_frag(target: SocketAddr, frag: u8, payload: &[u8]) -> Vec<u8> {
     let SocketAddr::V4(target) = target else {
         panic!("test target must be IPv4");
     };
-    let mut packet = vec![0, 0, 0, 1];
+    let mut packet = vec![0, 0, frag, 1];
     packet.extend_from_slice(&target.ip().octets());
     packet.extend_from_slice(&target.port().to_be_bytes());
     packet.extend_from_slice(payload);
     packet
+}
+
+/// Encodes one unfragmented SOCKS5 UDP request.
+pub fn socks5_udp_packet(target: SocketAddr, payload: &[u8]) -> Vec<u8> {
+    socks5_udp_packet_frag(target, 0, payload)
 }
 
 /// Round-trips one payload through a SOCKS5 UDP association.
