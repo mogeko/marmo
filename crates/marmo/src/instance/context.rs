@@ -16,6 +16,7 @@ use marmo_transport::h2::{H2ClientOptions, H2Mode, H2ServerOptions};
 use marmo_transport::quic::{QuicClientOptions, QuicCongestion, QuicServerOptions};
 use marmo_transport::tls::{TlsClient, TlsClientOptions, TlsServer, TlsServerOptions};
 use marmo_transport::ws::{WsClient, WsClientOptions, WsServer, WsServerOptions};
+use marmo_transport::xhttp::XhttpOptions;
 use marmo_transport::{
     BoxStream, Layer, RelayCounters, RelayError, RelayOptions, relay_with_counters,
 };
@@ -739,6 +740,22 @@ pub(super) fn server_transport(
                 }),
             ))
         }
+        Some(StreamNetwork::Xhttp) => {
+            let transport = transport.expect("xhttp transport");
+            let options = XhttpOptions::new(transport.path.clone()).map_err(|error| {
+                BuildError::InboundOption {
+                    tag: tag.to_owned(),
+                    reason: error.to_string(),
+                }
+            })?;
+            Ok((
+                None,
+                Some(H2ServerOptions {
+                    path: options.path().to_owned(),
+                    mode: H2Mode::Xhttp(options),
+                }),
+            ))
+        }
         Some(StreamNetwork::Tcp) | None => Ok((None, None)),
     }
 }
@@ -784,6 +801,23 @@ pub(super) fn client_transport(
                     path: transport.path.clone(),
                     tls: tls.is_some(),
                     mode: H2Mode::Grpc(options),
+                }),
+            ))
+        }
+        StreamNetwork::Xhttp => {
+            let options = XhttpOptions::new(transport.path.clone()).map_err(|error| {
+                BuildError::OutboundOption {
+                    tag: tag.to_owned(),
+                    reason: error.to_string(),
+                }
+            })?;
+            Ok((
+                None,
+                Some(H2ClientOptions {
+                    host: transport_host(transport, tls, server, tag, "xhttp")?,
+                    path: options.path().to_owned(),
+                    tls: tls.is_some(),
+                    mode: H2Mode::Xhttp(options),
                 }),
             ))
         }

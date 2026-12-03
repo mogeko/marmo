@@ -165,49 +165,52 @@ with `mux`.
   closed.
 - No request addons are generated; response addons are skipped. No
   `flow`/XTLS Vision.
-- WebSocket/HTTP/2/gRPC are configured only through the VLESS `transport`
-  object; there are no arbitrary WS headers, early-data (`?ed=`), heartbeat,
-  h2c, gRPC compression, custom metadata, or HTTP/2 WebSocket options. gRPC
-  supports gun mode only; `multiMode`/`TunMulti` is P3-13.
+- WebSocket/HTTP/2/gRPC/XHTTP are configured only through the VLESS
+  `transport` object; there are no arbitrary WS headers, early-data (`?ed=`),
+  heartbeat, h2c, gRPC compression, custom metadata, or HTTP/2 WebSocket
+  options. gRPC supports gun mode only; `multiMode`/`TunMulti` is P3-13. XHTTP
+  supports `stream-one` only; h3, `stream-up`, and `packet-up` are P3-14
+  through P3-16.
 - HTTP/2 outbound pooling is fixed at four connections, 16 streams per
   connection, and 64 streams in flight. There is no idle-close timer; a
   connection error fails every stream on that connection, and the next dial
   replaces it. Connection-level flow control can still cause head-of-line
   stalls across streams.
-- Without `mux: true` the outbound still reuses HTTP/2 connections; over
-  TCP/WS it keeps one stream per connection and one association per UDP
+- Without `mux: true` the outbound still reuses HTTP/2 and XHTTP connections;
+  over TCP/WS it keeps one stream per connection and one association per UDP
   target. `xudp` is the single-target UDP subset.
 - No custom CA file or pinning is exposed by the root config; verification uses
   the platform bundle. `tls.insecure` is restricted to literal loopback IP addresses.
 - TLS state, including read/write keys and `KeyUpdate`, is owned by `rustls`.
 - No anti-probing or replay behavior beyond what TLS provides.
 
-## XHTTP (future work)
+## XHTTP
 
-XHTTP (formerly SplitHTTP) is Xray's HTTP-carried transport and is not yet
-implemented. Current Xray releases removed their HTTP/2 transport in favour of
-XHTTP, so XHTTP is the transport to add when compatibility with current Xray
-peers is required. Roadmap P3-6 is scoped by ADR-0039 to `stream-one` over
-TLS + HTTP/2; `h3` is P3-14, `stream-up` is P3-15, and `packet-up` is P3-16.
-None of the follow-ups is a Phase 3 gate item.
+XHTTP (formerly SplitHTTP) is Xray's HTTP-carried transport. Current Xray
+releases removed their HTTP/2 transport in favour of XHTTP, so XHTTP is the
+compatibility transport for current Xray peers. P3-6 implements `stream-one`
+over TLS + HTTP/2 under ADR-0039; `h3` is P3-14, `stream-up` is P3-15, and
+`packet-up` is P3-16. None of the follow-ups is a Phase 3 gate item.
 
-Planned scope when it is taken up:
+Implemented scope:
 
 - `transport.network = "xhttp"` with `path` and `host`, over TLS; ALPN `h2`.
-- Stream-one only in P3-6: one HTTP request/response whose bodies carry the
-  VLESS byte stream, matching Xray's `stream-one` mode. No `mode` field.
+- Stream-one only: one HTTP request/response whose bodies carry the VLESS byte
+  stream, matching Xray's `stream-one` mode. There is no `mode` field.
 - The client sends `content-type: application/grpc` and a `Referer` with an
   `x_padding` value; the server validates both and answers with the SSE/CORS
   response headers plus `x-padding`. See ADR-0039 for the exact ranges.
-- Do not enable `mux: true`; Xray does not accept Mux.Cool over XHTTP.
-- Evaluate stream-up and packet-up only if real peers require them; they are
-  P3-15 and P3-16.
-- Bounded request/response bodies, headers, and buffers; no h2c.
-- Tests: config validation, loopback TCP/UoT/XUDP, Xray interop in both
-  directions, and a fixture derived from the public Xray documentation.
+- `path` is normalized to end with `/`; the server accepts the configured path
+  with or without that trailing slash. A query is sent by the client and
+  ignored when matching on the server.
+- Request padding is bounded to 1–2048 bytes; generated padding is 100–1000
+  bytes. No request or response body is buffered in full.
+- Do not enable `mux: true`; Xray does not accept Mux.Cool over XHTTP, and
+  configuration rejects it.
+- No h2c, XMUX, `downloadSettings`, custom headers, or h3 in P3-6.
 - Clean-room from the public Xray XHTTP description. Sources: Xray discussion
   4113 (2024-12-05), the Xray XHTTP documentation page, and Xray 26.11.9
-  behavior.
+  behavior. Reference results are in [`interop.md`](interop.md).
 
 ## Tests
 

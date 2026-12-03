@@ -45,6 +45,7 @@ fn vmess_inbound(tls: bool, transport: &str) -> String {
         "ws" => r#", "transport": { "network": "ws", "path": "/ws", "subprotocols": ["marmo"] }"#,
         "h2" => r#", "transport": { "network": "h2", "path": "/h2" }"#,
         "grpc" => r#", "transport": { "network": "grpc", "service_name": "svc" }"#,
+        "xhttp" => r#", "transport": { "network": "xhttp", "path": "/xhttp" }"#,
         _ => "",
     };
     format!(
@@ -63,6 +64,7 @@ fn vmess_outbound(server: SocketAddr, tls: bool, transport: &str) -> String {
         "ws" => r#", "transport": { "network": "ws", "path": "/ws", "subprotocols": ["marmo"] }"#,
         "h2" => r#", "transport": { "network": "h2", "path": "/h2" }"#,
         "grpc" => r#", "transport": { "network": "grpc", "service_name": "svc" }"#,
+        "xhttp" => r#", "transport": { "network": "xhttp", "path": "/xhttp" }"#,
         _ => "",
     };
     format!(
@@ -152,6 +154,11 @@ async fn relays_through_vmess_grpc() {
 }
 
 #[tokio::test]
+async fn relays_through_vmess_xhttp() {
+    tcp_round_trip(true, "xhttp", "aes-128-gcm", false).await;
+}
+
+#[tokio::test]
 async fn relays_through_vmess_grpc_mux() {
     tcp_round_trip(true, "grpc", "aes-128-gcm", true).await;
 }
@@ -185,6 +192,55 @@ async fn relays_through_vmess_udp() {
           "route": {{ "final": "vm" }}
         }}"#,
         vmess_outbound(proxy_address, false, "tcp")
+    );
+    let front_instance = MarmoInstance::start(&front).await;
+    let front_address = front_instance.address();
+
+    let (control, relay) = socks5_udp_associate(front_address).await;
+    let datagram = UdpSocket::bind(("127.0.0.1", 0)).await.expect("udp bind");
+    let payload: Vec<u8> = (0..8_000).map(|index| (index % 251) as u8).collect();
+    datagram
+        .send_to(&socks5_udp_packet(echo, &payload), relay)
+        .await
+        .expect("send");
+    let mut reply = vec![0_u8; 65_535];
+    let (length, _) = timeout(Duration::from_secs(5), datagram.recv_from(&mut reply))
+        .await
+        .expect("reply timeout")
+        .expect("recv");
+    assert!(length >= 10 + payload.len());
+    assert_eq!(&reply[10..length], &payload[..]);
+
+    drop(control);
+    front_instance.stop().await;
+    proxy_instance.stop().await;
+    echo_task.shutdown().await;
+}
+
+#[tokio::test]
+async fn relays_through_vmess_xhttp_udp() {
+    let (echo, echo_task) = udp_echo().await;
+    let proxy = format!(
+        r#"{{
+          "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
+          "inbounds": [ {} ],
+          "outbounds": [ {{ "tag": "direct", "protocol": "direct" }} ],
+          "route": {{ "final": "direct" }}
+        }}"#,
+        vmess_inbound(true, "xhttp")
+    );
+    let proxy_instance = MarmoInstance::start(&proxy).await;
+    let proxy_address = proxy_instance.address();
+    let front = format!(
+        r#"{{
+          "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
+          "inbounds": [
+            {{ "tag": "socks", "protocol": "socks5", "listen": "127.0.0.1:0" }}
+          ],
+          "outbounds": [ {} ],
+          "route": {{ "final": "vm" }}
+        }}"#,
+        vmess_outbound(proxy_address, true, "xhttp")
     );
     let front_instance = MarmoInstance::start(&front).await;
     let front_address = front_instance.address();

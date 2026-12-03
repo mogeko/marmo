@@ -29,6 +29,7 @@ use tokio::task::JoinHandle;
 
 use crate::BoxStream;
 use crate::grpc::{self, GrpcError, GrpcOptions, GrpcRole, GrpcStream};
+use crate::xhttp::{self, XhttpError, XhttpOptions};
 
 /// Largest HTTP/2 frame advertised.
 const MAX_FRAME: u32 = 16 * 1024;
@@ -45,6 +46,15 @@ pub enum H2Mode {
     Tunnel,
     /// gRPC messages and trailers (ADR-0038).
     Grpc(GrpcOptions),
+    /// XHTTP stream-one request metadata (ADR-0039).
+    Xhttp(XhttpOptions),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StreamKind {
+    Tunnel,
+    Grpc,
+    Xhttp,
 }
 
 /// Parameters for an HTTP/2 client.
@@ -137,8 +147,8 @@ impl H2ClientConnection {
     ///
     /// In [`H2Mode::Grpc`] the returned stream is a [`GrpcStream`] and the
     /// response head is validated on the first read, because gRPC servers
-    /// send headers lazily. In [`H2Mode::Tunnel`] the response head is
-    /// validated before this function returns.
+    /// send headers lazily. In [`H2Mode::Tunnel`] and [`H2Mode::Xhttp`] the
+    /// response head is validated before this function returns.
     pub async fn open_stream(&self) -> Result<BoxStream, H2Error> {
         let mut sender = self
             .inner
@@ -150,7 +160,7 @@ impl H2ClientConnection {
         let options = &self.inner.options;
         validate_options(options)?;
         let scheme = if options.tls { "https" } else { "http" };
-        let (request, grpc) = match &options.mode {
+        let (request, kind) = match &options.mode {
             H2Mode::Tunnel => {
                 let uri = format!("{scheme}://{}{}", options.host, options.path);
                 let request = Request::builder()
@@ -158,7 +168,7 @@ impl H2ClientConnection {
                     .uri(uri)
                     .body(())
                     .map_err(|error| H2Error::Request(error.to_string()))?;
-                (request, false)
+                (request, StreamKind::Tunnel)
             }
             H2Mode::Grpc(grpc) => {
                 if options.path != "/" {
@@ -174,7 +184,20 @@ impl H2ClientConnection {
                     .header(header::TE, "trailers")
                     .body(())
                     .map_err(|error| H2Error::Request(error.to_string()))?;
-                (request, true)
+                (request, StreamKind::Grpc)
+            }
+            H2Mode::Xhttp(xhttp) => {
+                let padding = xhttp::padding()?;
+                let uri = xhttp.request_uri(scheme, &options.host);
+                let referer = xhttp.referer_uri(scheme, &options.host, &padding);
+                let request = Request::builder()
+                    .method(Method::POST)
+                    .uri(uri)
+                    .header(header::CONTENT_TYPE, xhttp::CONTENT_TYPE)
+                    .header(header::REFERER, referer)
+                    .body(())
+                    .map_err(|error| H2Error::Request(error.to_string()))?;
+                (request, StreamKind::Xhttp)
             }
         };
         let (response, send) = sender
@@ -183,7 +206,7 @@ impl H2ClientConnection {
         let keepalive = KeepAlive::Client {
             _connection: Arc::clone(&self.inner),
         };
-        if grpc {
+        if kind == StreamKind::Grpc {
             // gRPC servers send response headers lazily. Return the stream
             // now so the protocol can write its request; the first read
             // resolves and validates the response head.
@@ -413,6 +436,9 @@ pub enum H2Error {
     /// gRPC framing or trailer validation failed.
     #[error(transparent)]
     Grpc(#[from] GrpcError),
+    /// XHTTP path or padding metadata failed.
+    #[error(transparent)]
+    Xhttp(#[from] XhttpError),
     /// The byte stream failed.
     #[error("HTTP/2 stream failed: {0}")]
     Io(#[from] io::Error),
@@ -653,15 +679,22 @@ fn closed() -> io::Error {
 struct RequestParts {
     send: SendStream<Bytes>,
     recv: RecvStream,
-    grpc: bool,
+    kind: StreamKind,
 }
 
 fn accept_request(
     request: Request<RecvStream>, respond: &mut h2::server::SendResponse<Bytes>, path: &str,
     mode: &H2Mode,
 ) -> Result<RequestParts, H2Error> {
-    let grpc = match mode {
-        H2Mode::Tunnel => false,
+    let kind = match mode {
+        H2Mode::Tunnel => {
+            let valid = matches!(*request.method(), Method::POST | Method::PUT)
+                && request.uri().path() == path;
+            if !valid {
+                return reject(respond);
+            }
+            StreamKind::Tunnel
+        }
         H2Mode::Grpc(options) => {
             if path != "/" {
                 return Err(H2Error::Request(
@@ -679,20 +712,29 @@ fn accept_request(
             if !valid {
                 return reject(respond);
             }
-            true
+            StreamKind::Grpc
+        }
+        H2Mode::Xhttp(options) => {
+            if !valid_xhttp_request(&request, options) {
+                return reject(respond);
+            }
+            StreamKind::Xhttp
         }
     };
-    if !grpc {
-        let valid =
-            matches!(*request.method(), Method::POST | Method::PUT) && request.uri().path() == path;
-        if !valid {
-            return reject(respond);
-        }
-    }
 
     let mut response = Response::builder().status(StatusCode::OK);
-    if grpc {
-        response = response.header(header::CONTENT_TYPE, "application/grpc");
+    match kind {
+        StreamKind::Tunnel => {}
+        StreamKind::Grpc => {
+            response = response.header(header::CONTENT_TYPE, "application/grpc");
+        }
+        StreamKind::Xhttp => {
+            let padding = xhttp::padding()?;
+            let headers = xhttp::response_headers(&padding)?;
+            for (name, value) in &headers {
+                response = response.header(name.clone(), value.clone());
+            }
+        }
     }
     let response = response
         .body(())
@@ -701,7 +743,19 @@ fn accept_request(
         .send_response(response, false)
         .map_err(|error| H2Error::Handshake(error.to_string()))?;
     let recv = request.into_body();
-    Ok(RequestParts { send, recv, grpc })
+    Ok(RequestParts { send, recv, kind })
+}
+
+fn valid_xhttp_request(request: &Request<RecvStream>, options: &XhttpOptions) -> bool {
+    let content_type = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(xhttp::is_content_type);
+    *request.method() == Method::POST
+        && options.matches_path(request.uri().path())
+        && content_type
+        && xhttp::validate_request_padding(request.headers(), request.uri()).is_ok()
 }
 
 fn reject(respond: &mut h2::server::SendResponse<Bytes>) -> Result<RequestParts, H2Error> {
@@ -714,7 +768,8 @@ fn reject(respond: &mut h2::server::SendResponse<Bytes>) -> Result<RequestParts,
 }
 
 fn finish_stream(parts: RequestParts, keepalive: KeepAlive) -> BoxStream {
-    let trailers = parts.grpc.then(grpc::server_trailers);
+    let grpc = parts.kind == StreamKind::Grpc;
+    let trailers = grpc.then(grpc::server_trailers);
     let stream = bridge(
         parts.send,
         Some(parts.recv),
@@ -723,7 +778,7 @@ fn finish_stream(parts: RequestParts, keepalive: KeepAlive) -> BoxStream {
         trailers,
         false,
     );
-    if parts.grpc {
+    if grpc {
         Box::new(GrpcStream::new(stream, GrpcRole::Server))
     } else {
         stream
@@ -752,7 +807,9 @@ fn bridge(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
+    use tokio::time::timeout;
 
     fn client(path: &str) -> H2Client {
         H2Client::new(H2ClientOptions {
@@ -783,6 +840,24 @@ mod tests {
         H2Server::new(H2ServerOptions {
             path: "/".into(),
             mode: H2Mode::Grpc(GrpcOptions::new(service).expect("service")),
+        })
+    }
+
+    fn xhttp_client(path: &str) -> H2Client {
+        let options = XhttpOptions::new(path).expect("xhttp options");
+        H2Client::new(H2ClientOptions {
+            host: "localhost".into(),
+            path: options.path().to_owned(),
+            tls: false,
+            mode: H2Mode::Xhttp(options),
+        })
+    }
+
+    fn xhttp_server(path: &str) -> H2Server {
+        let options = XhttpOptions::new(path).expect("xhttp options");
+        H2Server::new(H2ServerOptions {
+            path: options.path().to_owned(),
+            mode: H2Mode::Xhttp(options),
         })
     }
 
@@ -879,6 +954,164 @@ mod tests {
         let mut response = Vec::new();
         stream.read_to_end(&mut response).await.expect("read");
         assert_eq!(response, b"pong");
+        task.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn echoes_over_xhttp() {
+        let (client_io, server_io) = duplex(1024 * 1024);
+        let task = tokio::spawn(async move {
+            let mut stream = xhttp_server("/xhttp")
+                .accept(Box::new(server_io))
+                .await
+                .expect("accept");
+            let mut buffer = [0_u8; 4];
+            stream.read_exact(&mut buffer).await.expect("read");
+            stream.write_all(&buffer).await.expect("write");
+            stream.shutdown().await.expect("shutdown");
+        });
+
+        let mut stream = xhttp_client("/xhttp")
+            .connect(Box::new(client_io))
+            .await
+            .expect("connect");
+        stream.write_all(b"ping").await.expect("write");
+        let mut buffer = [0_u8; 4];
+        stream.read_exact(&mut buffer).await.expect("read");
+        assert_eq!(&buffer, b"ping");
+        stream.shutdown().await.expect("shutdown");
+        task.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn xhttp_preserves_half_close() {
+        let (client_io, server_io) = duplex(1024 * 1024);
+        let task = tokio::spawn(async move {
+            let mut stream = xhttp_server("/xhttp")
+                .accept(Box::new(server_io))
+                .await
+                .expect("accept");
+            let mut request = Vec::new();
+            stream.read_to_end(&mut request).await.expect("read");
+            assert_eq!(request, b"ping");
+            stream.write_all(b"pong").await.expect("write");
+            stream.shutdown().await.expect("shutdown");
+        });
+
+        let mut stream = xhttp_client("/xhttp")
+            .connect(Box::new(client_io))
+            .await
+            .expect("connect");
+        stream.write_all(b"ping").await.expect("write");
+        stream.shutdown().await.expect("shutdown");
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.expect("read");
+        assert_eq!(response, b"pong");
+        task.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn xhttp_client_sends_reference_request_headers() {
+        let (client_io, server_io) = duplex(1024 * 1024);
+        let task = tokio::spawn(async move {
+            let mut connection = h2::server::handshake(server_io).await.expect("handshake");
+            let (request, mut respond) = timeout(Duration::from_secs(2), connection.accept())
+                .await
+                .expect("accept timeout")
+                .expect("accept")
+                .expect("request");
+            let driver = tokio::spawn(async move { while connection.accept().await.is_some() {} });
+            assert_eq!(request.method(), Method::POST);
+            assert_eq!(request.uri().path(), "/xhttp/");
+            assert_eq!(
+                request
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .expect("content type"),
+                "application/grpc"
+            );
+            let referer = request
+                .headers()
+                .get(header::REFERER)
+                .expect("referer")
+                .to_str()
+                .expect("referer text");
+            let padding = referer
+                .split("x_padding=")
+                .nth(1)
+                .expect("padding")
+                .to_owned();
+            assert!((xhttp::MIN_PADDING..=xhttp::MAX_PADDING).contains(&padding.len()));
+            assert!(padding.bytes().all(|byte| byte == b'X'));
+
+            let headers = xhttp::response_headers(&padding).expect("headers");
+            let mut response = Response::builder().status(StatusCode::OK);
+            for (name, value) in &headers {
+                response = response.header(name.clone(), value.clone());
+            }
+            let response = response.body(()).expect("response");
+            let mut send = respond.send_response(response, false).expect("send");
+            let mut recv = request.into_body();
+            let chunk = timeout(Duration::from_secs(2), recv.data())
+                .await
+                .expect("data timeout")
+                .expect("data")
+                .expect("bytes");
+            send.send_data(chunk.clone(), false).expect("echo");
+            recv.flow_control()
+                .release_capacity(chunk.len())
+                .expect("release");
+            send.send_data(Bytes::new(), true).expect("end");
+            drop(driver);
+        });
+
+        let mut stream = timeout(
+            Duration::from_secs(2),
+            xhttp_client("/xhttp").connect(Box::new(client_io)),
+        )
+        .await
+        .expect("connect timeout")
+        .expect("connect");
+        timeout(Duration::from_secs(2), stream.write_all(b"ping"))
+            .await
+            .expect("write timeout")
+            .expect("write");
+        let mut buffer = [0_u8; 4];
+        timeout(Duration::from_secs(2), stream.read_exact(&mut buffer))
+            .await
+            .expect("read timeout")
+            .expect("read");
+        assert_eq!(&buffer, b"ping");
+        task.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn xhttp_server_rejects_missing_padding() {
+        let (client_io, server_io) = duplex(64 * 1024);
+        let task = tokio::spawn(async move {
+            assert!(
+                xhttp_server("/xhttp")
+                    .accept(Box::new(server_io))
+                    .await
+                    .is_err()
+            );
+        });
+        let (mut sender, connection) = h2::client::handshake(client_io).await.expect("handshake");
+        let connection_task = tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("https://localhost/xhttp/")
+            .header(header::CONTENT_TYPE, "application/grpc")
+            .body(())
+            .expect("request");
+        let (response, _send) = sender.send_request(request, true).expect("send");
+        assert_eq!(
+            response.await.expect("response").status(),
+            StatusCode::BAD_REQUEST
+        );
+        connection_task.abort();
         task.await.expect("server task");
     }
 
