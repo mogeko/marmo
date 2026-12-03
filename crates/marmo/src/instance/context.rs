@@ -13,6 +13,7 @@ use marmo_proto::vless::Uuid;
 use marmo_proto::vmess::{CmdKey, Security as VmessCipher};
 use marmo_transport::grpc::GrpcOptions;
 use marmo_transport::h2::{H2ClientOptions, H2Mode, H2ServerOptions};
+use marmo_transport::h3::{H3ClientOptions, H3ServerOptions};
 use marmo_transport::quic::{QuicClientOptions, QuicCongestion, QuicServerOptions};
 use marmo_transport::tls::{TlsClient, TlsClientOptions, TlsServer, TlsServerOptions};
 use marmo_transport::ws::{WsClient, WsClientOptions, WsServer, WsServerOptions};
@@ -215,12 +216,16 @@ pub(crate) enum InboundKind {
         uuid: Arc<Uuid>,
         layers: Arc<[Arc<dyn Layer>]>,
         h2: Option<H2ServerOptions>,
+        h3: Option<H3ServerOptions>,
+        tls: Arc<InboundTlsConfig>,
     },
     Vmess {
         cmd_key: Arc<CmdKey>,
         replay: Arc<Mutex<ReplayFilter>>,
         layers: Arc<[Arc<dyn Layer>]>,
         h2: Option<H2ServerOptions>,
+        h3: Option<H3ServerOptions>,
+        tls: Option<Arc<InboundTlsConfig>>,
     },
 }
 
@@ -261,12 +266,14 @@ pub(crate) enum InboundConfig {
         tls: InboundTlsConfig,
         ws: Option<WsServerOptions>,
         h2: Option<H2ServerOptions>,
+        h3: Option<H3ServerOptions>,
     },
     Vmess {
         cmd_key: Arc<CmdKey>,
         tls: Option<InboundTlsConfig>,
         ws: Option<WsServerOptions>,
         h2: Option<H2ServerOptions>,
+        h3: Option<H3ServerOptions>,
     },
 }
 
@@ -368,9 +375,18 @@ impl InboundConfig {
                 masquerade,
                 brutal_rate: Arc::new(AtomicU64::new(0)),
             },
-            Self::Vless { uuid, tls, ws, h2 } => {
+            Self::Vless {
+                uuid,
+                tls,
+                ws,
+                h2,
+                h3,
+            } => {
+                let tls = Arc::new(tls);
                 let mut layers: Vec<Arc<dyn Layer>> = Vec::new();
-                layers.push(build_tls_server(&tls, tag, metrics)?);
+                if h3.is_none() {
+                    layers.push(build_tls_server(&tls, tag, metrics)?);
+                }
                 if let Some(options) = ws {
                     layers.push(Arc::new(WsServer::new(options)));
                 }
@@ -378,6 +394,8 @@ impl InboundConfig {
                     uuid,
                     layers: Arc::from(layers),
                     h2,
+                    h3,
+                    tls,
                 }
             }
             Self::Vmess {
@@ -385,9 +403,13 @@ impl InboundConfig {
                 tls,
                 ws,
                 h2,
+                h3,
             } => {
+                let tls = tls.map(Arc::new);
                 let mut layers: Vec<Arc<dyn Layer>> = Vec::new();
-                if let Some(tls) = tls.as_ref() {
+                if h3.is_none()
+                    && let Some(tls) = tls.as_ref()
+                {
                     layers.push(build_tls_server(tls, tag, metrics)?);
                 }
                 if let Some(options) = ws {
@@ -398,6 +420,8 @@ impl InboundConfig {
                     replay: Arc::new(Mutex::new(ReplayFilter::new())),
                     layers: Arc::from(layers),
                     h2,
+                    h3,
+                    tls,
                 }
             }
         })
@@ -448,6 +472,7 @@ pub(crate) enum OutboundConfig {
         mux: bool,
         ws: Option<WsClientOptions>,
         h2: Option<H2ClientOptions>,
+        h3: Option<H3ClientOptions>,
     },
     Vmess {
         server: Endpoint,
@@ -457,6 +482,7 @@ pub(crate) enum OutboundConfig {
         tls: Option<OutboundTlsConfig>,
         ws: Option<WsClientOptions>,
         h2: Option<H2ClientOptions>,
+        h3: Option<H3ClientOptions>,
     },
     Selector {
         nodes: Vec<String>,
@@ -613,14 +639,20 @@ impl OutboundSpec {
                 mux,
                 ws,
                 h2,
+                h3,
             } => {
-                let mut layers: Vec<Arc<dyn Layer>> = Vec::new();
-                if let Some(tls) = tls.as_ref() {
-                    layers.push(build_tls_client(tls, &tag, metrics)?);
-                }
-                if let Some(options) = ws {
-                    layers.push(Arc::new(WsClient::new(options)));
-                }
+                let (layers, h3_tls) = if h3.is_some() {
+                    (Vec::new(), tls.map(Arc::new))
+                } else {
+                    let mut layers: Vec<Arc<dyn Layer>> = Vec::new();
+                    if let Some(tls) = tls.as_ref() {
+                        layers.push(build_tls_client(tls, &tag, metrics)?);
+                    }
+                    if let Some(options) = ws {
+                        layers.push(Arc::new(WsClient::new(options)));
+                    }
+                    (layers, None)
+                };
                 Arc::new(outbound::vless::VlessOutbound {
                     server,
                     uuid,
@@ -628,6 +660,9 @@ impl OutboundSpec {
                     mux,
                     layers,
                     h2,
+                    h3,
+                    h3_tls,
+                    h3_runtime: OnceLock::new(),
                     h2_pool: OnceLock::new(),
                     pool: OnceLock::new(),
                     dialer: dialer.clone(),
@@ -641,14 +676,20 @@ impl OutboundSpec {
                 tls,
                 ws,
                 h2,
+                h3,
             } => {
-                let mut layers: Vec<Arc<dyn Layer>> = Vec::new();
-                if let Some(tls) = tls.as_ref() {
-                    layers.push(build_tls_client(tls, &tag, metrics)?);
-                }
-                if let Some(options) = ws {
-                    layers.push(Arc::new(WsClient::new(options)));
-                }
+                let (layers, h3_tls) = if h3.is_some() {
+                    (Vec::new(), tls.map(Arc::new))
+                } else {
+                    let mut layers: Vec<Arc<dyn Layer>> = Vec::new();
+                    if let Some(tls) = tls.as_ref() {
+                        layers.push(build_tls_client(tls, &tag, metrics)?);
+                    }
+                    if let Some(options) = ws {
+                        layers.push(Arc::new(WsClient::new(options)));
+                    }
+                    (layers, None)
+                };
                 Arc::new(outbound::vmess::VmessOutbound {
                     server,
                     cmd_key,
@@ -656,6 +697,9 @@ impl OutboundSpec {
                     mux,
                     layers,
                     h2,
+                    h3,
+                    h3_tls,
+                    h3_runtime: OnceLock::new(),
                     h2_pool: OnceLock::new(),
                     pool: OnceLock::new(),
                     dialer: dialer.clone(),
@@ -699,9 +743,25 @@ impl OutboundSpec {
     }
 }
 
+pub(super) fn is_h3_alpn(alpn: &[String]) -> bool {
+    alpn.len() == 1 && alpn[0] == "h3"
+}
+
+pub(super) type ServerTransport = (
+    Option<WsServerOptions>,
+    Option<H2ServerOptions>,
+    Option<H3ServerOptions>,
+);
+
+pub(super) type ClientTransport = (
+    Option<WsClientOptions>,
+    Option<H2ClientOptions>,
+    Option<H3ClientOptions>,
+);
+
 pub(super) fn server_transport(
-    transport: Option<&StreamTransport>, tag: &str,
-) -> Result<(Option<WsServerOptions>, Option<H2ServerOptions>), BuildError> {
+    transport: Option<&StreamTransport>, alpn: &[String], tag: &str,
+) -> Result<ServerTransport, BuildError> {
     match transport.map(|transport| transport.network) {
         Some(StreamNetwork::Ws) => {
             let transport = transport.expect("ws transport");
@@ -713,6 +773,7 @@ pub(super) fn server_transport(
                     origins: transport.origins.clone().unwrap_or_default(),
                 }),
                 None,
+                None,
             ))
         }
         Some(StreamNetwork::H2) => {
@@ -723,6 +784,7 @@ pub(super) fn server_transport(
                     path: transport.path.clone(),
                     mode: H2Mode::Tunnel,
                 }),
+                None,
             ))
         }
         Some(StreamNetwork::Grpc) => {
@@ -738,6 +800,7 @@ pub(super) fn server_transport(
                     path: transport.path.clone(),
                     mode: H2Mode::Grpc(options),
                 }),
+                None,
             ))
         }
         Some(StreamNetwork::Xhttp) => {
@@ -748,27 +811,31 @@ pub(super) fn server_transport(
                     reason: error.to_string(),
                 }
             })?;
+            if is_h3_alpn(alpn) {
+                return Ok((None, None, Some(H3ServerOptions { xhttp: options })));
+            }
             Ok((
                 None,
                 Some(H2ServerOptions {
                     path: options.path().to_owned(),
                     mode: H2Mode::Xhttp(options),
                 }),
+                None,
             ))
         }
-        Some(StreamNetwork::Tcp) | None => Ok((None, None)),
+        Some(StreamNetwork::Tcp) | None => Ok((None, None, None)),
     }
 }
 
 pub(super) fn client_transport(
     transport: Option<&StreamTransport>, tls: Option<&crate::config::Tls>, server: &Endpoint,
     tag: &str,
-) -> Result<(Option<WsClientOptions>, Option<H2ClientOptions>), BuildError> {
+) -> Result<ClientTransport, BuildError> {
     let Some(transport) = transport else {
-        return Ok((None, None));
+        return Ok((None, None, None));
     };
     match transport.network {
-        StreamNetwork::Tcp => Ok((None, None)),
+        StreamNetwork::Tcp => Ok((None, None, None)),
         StreamNetwork::Ws => Ok((
             Some(WsClientOptions {
                 host: transport_host(transport, tls, server, tag, "ws")?,
@@ -776,6 +843,7 @@ pub(super) fn client_transport(
                 subprotocols: transport.subprotocols.clone().unwrap_or_default(),
                 compression: transport.compression,
             }),
+            None,
             None,
         )),
         StreamNetwork::H2 => Ok((
@@ -786,6 +854,7 @@ pub(super) fn client_transport(
                 tls: tls.is_some(),
                 mode: H2Mode::Tunnel,
             }),
+            None,
         )),
         StreamNetwork::Grpc => {
             let service = transport.service_name.as_deref().unwrap_or_default();
@@ -802,6 +871,7 @@ pub(super) fn client_transport(
                     tls: tls.is_some(),
                     mode: H2Mode::Grpc(options),
                 }),
+                None,
             ))
         }
         StreamNetwork::Xhttp => {
@@ -811,26 +881,39 @@ pub(super) fn client_transport(
                     reason: error.to_string(),
                 }
             })?;
+            let host = transport_host(transport, tls, server, tag, "xhttp")?;
+            if tls.is_some_and(|tls| tls.alpn.as_deref().is_some_and(is_h3_alpn)) {
+                return Ok((
+                    None,
+                    None,
+                    Some(H3ClientOptions {
+                        host,
+                        xhttp: options,
+                    }),
+                ));
+            }
             Ok((
                 None,
                 Some(H2ClientOptions {
-                    host: transport_host(transport, tls, server, tag, "xhttp")?,
+                    host,
                     path: options.path().to_owned(),
                     tls: tls.is_some(),
                     mode: H2Mode::Xhttp(options),
                 }),
+                None,
             ))
         }
     }
 }
 
 pub(super) fn transport_default_alpn(
-    ws: Option<&WsClientOptions>, h2: Option<&H2ClientOptions>,
+    ws: Option<&WsClientOptions>, h2: Option<&H2ClientOptions>, h3: Option<&H3ClientOptions>,
 ) -> Option<&'static str> {
-    match (ws, h2) {
-        (_, Some(_)) => Some("h2"),
-        (Some(_), None) => Some("http/1.1"),
-        (None, None) => None,
+    match (ws, h2, h3) {
+        (_, _, Some(_)) => Some("h3"),
+        (_, Some(_), None) => Some("h2"),
+        (Some(_), None, None) => Some("http/1.1"),
+        (None, None, None) => None,
     }
 }
 

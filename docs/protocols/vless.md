@@ -169,8 +169,8 @@ with `mux`.
   `transport` object; there are no arbitrary WS headers, early-data (`?ed=`),
   heartbeat, h2c, gRPC compression, custom metadata, or HTTP/2 WebSocket
   options. gRPC supports gun mode only; `multiMode`/`TunMulti` is P3-13. XHTTP
-  supports `stream-one` only; h3, `stream-up`, and `packet-up` are P3-14
-  through P3-16, and XMUX is P3-17.
+  supports `stream-one` only; `stream-up` and `packet-up` are P3-15/P3-16, and
+  XMUX is P3-17.
 - HTTP/2 outbound pooling is fixed at four connections, 16 streams per
   connection, and 64 streams in flight. There is no idle-close timer; a
   connection error fails every stream on that connection, and the next dial
@@ -189,18 +189,21 @@ with `mux`.
 XHTTP (formerly SplitHTTP) is Xray's HTTP-carried transport. Current Xray
 releases removed their HTTP/2 transport in favour of XHTTP, so XHTTP is the
 compatibility transport for current Xray peers. P3-6 implements `stream-one`
-over TLS + HTTP/2 under ADR-0039; `h3` is P3-14 under ADR-0040,
-`stream-up` is P3-15, `packet-up` is P3-16, and XMUX is P3-17. None of the
-follow-ups is a Phase 3 gate item.
+over TLS + HTTP/2 under ADR-0039; P3-14 implements `stream-one` over QUIC/H3
+under ADR-0040. `stream-up` is P3-15, `packet-up` is P3-16, and XMUX is P3-17.
+None of the follow-ups is a Phase 3 gate item.
 
 Implemented scope:
 
-- `transport.network = "xhttp"` with `path` and `host`, over TLS; ALPN `h2`.
+- `transport.network = "xhttp"` with `path` and `host`, over TLS.
+- ALPN `h2` uses the HTTP/2 path; ALPN exactly `["h3"]` uses the UDP-only QUIC
+  path. Mixed `h2`/`h3` lists are rejected.
 - Stream-one only: one HTTP request/response whose bodies carry the VLESS byte
   stream, matching Xray's `stream-one` mode. There is no `mode` field.
 - The client sends `content-type: application/grpc` and a `Referer` with an
   `x_padding` value; the server validates both and answers with the SSE/CORS
-  response headers plus `x-padding`. See ADR-0039 for the exact ranges.
+  response headers plus `x-padding`. See ADR-0039 and ADR-0040 for the exact
+  ranges.
 - `path` is normalized to end with `/`; the server accepts the configured path
   with or without that trailing slash. A query is sent by the client and
   ignored when matching on the server.
@@ -208,8 +211,9 @@ Implemented scope:
   bytes. No request or response body is buffered in full.
 - Do not enable `mux: true`; Xray does not accept Mux.Cool over XHTTP, and
   configuration rejects it.
-- No h2c, XMUX, `downloadSettings`, custom headers, or h3 in P3-6. XMUX is
-  P3-17; h3 is P3-14.
+- H3 uses one QUIC connection per outbound with reconnect; XMUX and
+  multi-connection pooling are P3-17.
+- No h2c, `downloadSettings`, or custom headers. XMUX is P3-17.
 - Clean-room from the public Xray XHTTP description. Sources: Xray discussion
   4113 (2024-12-05), the Xray XHTTP documentation page, and Xray 26.11.9
   behavior. Reference results are in [`interop.md`](interop.md).

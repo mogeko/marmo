@@ -81,10 +81,10 @@ Everything else is post-1.0 work (§19):
 | HTTP CONNECT outbound | — |
 | Shadowsocks 2022 TCP/UDP | — |
 | Trojan inbound/outbound (TLS, TCP/UDP, fallback) | — |
-| VLESS inbound/outbound (TCP/TLS/WS/H2/gRPC/XHTTP, TCP/UoT/XUDP, Mux.Cool) | H3 (P3-14), gRPC multi-mode (P3-13) |
-| VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2/gRPC/XHTTP) | H3 (P3-14), gRPC multi-mode (P3-13) |
+| VLESS inbound/outbound (TCP/TLS/WS/H2/gRPC/XHTTP, TCP/UoT/XUDP, Mux.Cool) | gRPC multi-mode (P3-13), XHTTP modes/XMUX (P3-15..P3-17) |
+| VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2/gRPC/XHTTP) | gRPC multi-mode (P3-13), XHTTP modes/XMUX (P3-15..P3-17) |
 | TLS 1.3 client/server, ALPN, mTLS | `http_head` probes, jitter, backoff |
-| QUIC endpoint, stream, and datagram adapters (`quinn`) | XHTTP H3 (P3-14) |
+| QUIC endpoint, stream, and datagram adapters (`quinn`) | TUIC/Hysteria2 follow-ups (P3-7..P3-12) |
 | TUIC v5 inbound/outbound over QUIC | TUIC multi-user and connection pooling (P3-7/P3-8) |
 | Hysteria2 inbound/outbound over QUIC | Brutal parity, Salamander, multi-user, injected masquerade (P3-9..P3-12) |
 | manual/RR/random/fallback/least-latency, TCP probes, root-level H2 pooling | — |
@@ -274,8 +274,9 @@ direction per connection, 30 s idle, 256 KiB stream and 1 MiB connection
 windows, 256 KiB datagram buffers, and a 64-entry server incoming queue with a
 1 MiB total handshake buffer. TUIC implements its protocol framing in `marmo`
 over these primitives; Hysteria2 does the same. XHTTP `stream-one` is an H2
-mode under ADR-0039; its `h3` path (P3-14, ADR-0040) reuses the same QUIC
-endpoint.
+mode under ADR-0039 and an H3 mode under ADR-0040; the H3 path is a UDP-only
+QUIC listener and reuses the same QUIC endpoint with one outbound connection
+per H3 node.
 
 TUIC v5 is the first protocol over that endpoint (ADR-0036). A TUIC inbound is
 a UDP-only QUIC listener; `BoundInbound` carries either a TCP listener or a QUIC
@@ -577,8 +578,8 @@ and interop suite. `Future` means it is not part of the current release.
 | HTTP proxy | TCP | yes | no | yes | yes | supported |
 | Shadowsocks 2022 | TCP/UDP | yes | yes | yes | yes | supported |
 | Trojan | TLS | yes | yes | yes | yes | supported |
-| VLESS | TCP/TLS/WS/H2/gRPC/XHTTP | yes | yes | yes | yes | supported |
-| VMess | TCP/TLS/WS/H2/gRPC/XHTTP | yes | yes | yes | yes | supported |
+| VLESS | TCP/TLS/WS/H2/gRPC/XHTTP(H2/H3) | yes | yes | yes | yes | supported |
+| VMess | TCP/TLS/WS/H2/gRPC/XHTTP(H2/H3) | yes | yes | yes | yes | supported |
 | TUIC | QUIC | yes | yes | yes | yes | supported |
 | Hysteria2 | QUIC + TLS | yes | yes | yes | yes | supported |
 
@@ -589,24 +590,23 @@ uses HTTP/3 authentication and QUIC datagrams (ADR-0037); Brutal parity,
 Salamander, multi-user authentication, and the injected masquerade provider are
 follow-ups (P3-9..P3-12).
 
-VLESS supports TCP, simple UoT, and XUDP over TCP, TLS, WebSocket, HTTP/2, and
-gRPC, with the strict `transport` object of ADR-0016. Its inbound terminates
-full Mux.Cool for TCP and UDP sessions (ADR-0026); `mux: true` pools outbound
-TCP and UDP sessions over up to four physical connections (ADR-0027). The
-inbound serves every stream on one HTTP/2 connection under a separate stream
-budget; the outbound `H2Pool` keeps up to four connections with 16 streams each
-and 64 streams in flight, so `mux: true` nests over pooled HTTP/2 streams
-(ADR-0031). gRPC is in-tree framing over the same HTTP/2 manager, gun mode only
-(`POST /{serviceName}/Tun`, protobuf `Hunk` messages), under ADR-0038;
-`TunMulti` is P3-13. XHTTP `stream-one` over TLS + h2 is implemented under
-ADR-0039 for roadmap P3-6; it is an H2 mode and reuses the H2
-manager. `h3` (P3-14, ADR-0040), `stream-up` (P3-15), and
-`packet-up` (P3-16) are follow-ups; XMUX is P3-17. VMess implements the AEAD
-header only; legacy
-CFB is not planned. Its inbound terminates Mux.Cool for TCP and UDP sessions;
-the outbound uses direct UDP by default and `mux: true` for client-side pooling
-(ADR-0027). VMess uses the same inbound stream budget and outbound HTTP/2 pool
-as VLESS (ADR-0031).
+VLESS supports TCP, simple UoT, and XUDP over TCP, TLS, WebSocket, HTTP/2,
+gRPC, and XHTTP, with the strict `transport` object of ADR-0016. Its inbound
+terminates full Mux.Cool for TCP and UDP sessions (ADR-0026); `mux: true` pools
+outbound TCP and UDP sessions over up to four physical connections
+(ADR-0027). The inbound serves every stream on one HTTP/2 connection under a
+separate stream budget; the outbound `H2Pool` keeps up to four connections with
+16 streams each and 64 streams in flight, so `mux: true` nests over pooled
+HTTP/2 streams (ADR-0031). gRPC is in-tree framing over the same HTTP/2 manager,
+gun mode only (`POST /{serviceName}/Tun`, protobuf `Hunk` messages), under
+ADR-0038; `TunMulti` is P3-13. XHTTP `stream-one` is implemented over TLS + h2
+under ADR-0039 and over QUIC/H3 under ADR-0040. The H3 inbound is UDP-only; its
+outbound keeps one QUIC connection and reconnects after failure. `stream-up`
+(P3-15), `packet-up` (P3-16), and XMUX (P3-17) are follow-ups. VMess implements
+the AEAD header only; legacy CFB is not planned. Its inbound terminates
+Mux.Cool for TCP and UDP sessions; the outbound uses direct UDP by default and
+`mux: true` for client-side pooling (ADR-0027). VMess uses the same inbound
+stream budget and outbound HTTP/2 pool as VLESS (ADR-0031).
 
 ## 13. Dependencies and transports
 
@@ -623,7 +623,7 @@ as VLESS (ADR-0031).
 | VMess crypto | `md-5`, `sha3`, `hmac`, `chacha20poly1305` | CmdKey, SHAKE128 masks, HMAC KDF, ChaCha body |
 | QUIC | `quinn` | root endpoint, streams, datagrams; CUBIC/NewReno/BBR/Brutal approximation; default features off (ADR-0035, ADR-0036, ADR-0037) |
 | QUIC controller internals | `quinn-proto` | `RttEstimator` and controller trait for Brutal; default features off |
-| HTTP/3 auth | `h3`, `h3-quinn` | Hysteria2 HTTP/3 request/response (ADR-0037) |
+| HTTP/3 auth and XHTTP H3 | `h3`, `h3-quinn` | Hysteria2 request/response and XHTTP stream-one duplex (ADR-0037, ADR-0040) |
 | DNS (`dns` feature) | `hickory-resolver` | UDP, TCP, DoT, DoH, TTL cache |
 | Config | `serde`, `serde_json`, `serde_path_to_error` | strict parsing, path-aware errors |
 | Errors | `thiserror` | typed errors; `anyhow` only in examples/tests |
@@ -932,6 +932,10 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
 - Hysteria2 tests cover HTTP/3 auth success and failure, static masquerade,
   TCP, UDP, fragmentation, and config validation. The Hysteria2 codec has a
   fuzz target; reference interop is recorded in `docs/protocols/interop.md`.
+- XHTTP H2 and H3 tests cover stream-one echo, half-close, concurrent streams,
+  large payloads, missing/oversized padding, bad request metadata, ALPN
+  selection, and reference interop. H3 carriage is upstream; path and padding
+  boundaries are unit and property tested.
 - `proptest` covers config, endpoint, and routing boundaries.
   `cargo-fuzz` covers every `marmo-proto` decoder, including Mux.Cool metadata
   (nightly only); the Mux.Cool frame reader is covered by unit tests rather
@@ -958,8 +962,8 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
 - The library does not install a tracing subscriber and has no `tracing`
   dependency. Per-connection spans and structured logs are planned as P5-4.
 - Counters currently cover accepted/active/rejected/closed connections,
-  task panics, HTTP/2 stream accepted/active/rejected/closed, bytes per
-  direction, handshake and relay timeouts, UDP sessions, health
+  task panics, HTTP/2 and HTTP/3 stream accepted/active/rejected/closed, bytes
+  per direction, handshake and relay timeouts, UDP sessions, health
   probes/failures, DNS queries/cache hits/fallbacks/failures, and TUIC and
   Hysteria2 stream/UDP-session counters. Rule-hit and dropped-datagram counters
   are planned with P5-4.
@@ -1013,7 +1017,7 @@ The current release line is `0.0.4`. The dependency-ordered work list is in
 | --- | --- |
 | QUIC, TUIC, Hysteria2 | `quinn` |
 | gRPC transport | `h2` (in-tree framing, gun mode; P3-13 multi-mode) |
-| XHTTP transport | `h2`; `quinn` H3 (P3-14); XMUX (P3-17) |
+| XHTTP transport | `h2`; `quinn` H3; XMUX (P3-17) |
 | Rule sets, GEOIP/GEOSITE | injected `DomainSet`/`IpSet` |
 | Process rules | injected `ProcessResolver` |
 | `http_head` health checks, jitter, backoff | `tokio::time` |

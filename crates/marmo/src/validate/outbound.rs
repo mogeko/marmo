@@ -1,6 +1,6 @@
 //! Outbound, selector, and transport validation.
 
-use super::transport::{validate_alpn, validate_transport_shape};
+use super::transport::{is_h3_alpn, validate_alpn, validate_transport_shape};
 use super::*;
 
 pub(super) fn validate_outbounds(outbounds: &[RawOutbound]) -> Result<(), ConfigError> {
@@ -578,11 +578,11 @@ pub(super) fn validate_outbound_transport(
                 ));
             }
         }
-        StreamNetwork::H2 | StreamNetwork::Grpc | StreamNetwork::Xhttp => {
+        StreamNetwork::H2 | StreamNetwork::Grpc => {
             let tls = outbound.tls.as_ref().ok_or_else(|| {
                 fail(
                     format!("outbounds[{index}].tls"),
-                    "required for the h2/grpc/xhttp transport",
+                    "required for the h2/grpc transport",
                 )
             })?;
             if let Some(alpn) = tls.alpn.as_deref()
@@ -590,7 +590,7 @@ pub(super) fn validate_outbound_transport(
             {
                 return Err(fail(
                     format!("outbounds[{index}].tls.alpn"),
-                    "must contain 'h2' for the h2/grpc/xhttp transport",
+                    "must contain 'h2' for the h2/grpc transport",
                 ));
             }
             if let Some(required) = tls.required_alpn.as_deref()
@@ -598,8 +598,50 @@ pub(super) fn validate_outbound_transport(
             {
                 return Err(fail(
                     format!("outbounds[{index}].tls.required_alpn"),
-                    "must be 'h2' for the h2/grpc/xhttp transport",
+                    "must be 'h2' for the h2/grpc transport",
                 ));
+            }
+        }
+        StreamNetwork::Xhttp => {
+            let tls = outbound.tls.as_ref().ok_or_else(|| {
+                fail(
+                    format!("outbounds[{index}].tls"),
+                    "required for the xhttp transport",
+                )
+            })?;
+            let alpn = tls.alpn.as_deref();
+            let wants_h3 = tls.required_alpn.as_deref() == Some("h3")
+                || alpn.is_some_and(|alpn| alpn.iter().any(|protocol| protocol == "h3"));
+            if wants_h3 {
+                if !alpn.is_some_and(is_h3_alpn) {
+                    return Err(fail(
+                        format!("outbounds[{index}].tls.alpn"),
+                        "h3 must be the only ALPN protocol for xhttp",
+                    ));
+                }
+                if tls.required_alpn.as_deref() != Some("h3") {
+                    return Err(fail(
+                        format!("outbounds[{index}].tls.required_alpn"),
+                        "must be 'h3' for the xhttp h3 transport",
+                    ));
+                }
+            } else {
+                if let Some(alpn) = alpn
+                    && !contains(alpn, "h2")
+                {
+                    return Err(fail(
+                        format!("outbounds[{index}].tls.alpn"),
+                        "must contain 'h2' for the xhttp transport",
+                    ));
+                }
+                if let Some(required) = tls.required_alpn.as_deref()
+                    && required != "h2"
+                {
+                    return Err(fail(
+                        format!("outbounds[{index}].tls.required_alpn"),
+                        "must be 'h2' for the xhttp transport",
+                    ));
+                }
             }
         }
         StreamNetwork::Tcp => {}
