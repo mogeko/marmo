@@ -1,12 +1,14 @@
 //! Public `Instance` lifecycle tests over loopback.
 
-use std::net::SocketAddr;
+mod support;
+
+use support::*;
+
 use std::time::Duration;
 
-use marmo::{BindError, BoundInstance, BuildError, Config, Instance, InstanceHandle, ServeError};
+use marmo::{BindError, BoundInstance, BuildError, Config, Instance};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 const DIRECT: &str = r#"{
@@ -28,39 +30,6 @@ const REJECT: &str = r#"{
   "route": { "final": "reject" }
 }"#;
 
-async fn echo_server() -> (SocketAddr, JoinHandle<()>) {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
-    let address = listener.local_addr().expect("addr");
-    let task = tokio::spawn(async move {
-        loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                break;
-            };
-            tokio::spawn(async move {
-                let (mut reader, mut writer) = stream.into_split();
-                let _ = tokio::io::copy(&mut reader, &mut writer).await;
-            });
-        }
-    });
-    (address, task)
-}
-
-async fn start(
-    json: &str,
-) -> (
-    SocketAddr,
-    InstanceHandle,
-    JoinHandle<Result<(), ServeError>>,
-) {
-    let config = Config::from_json(json).expect("config");
-    let instance = Instance::builder(config).build().expect("build");
-    let bound = instance.bind().await.expect("bind");
-    let address = bound.local_addrs().next().expect("inbound").addr;
-    let handle = bound.handle();
-    let task = tokio::spawn(bound.serve());
-    (address, handle, task)
-}
-
 async fn start_bound(json: &str) -> BoundInstance {
     let config = Config::from_json(json).expect("config");
     Instance::builder(config)
@@ -71,77 +40,38 @@ async fn start_bound(json: &str) -> BoundInstance {
         .expect("bind")
 }
 
-async fn stop(handle: InstanceHandle, task: JoinHandle<Result<(), ServeError>>) {
-    handle.shutdown();
-    timeout(Duration::from_secs(2), task)
-        .await
-        .expect("serve timeout")
-        .expect("join")
-        .expect("serve");
-}
-
-async fn wait_until<F: Fn() -> bool>(condition: F, what: &str) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    while !condition() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for {what}"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
-async fn socks5_connect(client: &mut TcpStream, target: SocketAddr) -> u8 {
-    client.write_all(&[5, 1, 0]).await.expect("greeting");
-    let mut method = [0_u8; 2];
-    client.read_exact(&mut method).await.expect("method");
-    assert_eq!(method, [5, 0]);
-
-    let SocketAddr::V4(target) = target else {
-        panic!("test target must be IPv4");
-    };
-    let mut request = Vec::with_capacity(10);
-    request.extend_from_slice(&[5, 1, 0, 1]);
-    request.extend_from_slice(&target.ip().octets());
-    request.extend_from_slice(&target.port().to_be_bytes());
-    client.write_all(&request).await.expect("request");
-
-    let mut reply = [0_u8; 10];
-    client.read_exact(&mut reply).await.expect("reply");
-    assert_eq!(reply[0], 5);
-    reply[1]
-}
-
 #[tokio::test]
 async fn relays_through_socks5_connect() {
-    let (echo, echo_task) = echo_server().await;
-    let (address, handle, serve) = start(DIRECT).await;
+    let (echo, echo_task) = tcp_echo().await;
+    let instance = MarmoInstance::start(DIRECT).await;
+    let address = instance.address();
 
     let mut client = TcpStream::connect(address).await.expect("connect");
-    assert_eq!(socks5_connect(&mut client, echo).await, 0);
+    assert_eq!(socks5_connect_on(&mut client, echo).await, 0);
     client.write_all(b"hello").await.expect("write");
     let mut buffer = [0_u8; 5];
     client.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"hello");
 
-    stop(handle, serve).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn relays_on_a_multi_thread_runtime() {
-    let (echo, echo_task) = echo_server().await;
-    let (address, handle, serve) = start(DIRECT).await;
+    let (echo, echo_task) = tcp_echo().await;
+    let instance = MarmoInstance::start(DIRECT).await;
+    let address = instance.address();
 
     let mut client = TcpStream::connect(address).await.expect("connect");
-    assert_eq!(socks5_connect(&mut client, echo).await, 0);
+    assert_eq!(socks5_connect_on(&mut client, echo).await, 0);
     client.write_all(b"multi").await.expect("write");
     let mut buffer = [0_u8; 5];
     client.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"multi");
 
-    stop(handle, serve).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 #[tokio::test]
@@ -153,7 +83,9 @@ async fn silent_handshake_hits_the_absolute_deadline() {
       ],
       "route": { "final": "direct" }
     }"#;
-    let (address, handle, serve) = start(json).await;
+    let instance = MarmoInstance::start(json).await;
+    let address = instance.address();
+    let handle = instance.handle.clone();
     let mut client = TcpStream::connect(address).await.expect("connect");
     let mut buffer = [0_u8; 1];
     let result = timeout(Duration::from_secs(3), client.read(&mut buffer))
@@ -161,12 +93,12 @@ async fn silent_handshake_hits_the_absolute_deadline() {
         .expect("handshake timeout");
     assert!(matches!(result, Ok(0) | Err(_)));
     assert!(handle.metrics().timeouts_handshake >= 1);
-    stop(handle, serve).await;
+    instance.stop().await;
 }
 
 #[tokio::test]
 async fn routes_to_a_configured_outbound() {
-    let (echo, echo_task) = echo_server().await;
+    let (echo, echo_task) = tcp_echo().await;
     let json = format!(
         r#"{{
           "limits": {{ "handshake_timeout_s": 2 }},
@@ -181,37 +113,39 @@ async fn routes_to_a_configured_outbound() {
         }}"#,
         echo.port()
     );
-    let (address, handle, serve) = start(&json).await;
+    let instance = MarmoInstance::start(&json).await;
+    let address = instance.address();
 
     let mut client = TcpStream::connect(address).await.expect("connect");
-    assert_eq!(socks5_connect(&mut client, echo).await, 0);
+    assert_eq!(socks5_connect_on(&mut client, echo).await, 0);
     client.write_all(b"ok").await.expect("write");
     let mut buffer = [0_u8; 2];
     client.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"ok");
 
-    stop(handle, serve).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 #[tokio::test]
 async fn rejects_when_route_rejects() {
-    let (address, handle, serve) = start(REJECT).await;
+    let instance = MarmoInstance::start(REJECT).await;
+    let address = instance.address();
     let mut client = TcpStream::connect(address).await.expect("connect");
     assert_eq!(
-        socks5_connect(&mut client, "127.0.0.1:9".parse().expect("addr")).await,
+        socks5_connect_on(&mut client, "127.0.0.1:9".parse().expect("addr")).await,
         2
     );
 
     let mut buffer = [0_u8; 1];
     let result = timeout(Duration::from_secs(1), client.read(&mut buffer)).await;
     assert!(matches!(result, Ok(Ok(0)) | Ok(Err(_))));
-    stop(handle, serve).await;
+    instance.stop().await;
 }
 
 #[tokio::test]
 async fn idle_timeout_closes_the_relay() {
-    let (echo, echo_task) = echo_server().await;
+    let (echo, echo_task) = tcp_echo().await;
     let json = r#"{
       "limits": { "handshake_timeout_s": 2, "idle_timeout_s": 1 },
       "inbounds": [
@@ -219,10 +153,12 @@ async fn idle_timeout_closes_the_relay() {
       ],
       "route": { "final": "direct" }
     }"#;
-    let (address, handle, serve) = start(json).await;
+    let instance = MarmoInstance::start(json).await;
+    let address = instance.address();
+    let handle = instance.handle.clone();
 
     let mut client = TcpStream::connect(address).await.expect("connect");
-    assert_eq!(socks5_connect(&mut client, echo).await, 0);
+    assert_eq!(socks5_connect_on(&mut client, echo).await, 0);
     let mut buffer = [0_u8; 1];
     let result = timeout(Duration::from_secs(3), client.read(&mut buffer))
         .await
@@ -230,13 +166,13 @@ async fn idle_timeout_closes_the_relay() {
     assert!(matches!(result, Ok(0) | Err(_)));
     assert!(handle.metrics().timeouts_idle >= 1);
 
-    stop(handle, serve).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 #[tokio::test]
 async fn zero_idle_timeout_keeps_the_relay_open() {
-    let (echo, echo_task) = echo_server().await;
+    let (echo, echo_task) = tcp_echo().await;
     let json = r#"{
       "limits": { "handshake_timeout_s": 2, "idle_timeout_s": 0 },
       "inbounds": [
@@ -244,23 +180,24 @@ async fn zero_idle_timeout_keeps_the_relay_open() {
       ],
       "route": { "final": "direct" }
     }"#;
-    let (address, handle, serve) = start(json).await;
+    let instance = MarmoInstance::start(json).await;
+    let address = instance.address();
 
     let mut client = TcpStream::connect(address).await.expect("connect");
-    assert_eq!(socks5_connect(&mut client, echo).await, 0);
+    assert_eq!(socks5_connect_on(&mut client, echo).await, 0);
     tokio::time::sleep(Duration::from_millis(100)).await;
     client.write_all(b"z").await.expect("write");
     let mut buffer = [0_u8; 1];
     client.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"z");
 
-    stop(handle, serve).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 #[tokio::test]
 async fn connection_limit_rejects_extra_clients() {
-    let (echo, echo_task) = echo_server().await;
+    let (echo, echo_task) = tcp_echo().await;
     let json = r#"{
       "limits": { "max_connections": 1, "handshake_timeout_s": 2 },
       "inbounds": [
@@ -268,10 +205,12 @@ async fn connection_limit_rejects_extra_clients() {
       ],
       "route": { "final": "direct" }
     }"#;
-    let (address, handle, serve) = start(json).await;
+    let instance = MarmoInstance::start(json).await;
+    let address = instance.address();
+    let handle = instance.handle.clone();
 
     let mut first = TcpStream::connect(address).await.expect("connect");
-    assert_eq!(socks5_connect(&mut first, echo).await, 0);
+    assert_eq!(socks5_connect_on(&mut first, echo).await, 0);
     first.write_all(b"x").await.expect("write");
     let mut echo_buffer = [0_u8; 1];
     first.read_exact(&mut echo_buffer).await.expect("echo");
@@ -282,8 +221,8 @@ async fn connection_limit_rejects_extra_clients() {
     assert!(matches!(result, Ok(Err(_)) | Err(_)));
     assert_eq!(handle.metrics().connections_rejected, 1);
 
-    stop(handle, serve).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 #[tokio::test]
@@ -379,15 +318,17 @@ async fn bind_failure_rolls_back_earlier_listeners() {
 async fn shutdown_cancels_an_in_flight_relay() {
     let target = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
     let target_address = target.local_addr().expect("addr");
-    let target_task = tokio::spawn(async move {
+    let target_task = TestTask::spawn("target", async move {
         let (mut stream, _) = target.accept().await.expect("accept");
         let mut buffer = [0_u8; 1];
         let _ = stream.read(&mut buffer).await;
     });
 
-    let (address, handle, serve) = start(DIRECT).await;
+    let instance = MarmoInstance::start(DIRECT).await;
+    let address = instance.address();
+    let handle = instance.handle.clone();
     let mut client = TcpStream::connect(address).await.expect("connect");
-    assert_eq!(socks5_connect(&mut client, target_address).await, 0);
+    assert_eq!(socks5_connect_on(&mut client, target_address).await, 0);
     handle.shutdown();
 
     let mut buffer = [0_u8; 1];
@@ -397,14 +338,14 @@ async fn shutdown_cancels_an_in_flight_relay() {
     assert!(matches!(result, Ok(0) | Err(_)));
 
     let metrics = handle.clone();
-    stop(handle, serve).await;
-    target_task.await.expect("target task");
+    instance.stop().await;
+    target_task.finish().await.expect("target task");
     assert_eq!(metrics.metrics().connections_active, 0);
 }
 
 #[tokio::test]
 async fn connection_permit_is_released_after_close() {
-    let (echo, echo_task) = echo_server().await;
+    let (echo, echo_task) = tcp_echo().await;
     let json = r#"{
       "limits": { "max_connections": 1, "handshake_timeout_s": 2 },
       "inbounds": [
@@ -412,10 +353,12 @@ async fn connection_permit_is_released_after_close() {
       ],
       "route": { "final": "direct" }
     }"#;
-    let (address, handle, serve) = start(json).await;
+    let instance = MarmoInstance::start(json).await;
+    let address = instance.address();
+    let handle = instance.handle.clone();
 
     let mut first = TcpStream::connect(address).await.expect("connect");
-    assert_eq!(socks5_connect(&mut first, echo).await, 0);
+    assert_eq!(socks5_connect_on(&mut first, echo).await, 0);
     first.write_all(b"x").await.expect("write");
     let mut byte = [0_u8; 1];
     first.read_exact(&mut byte).await.expect("echo");
@@ -429,12 +372,12 @@ async fn connection_permit_is_released_after_close() {
     .await;
 
     let mut second = TcpStream::connect(address).await.expect("connect");
-    assert_eq!(socks5_connect(&mut second, echo).await, 0);
+    assert_eq!(socks5_connect_on(&mut second, echo).await, 0);
     second.write_all(b"y").await.expect("write");
     second.read_exact(&mut byte).await.expect("echo");
 
-    stop(handle, serve).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 #[tokio::test]
@@ -446,7 +389,9 @@ async fn zero_max_connections_rejects_every_client() {
       ],
       "route": { "final": "direct" }
     }"#;
-    let (address, handle, serve) = start(json).await;
+    let instance = MarmoInstance::start(json).await;
+    let address = instance.address();
+    let handle = instance.handle.clone();
 
     let mut client = TcpStream::connect(address).await.expect("connect");
     let mut buffer = [0_u8; 1];
@@ -456,13 +401,14 @@ async fn zero_max_connections_rejects_every_client() {
     let metrics = handle.metrics();
     assert_eq!(metrics.connections_accepted, 0);
     assert_eq!(metrics.connections_rejected, 1);
-    stop(handle, serve).await;
+    instance.stop().await;
 }
 
 #[tokio::test]
 async fn shutdown_stops_the_listener() {
-    let (address, handle, serve) = start(DIRECT).await;
-    stop(handle, serve).await;
+    let instance = MarmoInstance::start(DIRECT).await;
+    let address = instance.address();
+    instance.stop().await;
     assert!(TcpStream::connect(address).await.is_err());
 }
 
@@ -503,10 +449,10 @@ async fn builds_selector_outbounds() {
 
 #[tokio::test]
 async fn selector_falls_back_after_a_dead_node() {
-    let (echo, echo_task) = echo_server().await;
+    let (echo, echo_task) = tcp_echo().await;
     let dead = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
     let dead_address = dead.local_addr().expect("addr");
-    let dead_task = tokio::spawn(async move {
+    let dead_task = TestTask::spawn("dead target", async move {
         let _ = dead.accept().await;
     });
     let json = format!(
@@ -525,10 +471,12 @@ async fn selector_falls_back_after_a_dead_node() {
         }}"#,
         dead_address.port()
     );
-    let (address, handle, serve) = start(&json).await;
+    let instance = MarmoInstance::start(&json).await;
+    let address = instance.address();
+    let handle = instance.handle.clone();
 
     let mut client = TcpStream::connect(address).await.expect("connect");
-    assert_eq!(socks5_connect(&mut client, echo).await, 0);
+    assert_eq!(socks5_connect_on(&mut client, echo).await, 0);
     client.write_all(b"fallback").await.expect("write");
     let mut buffer = [0_u8; 8];
     client.read_exact(&mut buffer).await.expect("read");
@@ -546,20 +494,20 @@ async fn selector_falls_back_after_a_dead_node() {
         "relay metrics",
     )
     .await;
-    stop(handle, serve).await;
+    instance.stop().await;
     let snapshot = metrics.metrics();
     assert!(snapshot.connections_accepted >= 1);
     assert_eq!(snapshot.connections_active, 0);
     assert_eq!(snapshot.connections_rejected, 0);
     assert!(snapshot.bytes_client_to_remote >= 8);
     assert!(snapshot.bytes_remote_to_client >= 8);
-    dead_task.abort();
-    echo_task.abort();
+    dead_task.shutdown().await;
+    echo_task.shutdown().await;
 }
 
 #[tokio::test]
 async fn selector_health_probes_run_and_update_metrics() {
-    let (echo, echo_task) = echo_server().await;
+    let (echo, echo_task) = tcp_echo().await;
     let json = format!(
         r#"{{
           "limits": {{ "handshake_timeout_s": 2, "idle_timeout_s": 5 }},
@@ -576,20 +524,22 @@ async fn selector_health_probes_run_and_update_metrics() {
         }}"#,
         echo.port()
     );
-    let (address, handle, serve) = start(&json).await;
+    let instance = MarmoInstance::start(&json).await;
+    let address = instance.address();
+    let handle = instance.handle.clone();
     let metrics = handle.clone();
     wait_until(|| metrics.metrics().health_probes >= 1, "health probe").await;
     assert_eq!(metrics.metrics().health_failures, 0);
 
     let mut client = TcpStream::connect(address).await.expect("connect");
-    assert_eq!(socks5_connect(&mut client, echo).await, 0);
+    assert_eq!(socks5_connect_on(&mut client, echo).await, 0);
     client.write_all(b"h").await.expect("write");
     let mut buffer = [0_u8; 1];
     client.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"h");
 
-    stop(handle, serve).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 struct EmptyDomains;

@@ -1,14 +1,12 @@
 //! HTTP/1 and SOCKS5 interop against curl.
 //!
 //! Ignored by default; CI has no reference binary. Run with:
-//! `cargo test -p marmo --test curl_interop -- --ignored --nocapture`.
+//! `cargo test -p marmo --test interop curl:: -- --ignored --nocapture`.
 //! Override the binary with `MARMO_CURL_BIN`.
-
-mod support;
 
 use std::net::SocketAddr;
 
-use support::*;
+use crate::support::*;
 
 fn http_inbound() -> &'static str {
     r#"{
@@ -74,37 +72,40 @@ fn curl_args(proxy: SocketAddr, target: SocketAddr, mode: &str) -> Vec<String> {
 #[ignore = "requires a local curl binary"]
 async fn curl_forward_proxy() {
     let (target, target_task) = http_server("curl forward").await;
-    let (proxy, handle, serve) = start_marmo(http_inbound()).await;
+    let instance = MarmoInstance::start(http_inbound()).await;
+    let proxy = instance.address();
 
     let body = curl(curl_args(proxy, target, "forward")).await;
 
     assert_eq!(body, "curl forward");
-    stop_marmo(handle, serve).await;
-    target_task.abort();
+    instance.stop().await;
+    target_task.shutdown().await;
 }
 
 #[tokio::test]
 #[ignore = "requires a local curl binary"]
 async fn curl_connect_tunnel() {
     let (target, target_task) = http_server("curl connect").await;
-    let (proxy, handle, serve) = start_marmo(http_inbound()).await;
+    let instance = MarmoInstance::start(http_inbound()).await;
+    let proxy = instance.address();
 
     let body = curl(curl_args(proxy, target, "connect")).await;
 
     assert_eq!(body, "curl connect");
-    stop_marmo(handle, serve).await;
-    target_task.abort();
+    instance.stop().await;
+    target_task.shutdown().await;
 }
 
 #[tokio::test]
 #[ignore = "requires a local curl binary"]
 async fn curl_socks5_connect() {
     let (target, target_task) = http_server("curl socks5").await;
-    let (proxy, handle, serve) = start_marmo(socks_inbound()).await;
+    let instance = MarmoInstance::start(socks_inbound()).await;
+    let proxy = instance.address();
 
     let body = curl(curl_args(proxy, target, "socks5")).await;
 
     assert_eq!(body, "curl socks5");
-    stop_marmo(handle, serve).await;
-    target_task.abort();
+    instance.stop().await;
+    target_task.shutdown().await;
 }

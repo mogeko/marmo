@@ -1,82 +1,21 @@
 //! Sniffing tests: routing on the sniffed domain and byte-exact replay.
 
+mod support;
+
+use support::*;
+
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use marmo::{Config, Instance, InstanceHandle, ServeError};
 use marmo_transport::Layer;
 use marmo_transport::tls::{TlsClient, TlsClientOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::task::JoinHandle;
+use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 const SERVER_CERT: &str = include_str!("../../marmo-transport/tests/fixtures/tls/server.pem");
 const SERVER_KEY: &str = include_str!("../../marmo-transport/tests/fixtures/tls/server.key");
 const UUID: &str = "00112233-4455-6677-8899-aabbccddeeff";
-
-async fn echo_server() -> (SocketAddr, JoinHandle<()>) {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
-    let address = listener.local_addr().expect("addr");
-    let task = tokio::spawn(async move {
-        loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                break;
-            };
-            tokio::spawn(async move {
-                let (mut reader, mut writer) = stream.into_split();
-                let _ = tokio::io::copy(&mut reader, &mut writer).await;
-            });
-        }
-    });
-    (address, task)
-}
-
-async fn start(
-    json: &str,
-) -> (
-    SocketAddr,
-    InstanceHandle,
-    JoinHandle<Result<(), ServeError>>,
-) {
-    let config = Config::from_json(json).expect("config");
-    let instance = Instance::builder(config).build().expect("build");
-    let bound = instance.bind().await.expect("bind");
-    let address = bound.local_addrs().next().expect("inbound").addr;
-    let handle = bound.handle();
-    let task = tokio::spawn(bound.serve());
-    (address, handle, task)
-}
-
-async fn stop(handle: InstanceHandle, task: JoinHandle<Result<(), ServeError>>) {
-    handle.shutdown();
-    timeout(Duration::from_secs(2), task)
-        .await
-        .expect("serve timeout")
-        .expect("join")
-        .expect("serve");
-}
-
-async fn socks5_connect(client: &mut TcpStream, target: SocketAddr) -> u8 {
-    client.write_all(&[5, 1, 0]).await.expect("greeting");
-    let mut method = [0_u8; 2];
-    client.read_exact(&mut method).await.expect("method");
-    assert_eq!(method, [5, 0]);
-
-    let SocketAddr::V4(target) = target else {
-        panic!("test target must be IPv4");
-    };
-    let mut request = Vec::with_capacity(10);
-    request.extend_from_slice(&[5, 1, 0, 1]);
-    request.extend_from_slice(&target.ip().octets());
-    request.extend_from_slice(&target.port().to_be_bytes());
-    client.write_all(&request).await.expect("request");
-
-    let mut reply = [0_u8; 10];
-    client.read_exact(&mut reply).await.expect("reply");
-    assert_eq!(reply[0], 5);
-    reply[1]
-}
 
 async fn read_head(stream: &mut TcpStream) -> Vec<u8> {
     let mut head = Vec::with_capacity(256);
@@ -217,81 +156,86 @@ fn h2_request(authority: &str) -> Vec<u8> {
 
 #[tokio::test]
 async fn replays_unrecognised_bytes_unchanged() {
-    let (echo, echo_task) = echo_server().await;
-    let (address, handle, serve) = start(&socks_config(r#"{ "enabled": true }"#)).await;
+    let (echo, echo_task) = tcp_echo().await;
+    let instance = MarmoInstance::start(&socks_config(r#"{ "enabled": true }"#)).await;
+    let address = instance.address();
 
     let mut client = TcpStream::connect(address).await.expect("connect");
-    assert_eq!(socks5_connect(&mut client, echo).await, 0);
+    assert_eq!(socks5_connect_on(&mut client, echo).await, 0);
     expect_echo(&mut client, b"hello").await;
 
-    stop(handle, serve).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 #[tokio::test]
 async fn routes_on_tls_server_name() {
-    let (echo, echo_task) = echo_server().await;
-    let (address, handle, serve) = start(&socks_config(r#"{ "enabled": true }"#)).await;
+    let (echo, echo_task) = tcp_echo().await;
+    let instance = MarmoInstance::start(&socks_config(r#"{ "enabled": true }"#)).await;
+    let address = instance.address();
 
     let hello = client_hello("blocked.test");
     let mut client = TcpStream::connect(address).await.expect("connect");
-    assert_eq!(socks5_connect(&mut client, echo).await, 0);
+    assert_eq!(socks5_connect_on(&mut client, echo).await, 0);
     client.write_all(&hello).await.expect("hello");
     expect_closed(&mut client).await;
 
     let hello = client_hello("allowed.test");
     let mut client = TcpStream::connect(address).await.expect("connect");
-    assert_eq!(socks5_connect(&mut client, echo).await, 0);
+    assert_eq!(socks5_connect_on(&mut client, echo).await, 0);
     expect_echo(&mut client, &hello).await;
 
-    stop(handle, serve).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 #[tokio::test]
 async fn routes_on_http_host() {
-    let (echo, echo_task) = echo_server().await;
-    let (address, handle, serve) = start(&socks_config(r#"{ "enabled": true }"#)).await;
+    let (echo, echo_task) = tcp_echo().await;
+    let instance = MarmoInstance::start(&socks_config(r#"{ "enabled": true }"#)).await;
+    let address = instance.address();
 
     let blocked = b"GET / HTTP/1.1\r\nHost: blocked.test\r\n\r\n";
     let mut client = TcpStream::connect(address).await.expect("connect");
-    assert_eq!(socks5_connect(&mut client, echo).await, 0);
+    assert_eq!(socks5_connect_on(&mut client, echo).await, 0);
     client.write_all(blocked).await.expect("request");
     expect_closed(&mut client).await;
 
     let allowed = b"GET / HTTP/1.1\r\nHost: allowed.test\r\n\r\n";
     let mut client = TcpStream::connect(address).await.expect("connect");
-    assert_eq!(socks5_connect(&mut client, echo).await, 0);
+    assert_eq!(socks5_connect_on(&mut client, echo).await, 0);
     expect_echo(&mut client, allowed).await;
 
-    stop(handle, serve).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 #[tokio::test]
 async fn routes_on_http2_authority() {
-    let (echo, echo_task) = echo_server().await;
-    let (address, handle, serve) = start(&socks_config(r#"{ "enabled": true }"#)).await;
+    let (echo, echo_task) = tcp_echo().await;
+    let instance = MarmoInstance::start(&socks_config(r#"{ "enabled": true }"#)).await;
+    let address = instance.address();
 
     let blocked = h2_request("blocked.test");
     let mut client = TcpStream::connect(address).await.expect("connect");
-    assert_eq!(socks5_connect(&mut client, echo).await, 0);
+    assert_eq!(socks5_connect_on(&mut client, echo).await, 0);
     client.write_all(&blocked).await.expect("request");
     expect_closed(&mut client).await;
 
     let allowed = h2_request("allowed.test");
     let mut client = TcpStream::connect(address).await.expect("connect");
-    assert_eq!(socks5_connect(&mut client, echo).await, 0);
+    assert_eq!(socks5_connect_on(&mut client, echo).await, 0);
     expect_echo(&mut client, &allowed).await;
 
-    stop(handle, serve).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 #[tokio::test]
 async fn http_connect_sniffs_after_the_tunnel_reply() {
-    let (echo, echo_task) = echo_server().await;
-    let (address, handle, serve) = start(&http_config(r#"{ "enabled": true }"#)).await;
+    let (echo, echo_task) = tcp_echo().await;
+    let instance = MarmoInstance::start(&http_config(r#"{ "enabled": true }"#)).await;
+    let address = instance.address();
 
     let mut client = TcpStream::connect(address).await.expect("connect");
     let request = format!(
@@ -329,8 +273,8 @@ async fn http_connect_sniffs_after_the_tunnel_reply() {
     let allowed = b"GET / HTTP/1.1\r\nHost: allowed.test\r\n\r\n";
     expect_echo(&mut client, allowed).await;
 
-    stop(handle, serve).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 fn vless_config() -> String {
@@ -361,8 +305,9 @@ fn vless_config() -> String {
 
 #[tokio::test]
 async fn vless_pipelined_bytes_are_sniffed_and_replayed() {
-    let (echo, echo_task) = echo_server().await;
-    let (address, handle, serve) = start(&vless_config()).await;
+    let (echo, echo_task) = tcp_echo().await;
+    let instance = MarmoInstance::start(&vless_config()).await;
+    let address = instance.address();
 
     let uuid = marmo_proto::vless::Uuid::parse(UUID).expect("uuid");
     let target = marmo::Endpoint::from(echo);
@@ -397,8 +342,8 @@ async fn vless_pipelined_bytes_are_sniffed_and_replayed() {
     client.read_exact(&mut echoed).await.expect("echo");
     assert_eq!(echoed, allowed);
 
-    stop(handle, serve).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 async fn vless_client(address: SocketAddr) -> marmo_transport::BoxStream {
@@ -418,8 +363,8 @@ async fn vless_client(address: SocketAddr) -> marmo_transport::BoxStream {
 
 #[tokio::test]
 async fn inbound_domain_overrides_sniffing() {
-    let (echo, echo_task) = echo_server().await;
-    let (address, handle, serve) = start(
+    let (echo, echo_task) = tcp_echo().await;
+    let instance = MarmoInstance::start(
         r#"{
           "limits": { "handshake_timeout_s": 2 },
           "inbounds": [
@@ -439,6 +384,7 @@ async fn inbound_domain_overrides_sniffing() {
         }"#,
     )
     .await;
+    let address = instance.address();
 
     let target = marmo::Endpoint::from_domain("localhost", echo.port()).expect("endpoint");
     let mut client = TcpStream::connect(address).await.expect("connect");
@@ -455,6 +401,6 @@ async fn inbound_domain_overrides_sniffing() {
     client.read_exact(&mut reply).await.expect("reply");
     assert_ne!(reply[1], 0, "inbound domain should have been rejected");
 
-    stop(handle, serve).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
 }

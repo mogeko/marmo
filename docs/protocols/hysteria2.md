@@ -114,4 +114,4 @@ content.
 Loopback tests cover HTTP/3 auth success and failure, static masquerade, TCP,
 UDP, and fragmentation. Reference interop is recorded in
 [`interop.md`](interop.md); the ignored harness is
-`crates/marmo/tests/hysteria2_interop.rs` and is not a CI job.
+`crates/marmo/tests/interop/hysteria2.rs` and is not a CI job.

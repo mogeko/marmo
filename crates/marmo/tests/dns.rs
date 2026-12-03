@@ -5,6 +5,10 @@
 
 #![cfg(feature = "dns")]
 
+mod support;
+
+use support::*;
+
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -12,11 +16,10 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use marmo::dns::{DnsAnswer, DnsError, DnsFuture, DnsResolver};
-use marmo::{Config, Instance, InstanceHandle, ServeError};
+use marmo::{Config, Instance};
 use marmo_transport::tls::{ClientAuth, TlsServer, TlsServerOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
-use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 const SERVER_CERT: &str = include_str!("../../marmo-transport/tests/fixtures/tls/server.pem");
@@ -33,7 +36,7 @@ enum DnsBehavior {
 struct DnsFixture {
     address: SocketAddr,
     queries: Arc<AtomicUsize>,
-    task: JoinHandle<()>,
+    _task: TestTask,
 }
 
 impl DnsFixture {
@@ -42,18 +45,12 @@ impl DnsFixture {
     }
 }
 
-impl Drop for DnsFixture {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
 async fn start_dns(behavior: DnsBehavior) -> DnsFixture {
     let socket = UdpSocket::bind(("127.0.0.1", 0)).await.expect("dns bind");
     let address = socket.local_addr().expect("dns addr");
     let queries = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&queries);
-    let task = tokio::spawn(async move {
+    let task = TestTask::spawn("dns fixture", async move {
         let mut buffer = [0_u8; 4096];
         loop {
             let Ok((length, peer)) = socket.recv_from(&mut buffer).await else {
@@ -68,7 +65,7 @@ async fn start_dns(behavior: DnsBehavior) -> DnsFixture {
     DnsFixture {
         address,
         queries,
-        task,
+        _task: task,
     }
 }
 
@@ -117,7 +114,7 @@ fn question(query: &[u8]) -> Option<(usize, u16)> {
     Some((index + 4, qtype))
 }
 
-async fn start_dot(behavior: DnsBehavior) -> (SocketAddr, JoinHandle<()>) {
+async fn start_dot(behavior: DnsBehavior) -> (SocketAddr, TestTask) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("dot bind");
     let address = listener.local_addr().expect("dot addr");
     let alpn: Vec<String> = Vec::new();
@@ -132,7 +129,7 @@ async fn start_dot(behavior: DnsBehavior) -> (SocketAddr, JoinHandle<()>) {
         })
         .expect("dot tls"),
     );
-    let task = tokio::spawn(async move {
+    let task = TestTask::spawn("dns fixture", async move {
         loop {
             let Ok((stream, _)) = listener.accept().await else {
                 break;
@@ -171,7 +168,7 @@ async fn start_dot(behavior: DnsBehavior) -> (SocketAddr, JoinHandle<()>) {
     (address, task)
 }
 
-async fn start_doh(behavior: DnsBehavior) -> (SocketAddr, JoinHandle<()>) {
+async fn start_doh(behavior: DnsBehavior) -> (SocketAddr, TestTask) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("doh bind");
     let address = listener.local_addr().expect("doh addr");
     let alpn = vec!["h2".to_owned()];
@@ -186,7 +183,7 @@ async fn start_doh(behavior: DnsBehavior) -> (SocketAddr, JoinHandle<()>) {
         })
         .expect("doh tls"),
     );
-    let task = tokio::spawn(async move {
+    let task = TestTask::spawn("dns fixture", async move {
         loop {
             let Ok((stream, _)) = listener.accept().await else {
                 break;
@@ -233,48 +230,12 @@ async fn start_doh(behavior: DnsBehavior) -> (SocketAddr, JoinHandle<()>) {
     (address, task)
 }
 
-async fn start_echo() -> (SocketAddr, JoinHandle<()>) {
-    let listener = TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .expect("echo bind");
-    let address = listener.local_addr().expect("echo addr");
-    let task = tokio::spawn(async move {
-        loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                break;
-            };
-            tokio::spawn(async move {
-                let (mut reader, mut writer) = stream.into_split();
-                let _ = tokio::io::copy(&mut reader, &mut writer).await;
-            });
-        }
-    });
-    (address, task)
-}
-
-async fn start_udp_echo() -> (SocketAddr, JoinHandle<()>) {
-    let socket = UdpSocket::bind(("127.0.0.1", 0))
-        .await
-        .expect("udp echo bind");
-    let address = socket.local_addr().expect("udp echo addr");
-    let task = tokio::spawn(async move {
-        let mut buffer = [0_u8; 65_535];
-        loop {
-            let Ok((length, source)) = socket.recv_from(&mut buffer).await else {
-                break;
-            };
-            let _ = socket.send_to(&buffer[..length], source).await;
-        }
-    });
-    (address, task)
-}
-
-async fn start_connect_proxy() -> (SocketAddr, JoinHandle<()>) {
+async fn start_connect_proxy() -> (SocketAddr, TestTask) {
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .await
         .expect("proxy bind");
     let address = listener.local_addr().expect("proxy addr");
-    let task = tokio::spawn(async move {
+    let task = TestTask::spawn("dns fixture", async move {
         loop {
             let Ok((stream, _)) = listener.accept().await else {
                 break;
@@ -326,76 +287,6 @@ async fn read_connect_target(stream: &mut TcpStream) -> Option<String> {
     parts.next().map(str::to_owned)
 }
 
-async fn start(
-    json: &str,
-) -> (
-    SocketAddr,
-    InstanceHandle,
-    JoinHandle<Result<(), ServeError>>,
-) {
-    let config = Config::from_json(json).expect("config");
-    let bound = Instance::builder(config)
-        .build()
-        .expect("build")
-        .bind()
-        .await
-        .expect("bind");
-    let address = bound.local_addrs().next().expect("inbound").addr;
-    let handle = bound.handle();
-    let task = tokio::spawn(bound.serve());
-    (address, handle, task)
-}
-
-async fn stop(handle: InstanceHandle, task: JoinHandle<Result<(), ServeError>>) {
-    handle.shutdown();
-    timeout(Duration::from_secs(2), task)
-        .await
-        .expect("serve timeout")
-        .expect("join")
-        .expect("serve");
-}
-
-async fn socks5_connect(client: &mut TcpStream, target: &str) -> u8 {
-    client.write_all(&[5, 1, 0]).await.expect("greeting");
-    let mut method = [0_u8; 2];
-    client.read_exact(&mut method).await.expect("method");
-    assert_eq!(method, [5, 0]);
-
-    let (domain, port) = target.rsplit_once(':').expect("target");
-    let port: u16 = port.parse().expect("port");
-    let mut request = Vec::with_capacity(7 + domain.len());
-    request.extend_from_slice(&[5, 1, 0, 3]);
-    request.push(u8::try_from(domain.len()).expect("domain length"));
-    request.extend_from_slice(domain.as_bytes());
-    request.extend_from_slice(&port.to_be_bytes());
-    client.write_all(&request).await.expect("request");
-
-    let mut head = [0_u8; 4];
-    client.read_exact(&mut head).await.expect("reply head");
-    assert_eq!(head[0], 5);
-    let skip = match head[3] {
-        1 => 6,
-        4 => 18,
-        3 => {
-            let mut length = [0_u8; 1];
-            client.read_exact(&mut length).await.expect("reply length");
-            usize::from(length[0]) + 2
-        }
-        other => panic!("unexpected address type {other}"),
-    };
-    let mut rest = vec![0_u8; skip];
-    client.read_exact(&mut rest).await.expect("reply address");
-    head[1]
-}
-
-fn udp_packet(domain: &str, port: u16, payload: &[u8]) -> Vec<u8> {
-    let mut packet = vec![0, 0, 0, 3, u8::try_from(domain.len()).expect("domain")];
-    packet.extend_from_slice(domain.as_bytes());
-    packet.extend_from_slice(&port.to_be_bytes());
-    packet.extend_from_slice(payload);
-    packet
-}
-
 async fn read_reply_address(control: &mut TcpStream) -> SocketAddr {
     let mut head = [0_u8; 4];
     control.read_exact(&mut head).await.expect("reply head");
@@ -436,13 +327,15 @@ fn direct_config(dns: &str) -> String {
 #[tokio::test]
 async fn tcp_dials_use_the_cache_and_expire() {
     let dns = start_dns(DnsBehavior::Answer(Ipv4Addr::LOCALHOST, 1)).await;
-    let (echo, echo_task) = start_echo().await;
+    let (echo, echo_task) = tcp_echo().await;
     let config = direct_config(&dns_config(dns.address));
-    let (address, handle, serve) = start(&config).await;
+    let instance = MarmoInstance::start(&config).await;
+    let address = instance.address();
+    let handle = instance.handle.clone();
 
     let target = format!("cache.test:{}", echo.port());
     let mut client = TcpStream::connect(address).await.expect("socks");
-    assert_eq!(socks5_connect(&mut client, &target).await, 0);
+    assert_eq!(socks5_connect_host_on(&mut client, &target).await, 0);
     client.write_all(b"one").await.expect("write");
     let mut buffer = [0_u8; 3];
     client.read_exact(&mut buffer).await.expect("read");
@@ -450,7 +343,7 @@ async fn tcp_dials_use_the_cache_and_expire() {
     let first = dns.query_count();
 
     let mut client = TcpStream::connect(address).await.expect("socks");
-    assert_eq!(socks5_connect(&mut client, &target).await, 0);
+    assert_eq!(socks5_connect_host_on(&mut client, &target).await, 0);
     client.write_all(b"two").await.expect("write");
     client.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"two");
@@ -458,7 +351,7 @@ async fn tcp_dials_use_the_cache_and_expire() {
 
     tokio::time::sleep(Duration::from_millis(1200)).await;
     let mut client = TcpStream::connect(address).await.expect("socks");
-    assert_eq!(socks5_connect(&mut client, &target).await, 0);
+    assert_eq!(socks5_connect_host_on(&mut client, &target).await, 0);
     client.write_all(b"three").await.expect("write");
     let mut buffer = [0_u8; 5];
     client.read_exact(&mut buffer).await.expect("read");
@@ -468,16 +361,17 @@ async fn tcp_dials_use_the_cache_and_expire() {
     let metrics = handle.metrics();
     assert!(metrics.dns_queries >= 2);
     assert!(metrics.dns_cache_hits >= 1);
-    stop(handle, serve).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 #[tokio::test]
 async fn udp_associate_resolves_domain_targets() {
     let dns = start_dns(DnsBehavior::Answer(Ipv4Addr::LOCALHOST, 60)).await;
-    let (echo, echo_task) = start_udp_echo().await;
+    let (echo, echo_task) = udp_echo().await;
     let config = direct_config(&dns_config(dns.address));
-    let (address, handle, serve) = start(&config).await;
+    let instance = MarmoInstance::start(&config).await;
+    let address = instance.address();
 
     let mut control = TcpStream::connect(address).await.expect("control");
     control.write_all(&[5, 1, 0]).await.expect("greeting");
@@ -490,7 +384,7 @@ async fn udp_associate_resolves_domain_targets() {
     let relay = read_reply_address(&mut control).await;
 
     let client = UdpSocket::bind(("127.0.0.1", 0)).await.expect("udp client");
-    let packet = udp_packet("udp.test", echo.port(), b"hello");
+    let packet = socks5_udp_packet_domain("udp.test", echo.port(), b"hello");
     client.send_to(&packet, relay).await.expect("send");
     let mut buffer = [0_u8; 1024];
     let (length, _) = timeout(Duration::from_secs(2), client.recv_from(&mut buffer))
@@ -499,15 +393,15 @@ async fn udp_associate_resolves_domain_targets() {
         .expect("reply");
     assert!(buffer[..length].ends_with(b"hello"));
 
-    stop(handle, serve).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 #[tokio::test]
 async fn fallback_is_used_after_a_transport_failure() {
     let primary = start_dns(DnsBehavior::ServFail).await;
     let fallback = start_dns(DnsBehavior::Answer(Ipv4Addr::LOCALHOST, 60)).await;
-    let (echo, echo_task) = start_echo().await;
+    let (echo, echo_task) = tcp_echo().await;
     let dns = format!(
         r#""dns": {{
           "servers": [{{ "protocol": "udp", "address": "{}" }}],
@@ -517,22 +411,24 @@ async fn fallback_is_used_after_a_transport_failure() {
         primary.address, fallback.address
     );
     let config = direct_config(&dns);
-    let (address, handle, serve) = start(&config).await;
+    let instance = MarmoInstance::start(&config).await;
+    let address = instance.address();
+    let handle = instance.handle.clone();
 
     let mut client = TcpStream::connect(address).await.expect("socks");
     let target = format!("fallback.test:{}", echo.port());
-    assert_eq!(socks5_connect(&mut client, &target).await, 0);
+    assert_eq!(socks5_connect_host_on(&mut client, &target).await, 0);
     assert_eq!(handle.metrics().dns_fallbacks, 1);
     assert!(fallback.query_count() > 0);
-    stop(handle, serve).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 #[tokio::test]
 async fn nxdomain_does_not_use_fallback() {
     let primary = start_dns(DnsBehavior::NxDomain).await;
     let fallback = start_dns(DnsBehavior::Answer(Ipv4Addr::LOCALHOST, 60)).await;
-    let (echo, echo_task) = start_echo().await;
+    let (echo, echo_task) = tcp_echo().await;
     let dns = format!(
         r#""dns": {{
           "servers": [{{ "protocol": "udp", "address": "{}" }}],
@@ -542,21 +438,23 @@ async fn nxdomain_does_not_use_fallback() {
         primary.address, fallback.address
     );
     let config = direct_config(&dns);
-    let (address, handle, serve) = start(&config).await;
+    let instance = MarmoInstance::start(&config).await;
+    let address = instance.address();
+    let handle = instance.handle.clone();
 
     let mut client = TcpStream::connect(address).await.expect("socks");
     let target = format!("missing.test:{}", echo.port());
-    assert_ne!(socks5_connect(&mut client, &target).await, 0);
+    assert_ne!(socks5_connect_host_on(&mut client, &target).await, 0);
     assert_eq!(fallback.query_count(), 0);
     assert_eq!(handle.metrics().dns_fallbacks, 0);
-    stop(handle, serve).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 #[tokio::test]
 async fn dot_resolver_uses_the_private_ca() {
     let (dot, dot_task) = start_dot(DnsBehavior::Answer(Ipv4Addr::LOCALHOST, 60)).await;
-    let (echo, echo_task) = start_echo().await;
+    let (echo, echo_task) = tcp_echo().await;
     let dns = format!(
         r#""dns": {{
           "servers": [{{
@@ -569,20 +467,21 @@ async fn dot_resolver_uses_the_private_ca() {
         }}"#
     );
     let config = direct_config(&dns);
-    let (address, handle, serve) = start(&config).await;
+    let instance = MarmoInstance::start(&config).await;
+    let address = instance.address();
 
     let mut client = TcpStream::connect(address).await.expect("socks");
     let target = format!("dot.test:{}", echo.port());
-    assert_eq!(socks5_connect(&mut client, &target).await, 0);
-    stop(handle, serve).await;
-    echo_task.abort();
-    dot_task.abort();
+    assert_eq!(socks5_connect_host_on(&mut client, &target).await, 0);
+    instance.stop().await;
+    echo_task.shutdown().await;
+    dot_task.shutdown().await;
 }
 
 #[tokio::test]
 async fn doh_resolver_uses_the_private_ca() {
     let (doh, doh_task) = start_doh(DnsBehavior::Answer(Ipv4Addr::LOCALHOST, 60)).await;
-    let (echo, echo_task) = start_echo().await;
+    let (echo, echo_task) = tcp_echo().await;
     let dns = format!(
         r#""dns": {{
           "servers": [{{
@@ -596,20 +495,21 @@ async fn doh_resolver_uses_the_private_ca() {
         }}"#
     );
     let config = direct_config(&dns);
-    let (address, handle, serve) = start(&config).await;
+    let instance = MarmoInstance::start(&config).await;
+    let address = instance.address();
 
     let mut client = TcpStream::connect(address).await.expect("socks");
     let target = format!("doh.test:{}", echo.port());
-    assert_eq!(socks5_connect(&mut client, &target).await, 0);
-    stop(handle, serve).await;
-    echo_task.abort();
-    doh_task.abort();
+    assert_eq!(socks5_connect_host_on(&mut client, &target).await, 0);
+    instance.stop().await;
+    echo_task.shutdown().await;
+    doh_task.shutdown().await;
 }
 
 #[tokio::test]
 async fn proxy_server_domain_uses_the_resolver() {
     let dns = start_dns(DnsBehavior::Answer(Ipv4Addr::LOCALHOST, 60)).await;
-    let (echo, echo_task) = start_echo().await;
+    let (echo, echo_task) = tcp_echo().await;
     let (proxy, proxy_task) = start_connect_proxy().await;
     let dns = dns_config(dns.address);
     let config = format!(
@@ -626,18 +526,19 @@ async fn proxy_server_domain_uses_the_resolver() {
         }}"#,
         proxy.port()
     );
-    let (address, handle, serve) = start(&config).await;
+    let instance = MarmoInstance::start(&config).await;
+    let address = instance.address();
 
     let mut client = TcpStream::connect(address).await.expect("socks");
     let target = format!("127.0.0.1:{}", echo.port());
-    assert_eq!(socks5_connect(&mut client, &target).await, 0);
+    assert_eq!(socks5_connect_host_on(&mut client, &target).await, 0);
     client.write_all(b"via-proxy").await.expect("write");
     let mut buffer = [0_u8; 9];
     client.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"via-proxy");
-    stop(handle, serve).await;
-    echo_task.abort();
-    proxy_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
+    proxy_task.shutdown().await;
 }
 
 struct FixedResolver {
@@ -659,40 +560,33 @@ impl DnsResolver for FixedResolver {
 
 #[tokio::test]
 async fn injected_resolver_uses_the_library_cache() {
-    let (echo, echo_task) = start_echo().await;
+    let (echo, echo_task) = tcp_echo().await;
     let config = direct_config(r#""dns": null"#);
-    let config = Config::from_json(&config).expect("config");
     let calls = Arc::new(AtomicUsize::new(0));
     let resolver = Arc::new(FixedResolver {
         calls: Arc::clone(&calls),
     });
-    let bound = Instance::builder(config)
-        .dns_resolver(resolver)
-        .build()
-        .expect("build")
-        .bind()
-        .await
-        .expect("bind");
-    let address = bound.local_addrs().next().expect("inbound").addr;
-    let handle = bound.handle();
-    let serve = tokio::spawn(bound.serve());
+    let instance =
+        MarmoInstance::start_with(&config, |builder| builder.dns_resolver(resolver)).await;
+    let address = instance.address();
+    let handle = instance.handle.clone();
 
     let target = format!("injected.test:{}", echo.port());
     let mut client = TcpStream::connect(address).await.expect("socks");
-    assert_eq!(socks5_connect(&mut client, &target).await, 0);
+    assert_eq!(socks5_connect_host_on(&mut client, &target).await, 0);
     client.write_all(b"one").await.expect("write");
     let mut buffer = [0_u8; 3];
     client.read_exact(&mut buffer).await.expect("read");
 
     let mut client = TcpStream::connect(address).await.expect("socks");
-    assert_eq!(socks5_connect(&mut client, &target).await, 0);
+    assert_eq!(socks5_connect_host_on(&mut client, &target).await, 0);
     client.write_all(b"two").await.expect("write");
     client.read_exact(&mut buffer).await.expect("read");
 
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(handle.metrics().dns_cache_hits >= 1);
-    stop(handle, serve).await;
-    echo_task.abort();
+    instance.stop().await;
+    echo_task.shutdown().await;
 }
 
 #[tokio::test]

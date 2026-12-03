@@ -250,8 +250,8 @@ Planned scope when it is taken up:
   `docs/security/audit.md`.
 - Reference interop: TCP/WS/H2 and UDP/XUDP were checked locally against
   Xray-core and V2Ray; the ignored harnesses are
-  `crates/marmo/tests/vless_interop.rs` (Xray) and
-  `crates/marmo/tests/v2ray_interop.rs` (V2Ray HTTP/2).
+  `crates/marmo/tests/interop/vless.rs` (Xray) and
+  `crates/marmo/tests/interop/v2ray.rs` (V2Ray HTTP/2).
 - Standalone example: `crates/marmo/examples/vless.rs` runs a TLS server over
   TCP, WebSocket, or HTTP/2 and a SOCKS5 client with simple UoT, XUDP, or
   `mux` pooling.

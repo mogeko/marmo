@@ -105,11 +105,13 @@ not implemented in this revision (Hysteria1, XHTTP, gRPC multi-mode).
   codecs; the Mux.Cool frame reader is covered by unit tests rather than a
   separate target. Corpus provenance is recorded in
   `fuzz/corpus/README.md`; CI runs a short bounded smoke for every target on
-  relevant pull requests and on manual dispatch. The SS2022 and VMess targets
-  feed raw ciphertext, so mutations mostly stop at the AEAD open; only the
-  encoder-produced seed corpus reaches post-auth parsing. Authenticated-input
-  fuzzing remains future work and is not claimed as coverage. A 24-hour soak is
-  no longer a release gate.
+  relevant pull requests and on manual dispatch. The raw SS2022 and VMess
+  targets still feed ciphertext, so mutations there mostly stop at the AEAD
+  open. The `ss2022_tcp_auth`, `ss2022_udp_auth`, and `vmess_auth` targets
+  instead seal arbitrary fuzz plaintext with fixed keys and timestamps, so the
+  post-auth address, padding, length, and chunk parsers are exercised. VMess
+  malformed authenticated header bytes remain covered by unit tests rather than
+  by a public encoder path. A 24-hour soak is no longer a release gate.
 - **VMess AEAD.** Only the AEAD header is accepted; legacy MD5/CFB and body
   None/Zero are rejected. Auth IDs are verified by AES decryption, CRC32, and a
   120-second window, then inserted into a bounded 4,096-entry replay filter.

@@ -1,171 +1,36 @@
 //! VLESS Mux.Cool interop against a local Xray client.
 //!
 //! Ignored by default: CI has no reference binary. Run with
-//! `cargo test -p marmo --test vless_interop -- --ignored --nocapture`.
+//! `cargo test -p marmo --test interop vless:: -- --ignored --nocapture`.
 
-use std::io::Write;
+use crate::support::*;
+
 use std::net::SocketAddr;
-use std::process::{Child, Command};
 use std::time::Duration;
 
-use marmo::{Config, Instance, InstanceHandle, ServeError};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
-use tokio::task::JoinHandle;
+use tokio::net::UdpSocket;
 use tokio::time::timeout;
 
-const SERVER_CERT: &str = include_str!("../../marmo-transport/tests/fixtures/tls/server.pem");
-const SERVER_KEY: &str = include_str!("../../marmo-transport/tests/fixtures/tls/server.key");
+const SERVER_CERT: &str = include_str!("../../../marmo-transport/tests/fixtures/tls/server.pem");
+const SERVER_KEY: &str = include_str!("../../../marmo-transport/tests/fixtures/tls/server.key");
 const UUID: &str = "00112233-4455-6677-8899-aabbccddeeff";
 
-struct Xray {
-    child: Child,
-    config: std::path::PathBuf,
-}
-
-impl Drop for Xray {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = std::fs::remove_file(&self.config);
-    }
-}
-
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
-    listener.local_addr().expect("addr").port()
-}
-
 #[allow(clippy::zombie_processes)]
-async fn start_xray(config: &str, port: u16) -> Xray {
-    let path = std::env::temp_dir().join(format!("marmo-vless-xray-{port}.json"));
-    let mut file = std::fs::File::create(&path).expect("config");
-    file.write_all(config.as_bytes()).expect("write");
-    drop(file);
-    let child = Command::new("xray")
-        .arg("run")
-        .arg("-c")
-        .arg(&path)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn xray");
-    let address = SocketAddr::from(([127, 0, 0, 1], port));
-    for _ in 0..100 {
-        if TcpStream::connect(address).await.is_ok() {
-            return Xray {
-                child,
-                config: path,
-            };
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("xray did not start");
-}
-
-async fn start_marmo(
-    json: &str,
-) -> (
-    SocketAddr,
-    InstanceHandle,
-    JoinHandle<Result<(), ServeError>>,
-) {
-    let config = Config::from_json(json).expect("config");
-    let instance = Instance::builder(config).build().expect("build");
-    let bound = instance.bind().await.expect("bind");
-    let address = bound.local_addrs().next().expect("inbound").addr;
-    let handle = bound.handle();
-    let task = tokio::spawn(bound.serve());
-    (address, handle, task)
-}
-
-async fn stop_marmo(handle: InstanceHandle, task: JoinHandle<Result<(), ServeError>>) {
-    handle.shutdown();
-    timeout(Duration::from_secs(2), task)
-        .await
-        .expect("serve timeout")
-        .expect("join")
-        .expect("serve");
-}
-
-async fn echo_tcp() -> (SocketAddr, JoinHandle<()>) {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
-    let address = listener.local_addr().expect("addr");
-    let task = tokio::spawn(async move {
-        while let Ok((mut stream, _)) = listener.accept().await {
-            tokio::spawn(async move {
-                let (mut reader, mut writer) = stream.split();
-                let _ = tokio::io::copy(&mut reader, &mut writer).await;
-            });
-        }
-    });
-    (address, task)
-}
-
-async fn echo_udp() -> (SocketAddr, JoinHandle<()>) {
-    let socket = UdpSocket::bind(("127.0.0.1", 0)).await.expect("bind");
-    let address = socket.local_addr().expect("addr");
-    let task = tokio::spawn(async move {
-        let mut buffer = [0_u8; 65_535];
-        while let Ok((length, peer)) = socket.recv_from(&mut buffer).await {
-            let _ = socket.send_to(&buffer[..length], peer).await;
-        }
-    });
-    (address, task)
-}
-
-async fn socks_connect(client: &mut TcpStream, target: SocketAddr) {
-    client.write_all(&[5, 1, 0]).await.expect("greeting");
-    let mut method = [0_u8; 2];
-    client.read_exact(&mut method).await.expect("method");
-    assert_eq!(method, [5, 0]);
-    let SocketAddr::V4(target) = target else {
-        panic!("ipv4 only");
-    };
-    let mut request = vec![5, 1, 0, 1];
-    request.extend_from_slice(&target.ip().octets());
-    request.extend_from_slice(&target.port().to_be_bytes());
-    client.write_all(&request).await.expect("request");
-    let mut reply = [0_u8; 10];
-    client.read_exact(&mut reply).await.expect("reply");
-    assert_eq!(reply[1], 0);
-}
-
-async fn socks_udp(client: &mut TcpStream) -> (UdpSocket, SocketAddr) {
-    client.write_all(&[5, 1, 0]).await.expect("greeting");
-    let mut method = [0_u8; 2];
-    client.read_exact(&mut method).await.expect("method");
-    client
-        .write_all(&[5, 3, 0, 1, 0, 0, 0, 0, 0, 0])
-        .await
-        .expect("associate");
-    let mut reply = [0_u8; 10];
-    client.read_exact(&mut reply).await.expect("reply");
-    assert_eq!(reply[1], 0);
-    let relay = SocketAddr::new(
-        std::net::IpAddr::V4(std::net::Ipv4Addr::new(
-            reply[4], reply[5], reply[6], reply[7],
-        )),
-        u16::from_be_bytes([reply[8], reply[9]]),
+async fn start_xray(config: &str, port: u16) -> ReferenceProcess {
+    let reference = ReferenceProcess::spawn(
+        "xray",
+        &binary("xray", "MARMO_XRAY_BIN"),
+        &["run", "-c"],
+        config,
+        "json",
     );
-    let socket = UdpSocket::bind(("127.0.0.1", 0)).await.expect("udp");
-    (socket, relay)
-}
-
-fn socks_udp_packet(target: SocketAddr, payload: &[u8]) -> Vec<u8> {
-    let SocketAddr::V4(target) = target else {
-        panic!("ipv4 only");
-    };
-    let mut packet = vec![0, 0, 0, 1];
-    packet.extend_from_slice(&target.ip().octets());
-    packet.extend_from_slice(&target.port().to_be_bytes());
-    packet.extend_from_slice(payload);
-    packet
+    wait_for_tcp(SocketAddr::from(([127, 0, 0, 1], port))).await;
+    reference
 }
 
 async fn tcp_through_socks(proxy: SocketAddr, target: SocketAddr) {
-    let mut client = TcpStream::connect(proxy).await.expect("connect");
-    socks_connect(&mut client, target).await;
+    let client = socks5_connect(proxy, target).await;
     let payload: Vec<u8> = (0..32_000).map(|index| (index % 251) as u8).collect();
     let (mut reader, mut writer) = client.into_split();
     let write = writer.write_all(&payload);
@@ -180,11 +45,11 @@ async fn tcp_through_socks(proxy: SocketAddr, target: SocketAddr) {
 }
 
 async fn udp_through_socks(proxy: SocketAddr, target: SocketAddr) {
-    let mut control = TcpStream::connect(proxy).await.expect("connect");
-    let (datagram, relay) = socks_udp(&mut control).await;
+    let (control, relay) = socks5_udp_associate(proxy).await;
+    let datagram = UdpSocket::bind(("127.0.0.1", 0)).await.expect("udp bind");
     let payload: Vec<u8> = (0..4_000).map(|index| (index % 251) as u8).collect();
     datagram
-        .send_to(&socks_udp_packet(target, &payload), relay)
+        .send_to(&socks5_udp_packet(target, &payload), relay)
         .await
         .expect("send");
     let mut reply = vec![0_u8; 65_535];
@@ -194,28 +59,6 @@ async fn udp_through_socks(proxy: SocketAddr, target: SocketAddr) {
         .expect("recv");
     assert_eq!(&reply[10..length], &payload[..]);
     drop(control);
-}
-
-fn json_string(value: &str) -> String {
-    use std::fmt::Write as _;
-
-    let mut escaped = String::with_capacity(value.len() + 2);
-    escaped.push('"');
-    for character in value.chars() {
-        match character {
-            '"' => escaped.push_str("\\\""),
-            '\\' => escaped.push_str("\\\\"),
-            '\n' => escaped.push_str("\\n"),
-            '\r' => escaped.push_str("\\r"),
-            '\t' => escaped.push_str("\\t"),
-            control if control < ' ' => {
-                let _ = write!(escaped, "\\u{:04x}", u32::from(control));
-            }
-            other => escaped.push(other),
-        }
-    }
-    escaped.push('"');
-    escaped
 }
 
 fn marmo_inbound() -> String {
@@ -269,18 +112,19 @@ fn vless_mux_interop_with_xray() {
         .build()
         .expect("runtime");
     runtime.block_on(async {
-        let (tcp_echo, tcp_task) = echo_tcp().await;
-        let (udp_echo, udp_task) = echo_udp().await;
-        let (inbound, handle, task) = start_marmo(&marmo_inbound()).await;
+        let (tcp_echo, tcp_task) = tcp_echo().await;
+        let (udp_echo, udp_task) = udp_echo().await;
+        let instance = MarmoInstance::start(&marmo_inbound()).await;
+        let inbound = instance.address();
         let socks_port = free_port();
         let xray = start_xray(&xray_client(socks_port, inbound), socks_port).await;
         let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
         tcp_through_socks(socks, tcp_echo).await;
         udp_through_socks(socks, udp_echo).await;
-        stop_marmo(handle, task).await;
+        instance.stop().await;
         drop(xray);
-        tcp_task.abort();
-        udp_task.abort();
+        tcp_task.shutdown().await;
+        udp_task.shutdown().await;
     });
 }
 
@@ -320,18 +164,19 @@ fn vless_outbound_mux_interop_with_xray() {
         .build()
         .expect("runtime");
     runtime.block_on(async {
-        let (tcp_echo, tcp_task) = echo_tcp().await;
-        let (udp_echo, udp_task) = echo_udp().await;
+        let (tcp_echo, tcp_task) = tcp_echo().await;
+        let (udp_echo, udp_task) = udp_echo().await;
         let port = free_port();
         let xray = start_xray(&xray_vless_server(port), port).await;
         let server = SocketAddr::from(([127, 0, 0, 1], port));
-        let (proxy, handle, task) = start_marmo(&marmo_mux_outbound(server)).await;
+        let instance = MarmoInstance::start(&marmo_mux_outbound(server)).await;
+        let proxy = instance.address();
         tcp_through_socks(proxy, tcp_echo).await;
         udp_through_socks(proxy, udp_echo).await;
-        stop_marmo(handle, task).await;
+        instance.stop().await;
         drop(xray);
-        tcp_task.abort();
-        udp_task.abort();
+        tcp_task.shutdown().await;
+        udp_task.shutdown().await;
     });
 }
 
@@ -435,15 +280,16 @@ fn vless_grpc_interop_with_xray_client() {
         .build()
         .expect("runtime");
     runtime.block_on(async {
-        let (tcp_echo, tcp_task) = echo_tcp().await;
-        let (inbound, handle, task) = start_marmo(&marmo_grpc_inbound()).await;
+        let (tcp_echo, tcp_task) = tcp_echo().await;
+        let instance = MarmoInstance::start(&marmo_grpc_inbound()).await;
+        let inbound = instance.address();
         let socks_port = free_port();
         let xray = start_xray(&xray_grpc_client(socks_port, inbound), socks_port).await;
         let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
         tcp_through_socks(socks, tcp_echo).await;
-        stop_marmo(handle, task).await;
+        instance.stop().await;
         drop(xray);
-        tcp_task.abort();
+        tcp_task.shutdown().await;
     });
 }
 
@@ -455,15 +301,16 @@ fn vless_grpc_outbound_interop_with_xray() {
         .build()
         .expect("runtime");
     runtime.block_on(async {
-        let (tcp_echo, tcp_task) = echo_tcp().await;
+        let (tcp_echo, tcp_task) = tcp_echo().await;
         let port = free_port();
         let xray = start_xray(&xray_vless_grpc_server(port), port).await;
         let server = SocketAddr::from(([127, 0, 0, 1], port));
-        let (proxy, handle, task) = start_marmo(&marmo_grpc_outbound(server)).await;
+        let instance = MarmoInstance::start(&marmo_grpc_outbound(server)).await;
+        let proxy = instance.address();
         tcp_through_socks(proxy, tcp_echo).await;
-        stop_marmo(handle, task).await;
+        instance.stop().await;
         drop(xray);
-        tcp_task.abort();
+        tcp_task.shutdown().await;
     });
 }
 
@@ -555,15 +402,16 @@ fn vmess_grpc_interop_with_xray_client() {
         .build()
         .expect("runtime");
     runtime.block_on(async {
-        let (tcp_echo, tcp_task) = echo_tcp().await;
-        let (inbound, handle, task) = start_marmo(&vmess_marmo_inbound()).await;
+        let (tcp_echo, tcp_task) = tcp_echo().await;
+        let instance = MarmoInstance::start(&vmess_marmo_inbound()).await;
+        let inbound = instance.address();
         let socks_port = free_port();
         let xray = start_xray(&xray_vmess_grpc_client(socks_port, inbound), socks_port).await;
         let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
         tcp_through_socks(socks, tcp_echo).await;
-        stop_marmo(handle, task).await;
+        instance.stop().await;
         drop(xray);
-        tcp_task.abort();
+        tcp_task.shutdown().await;
     });
 }
 
@@ -575,15 +423,16 @@ fn vmess_grpc_outbound_interop_with_xray() {
         .build()
         .expect("runtime");
     runtime.block_on(async {
-        let (tcp_echo, tcp_task) = echo_tcp().await;
+        let (tcp_echo, tcp_task) = tcp_echo().await;
         let port = free_port();
         let xray = start_xray(&xray_vmess_grpc_server(port), port).await;
         let server = SocketAddr::from(([127, 0, 0, 1], port));
-        let (proxy, handle, task) = start_marmo(&vmess_marmo_outbound(server)).await;
+        let instance = MarmoInstance::start(&vmess_marmo_outbound(server)).await;
+        let proxy = instance.address();
         tcp_through_socks(proxy, tcp_echo).await;
-        stop_marmo(handle, task).await;
+        instance.stop().await;
         drop(xray);
-        tcp_task.abort();
+        tcp_task.shutdown().await;
     });
 }
 
@@ -595,14 +444,15 @@ fn vless_xudp_interop_with_xray() {
         .build()
         .expect("runtime");
     runtime.block_on(async {
-        let (udp_echo, udp_task) = echo_udp().await;
+        let (udp_echo, udp_task) = udp_echo().await;
         let port = free_port();
         let xray = start_xray(&xray_vless_server(port), port).await;
         let server = SocketAddr::from(([127, 0, 0, 1], port));
-        let (proxy, handle, task) = start_marmo(&marmo_xudp_outbound(server)).await;
+        let instance = MarmoInstance::start(&marmo_xudp_outbound(server)).await;
+        let proxy = instance.address();
         udp_through_socks(proxy, udp_echo).await;
-        stop_marmo(handle, task).await;
+        instance.stop().await;
         drop(xray);
-        udp_task.abort();
+        udp_task.shutdown().await;
     });
 }

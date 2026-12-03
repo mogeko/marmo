@@ -57,7 +57,7 @@ Source: [SIP022 AEAD-2022 Ciphers](https://github.com/shadowsocks/shadowsocks-or
   Shadowsocks 2022 UDP server -> direct UDP echo.
 - Reference interop: verified locally against shadowsocks-rust 1.25.0, TCP/UDP
   in both directions; the ignored harness is
-  `crates/marmo/tests/shadowsocks_interop.rs`.
+  `crates/marmo/tests/interop/shadowsocks.rs`.
 - Golden SS2022 TCP/UDP fixtures live in
   `crates/marmo-proto/tests/fixtures/shadowsocks/`; synthetic malformed request
   and datagram bytes live in `fuzz/corpus/ss2022_*`. The mutation targets feed
@@ -67,7 +67,9 @@ Source: [SIP022 AEAD-2022 Ciphers](https://github.com/shadowsocks/shadowsocks-or
   fixture round-trip tests.
 - Differential results against shadowsocks-rust are recorded in
   [`interop.md`](interop.md).
-- Fuzz targets: `ss2022_tcp` and `ss2022_udp` under `cargo +nightly fuzz run`.
+- Fuzz targets: `ss2022_tcp`, `ss2022_udp`, `ss2022_tcp_auth`, and
+  `ss2022_udp_auth` under `cargo +nightly fuzz run`. The `_auth` targets seal
+  arbitrary fuzz plaintext with fixed keys so post-auth parsing is reached.
   The bounded corpus smoke runs in the `Fuzz` workflow. See
   `docs/security/audit.md`.
 - Add captured reference transcripts for offline CI when their provenance and

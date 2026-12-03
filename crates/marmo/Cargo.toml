@@ -47,6 +47,10 @@ marmo-transport.workspace = true
 proptest.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
+[[test]]
+name = "interop"
+path = "tests/interop/mod.rs"
+
 [lints]
 workspace = true
 

@@ -91,3 +91,24 @@ path = "fuzz_targets/vmess.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "ss2022_tcp_auth"
+path = "fuzz_targets/ss2022_tcp_auth.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ss2022_udp_auth"
+path = "fuzz_targets/ss2022_udp_auth.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vmess_auth"
+path = "fuzz_targets/vmess_auth.rs"
+test = false
+doc = false
+bench = false

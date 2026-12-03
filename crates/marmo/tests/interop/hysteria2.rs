@@ -1,16 +1,14 @@
 //! Hysteria2 interop against the official Hysteria binary.
 //!
 //! Ignored by default; CI has no reference binary. Run with:
-//! `cargo test -p marmo --test hysteria2_interop -- --ignored --nocapture`.
+//! `cargo test -p marmo --test interop hysteria2:: -- --ignored --nocapture`.
 //! Override the binary with `MARMO_HYSTERIA_BIN`.
-
-mod support;
 
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use crate::support::*;
 use marmo_transport::quic::{QuicClientEndpoint, QuicClientOptions};
-use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const PASSWORD: &str = "hysteria2-interop-secret";
@@ -142,7 +140,8 @@ async fn wait_for_quic(server: SocketAddr) {
 #[ignore = "requires a local hysteria binary"]
 async fn hysteria_client_relays_tcp() {
     let (echo, echo_task) = tcp_echo().await;
-    let (address, handle, serve) = start_marmo(&marmo_inbound()).await;
+    let instance = MarmoInstance::start(&marmo_inbound()).await;
+    let address = instance.address();
     let socks_port = free_port();
     let reference = spawn_hysteria(&hysteria_client(socks_port, address), "client");
     let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
@@ -154,16 +153,17 @@ async fn hysteria_client_relays_tcp() {
     client.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"hysteria tcp");
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
+    echo_task.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires a local hysteria binary"]
 async fn hysteria_client_relays_udp() {
     let (echo, echo_task) = udp_echo().await;
-    let (address, handle, serve) = start_marmo(&marmo_inbound()).await;
+    let instance = MarmoInstance::start(&marmo_inbound()).await;
+    let address = instance.address();
     let socks_port = free_port();
     let reference = spawn_hysteria(&hysteria_client(socks_port, address), "client");
     let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
@@ -172,16 +172,17 @@ async fn hysteria_client_relays_udp() {
     let payload = socks5_udp_echo(socks, echo, b"hysteria udp").await;
     assert_eq!(payload, b"hysteria udp");
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
+    echo_task.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires a local hysteria binary"]
 async fn hysteria_client_relays_fragmented_udp() {
     let (echo, echo_task) = udp_echo().await;
-    let (address, handle, serve) = start_marmo(&marmo_inbound()).await;
+    let instance = MarmoInstance::start(&marmo_inbound()).await;
+    let address = instance.address();
     let socks_port = free_port();
     let reference = spawn_hysteria(&hysteria_client(socks_port, address), "client");
     let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
@@ -191,9 +192,9 @@ async fn hysteria_client_relays_fragmented_udp() {
     let echoed = socks5_udp_echo(socks, echo, &payload).await;
     assert_eq!(echoed, payload);
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
+    echo_task.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -204,7 +205,8 @@ async fn marmo_outbound_relays_tcp_to_hysteria() {
     let reference = spawn_hysteria(&hysteria_server(port), "server");
     let server = SocketAddr::from(([127, 0, 0, 1], port));
     wait_for_quic(server).await;
-    let (proxy, handle, serve) = start_marmo(&marmo_outbound(server)).await;
+    let instance = MarmoInstance::start(&marmo_outbound(server)).await;
+    let proxy = instance.address();
 
     let mut client = socks5_connect(proxy, echo).await;
     client.write_all(b"marmo tcp").await.expect("write");
@@ -212,9 +214,9 @@ async fn marmo_outbound_relays_tcp_to_hysteria() {
     client.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"marmo tcp");
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
+    echo_task.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -225,14 +227,15 @@ async fn marmo_outbound_relays_udp_to_hysteria() {
     let reference = spawn_hysteria(&hysteria_server(port), "server");
     let server = SocketAddr::from(([127, 0, 0, 1], port));
     wait_for_quic(server).await;
-    let (proxy, handle, serve) = start_marmo(&marmo_outbound(server)).await;
+    let instance = MarmoInstance::start(&marmo_outbound(server)).await;
+    let proxy = instance.address();
 
     let payload = socks5_udp_echo(proxy, echo, b"marmo udp").await;
     assert_eq!(payload, b"marmo udp");
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
+    echo_task.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -243,13 +246,14 @@ async fn marmo_outbound_relays_fragmented_udp_to_hysteria() {
     let reference = spawn_hysteria(&hysteria_server(port), "server");
     let server = SocketAddr::from(([127, 0, 0, 1], port));
     wait_for_quic(server).await;
-    let (proxy, handle, serve) = start_marmo(&marmo_outbound(server)).await;
+    let instance = MarmoInstance::start(&marmo_outbound(server)).await;
+    let proxy = instance.address();
 
     let payload = vec![0xc3_u8; 3000];
     let echoed = socks5_udp_echo(proxy, echo, &payload).await;
     assert_eq!(echoed, payload);
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
+    echo_task.shutdown().await;
 }

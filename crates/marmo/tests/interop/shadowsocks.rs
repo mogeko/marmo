@@ -1,14 +1,12 @@
 //! Shadowsocks 2022 interop against shadowsocks-rust.
 //!
 //! Ignored by default; CI has no reference binary. Run with:
-//! `cargo test -p marmo --test shadowsocks_interop -- --ignored --nocapture`.
+//! `cargo test -p marmo --test interop shadowsocks:: -- --ignored --nocapture`.
 //! Override the binaries with `MARMO_SSSERVER_BIN` and `MARMO_SSLOCAL_BIN`.
-
-mod support;
 
 use std::net::SocketAddr;
 
-use support::*;
+use crate::support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const METHOD: &str = "2022-blake3-aes-128-gcm";
@@ -101,7 +99,8 @@ fn spawn_ssserver(config: &str) -> ReferenceProcess {
 #[ignore = "requires local sslocal and ssserver binaries"]
 async fn sslocal_client_relays_tcp() {
     let (echo, echo_task) = tcp_echo().await;
-    let (address, handle, serve) = start_marmo(&marmo_inbound()).await;
+    let instance = MarmoInstance::start(&marmo_inbound()).await;
+    let address = instance.address();
     let socks_port = free_port();
     let reference = spawn_sslocal(&shadowsocks_client(address, socks_port));
     let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
@@ -113,16 +112,17 @@ async fn sslocal_client_relays_tcp() {
     client.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"ss tcp");
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
+    echo_task.shutdown().await;
 }
 
 #[tokio::test]
 #[ignore = "requires local sslocal and ssserver binaries"]
 async fn sslocal_client_relays_udp() {
     let (echo, echo_task) = udp_echo().await;
-    let (address, handle, serve) = start_marmo(&marmo_inbound()).await;
+    let instance = MarmoInstance::start(&marmo_inbound()).await;
+    let address = instance.address();
     let socks_port = free_port();
     let reference = spawn_sslocal(&shadowsocks_client(address, socks_port));
     let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
@@ -131,9 +131,9 @@ async fn sslocal_client_relays_udp() {
     let payload = socks5_udp_echo(socks, echo, b"ss udp").await;
     assert_eq!(payload, b"ss udp");
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
+    echo_task.shutdown().await;
 }
 
 #[tokio::test]
@@ -144,7 +144,8 @@ async fn marmo_outbound_relays_tcp_to_ssserver() {
     let reference = spawn_ssserver(&shadowsocks_server(port));
     let server = SocketAddr::from(([127, 0, 0, 1], port));
     wait_for_tcp(server).await;
-    let (proxy, handle, serve) = start_marmo(&marmo_outbound(server)).await;
+    let instance = MarmoInstance::start(&marmo_outbound(server)).await;
+    let proxy = instance.address();
 
     let mut client = socks5_connect(proxy, echo).await;
     client.write_all(b"marmo ss tcp").await.expect("write");
@@ -152,9 +153,9 @@ async fn marmo_outbound_relays_tcp_to_ssserver() {
     client.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"marmo ss tcp");
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
+    echo_task.shutdown().await;
 }
 
 #[tokio::test]
@@ -165,12 +166,13 @@ async fn marmo_outbound_relays_udp_to_ssserver() {
     let reference = spawn_ssserver(&shadowsocks_server(port));
     let server = SocketAddr::from(([127, 0, 0, 1], port));
     wait_for_tcp(server).await;
-    let (proxy, handle, serve) = start_marmo(&marmo_outbound(server)).await;
+    let instance = MarmoInstance::start(&marmo_outbound(server)).await;
+    let proxy = instance.address();
 
     let payload = socks5_udp_echo(proxy, echo, b"marmo ss udp").await;
     assert_eq!(payload, b"marmo ss udp");
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
+    echo_task.shutdown().await;
 }

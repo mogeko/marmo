@@ -931,13 +931,16 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
 - `proptest` covers config, endpoint, and routing boundaries.
   `cargo-fuzz` covers every `marmo-proto` decoder, including Mux.Cool metadata
   (nightly only); the Mux.Cool frame reader is covered by unit tests rather
-  than a separate fuzz target. Malformed input returns a typed error, never
+  than a separate fuzz target. `ss2022_tcp_auth`, `ss2022_udp_auth`, and
+  `vmess_auth` seal fixed-key plaintext before decoding so post-auth address,
+  padding, length, and chunk parsers are reached; the raw targets still cover
+  authentication failures. Malformed input returns a typed error, never
   panics. The CI fuzz workflow runs a short bounded smoke per target on
   relevant pull requests; longer runs are optional local work. The DNS wire
   decoder is hickory's, so the feature adds config tests rather than a new fuzz
   target.
 - Interop runs against self-hosted reference binaries outside CI. The ignored
-  harnesses live in `crates/marmo/tests/*_interop.rs`; binaries and their
+  harnesses live in `crates/marmo/tests/interop/`; binaries and their
   configs are not committed. No GPL code is linked, ported, or distributed.
 - CI matrix: Linux x86_64, macOS arm64, Windows x86_64; `cargo fmt --check`,
   `clippy -D warnings`, `cargo test`, `cargo audit`, and the copyleft check.
