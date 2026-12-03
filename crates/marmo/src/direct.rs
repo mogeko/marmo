@@ -122,6 +122,51 @@ impl Dialer {
     }
 }
 
+/// The built-in direct dialer.
+pub(crate) struct DirectOutbound {
+    pub(crate) dialer: Dialer,
+}
+
+impl DirectOutbound {
+    pub(crate) fn new(dialer: Dialer) -> Self {
+        Self { dialer }
+    }
+}
+
+impl crate::outbound::Outbound for DirectOutbound {
+    fn connect<'a>(
+        &'a self, endpoint: &'a Endpoint,
+    ) -> marmo_transport::BoxFuture<'a, std::io::Result<crate::outbound::Connected>> {
+        Box::pin(async move {
+            let stream = self.dialer.connect(endpoint).await?;
+            let bound = stream.local_addr().ok();
+            Ok(crate::outbound::Connected::with_bound(
+                Box::new(stream) as marmo_transport::BoxStream,
+                bound,
+            ))
+        })
+    }
+
+    fn connect_datagram<'a>(
+        &'a self, _target: &'a Endpoint, ipv4: bool,
+    ) -> marmo_transport::BoxFuture<
+        'a,
+        std::io::Result<Option<crate::outbound::datagram::BoxDatagram>>,
+    > {
+        Box::pin(async move {
+            let socket =
+                crate::outbound::datagram::DirectDatagram::new(self.dialer.clone(), ipv4).await?;
+            Ok(Some(
+                Box::new(socket) as crate::outbound::datagram::BoxDatagram
+            ))
+        })
+    }
+
+    fn is_direct(&self) -> bool {
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,50 +212,5 @@ mod tests {
                 .kind(),
             io::ErrorKind::InvalidInput
         );
-    }
-}
-
-/// The built-in direct dialer.
-pub(crate) struct DirectOutbound {
-    pub(crate) dialer: Dialer,
-}
-
-impl DirectOutbound {
-    pub(crate) fn new(dialer: Dialer) -> Self {
-        Self { dialer }
-    }
-}
-
-impl crate::outbound::Outbound for DirectOutbound {
-    fn connect<'a>(
-        &'a self, endpoint: &'a Endpoint,
-    ) -> marmo_transport::BoxFuture<'a, std::io::Result<crate::outbound::Connected>> {
-        Box::pin(async move {
-            let stream = self.dialer.connect(endpoint).await?;
-            let bound = stream.local_addr().ok();
-            Ok(crate::outbound::Connected::with_bound(
-                Box::new(stream) as marmo_transport::BoxStream,
-                bound,
-            ))
-        })
-    }
-
-    fn connect_datagram<'a>(
-        &'a self, _target: &'a Endpoint, ipv4: bool,
-    ) -> marmo_transport::BoxFuture<
-        'a,
-        std::io::Result<Option<crate::outbound::datagram::BoxDatagram>>,
-    > {
-        Box::pin(async move {
-            let socket =
-                crate::outbound::datagram::DirectDatagram::new(self.dialer.clone(), ipv4).await?;
-            Ok(Some(
-                Box::new(socket) as crate::outbound::datagram::BoxDatagram
-            ))
-        })
-    }
-
-    fn is_direct(&self) -> bool {
-        true
     }
 }

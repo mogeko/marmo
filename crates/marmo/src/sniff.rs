@@ -106,6 +106,55 @@ pub(crate) async fn sniff_stream(
     }
 }
 
+fn replay(stream: BoxStream, prefix: Vec<u8>) -> BoxStream {
+    if prefix.is_empty() {
+        return stream;
+    }
+    Box::new(PrefixedStream {
+        prefix,
+        offset: 0,
+        inner: stream,
+    })
+}
+
+struct PrefixedStream {
+    prefix: Vec<u8>,
+    offset: usize,
+    inner: BoxStream,
+}
+
+impl AsyncRead for PrefixedStream {
+    fn poll_read(
+        self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let remaining = &this.prefix[this.offset..];
+        if !remaining.is_empty() {
+            let read = remaining.len().min(buf.remaining());
+            buf.put_slice(&remaining[..read]);
+            this.offset += read;
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut this.inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for PrefixedStream {
+    fn poll_write(
+        self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,54 +222,5 @@ mod tests {
         let mut output = Vec::new();
         replay.read_to_end(&mut output).await.expect("replay");
         assert_eq!(output, b"not a recognised protocol");
-    }
-}
-
-fn replay(stream: BoxStream, prefix: Vec<u8>) -> BoxStream {
-    if prefix.is_empty() {
-        return stream;
-    }
-    Box::new(PrefixedStream {
-        prefix,
-        offset: 0,
-        inner: stream,
-    })
-}
-
-struct PrefixedStream {
-    prefix: Vec<u8>,
-    offset: usize,
-    inner: BoxStream,
-}
-
-impl AsyncRead for PrefixedStream {
-    fn poll_read(
-        self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let this = self.get_mut();
-        let remaining = &this.prefix[this.offset..];
-        if !remaining.is_empty() {
-            let read = remaining.len().min(buf.remaining());
-            buf.put_slice(&remaining[..read]);
-            this.offset += read;
-            return Poll::Ready(Ok(()));
-        }
-        Pin::new(&mut this.inner).poll_read(cx, buf)
-    }
-}
-
-impl AsyncWrite for PrefixedStream {
-    fn poll_write(
-        self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
     }
 }
