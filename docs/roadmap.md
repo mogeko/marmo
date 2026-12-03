@@ -96,7 +96,7 @@ items.
 | P3-11 | Hysteria2 multi-user authentication | Planned | P3-4 | Bounded user table, auth IDs, duplicate rejection, secret zeroization, multi-user tests | 1 d |
 | P3-12 | Hysteria2 injected masquerade provider | Planned | P3-4 | Embedder-supplied file/proxy response source, bounded headers/body, no library filesystem I/O, explicit proxy SSRF policy | 1–2 d |
 | P3-13 | gRPC multi-mode (`TunMulti`) | Planned (follow-up) | P3-5 | `multiMode: true`, `TunMulti`, bounded hunk framing and stream IDs, Xray interop | 1–2 d |
-| P3-14 | XHTTP `h3` stream-one | Planned (follow-up) | P3-6, P3-2 | QUIC endpoint reuse, exact `h3` ALPN, UDP-only inbound, VLESS/VMess interop, bounded bodies (ADR-0040 proposed) | 2–3 d |
+| P3-14 | XHTTP `h3` stream-one | In progress | P3-6, P3-2 | QUIC endpoint reuse, exact `h3` ALPN, UDP-only inbound, VLESS/VMess interop, bounded bodies (ADR-0040) | 2–3 d |
 | P3-15 | XHTTP stream-up | Planned (conditional) | P3-6 | Separate upload POST and download GET, session correlation, bounded upload handling, keep-alives, reference interop; only on a real peer or embedder requirement | 2–3 d |
 | P3-16 | XHTTP packet-up | Planned (conditional) | P3-6 | Sequential POST framing with session and sequence, bounded reorder buffer, `scMaxEachPostBytes`, CDN interop; only on a real peer or embedder requirement | 3–4 d |
 | P3-17 | XHTTP XMUX connection reuse | Planned (conditional) | P3-6; P3-14 for h3 | Bounded `maxConcurrency`, `maxConnections`, `cMaxReuseTimes`, `hMaxRequestTimes`, `hMaxReusableSecs`, `hKeepAlivePeriod`; H2/H3 outbound integration; no unbounded connections; Xray interop; only on a measured reuse or CDN requirement | 3–5 d |

@@ -1,6 +1,6 @@
 # ADR-0040: XHTTP stream-one over HTTP/3
 
-- Status: Proposed
+- Status: Accepted (2026-12-03)
 - Date: 2026-12-03
 - Deciders: @mogeko
 - Related: ADR-0004, ADR-0009, ADR-0016, ADR-0031, ADR-0035, ADR-0037, ADR-0039
@@ -249,7 +249,7 @@ Follow-up:
 
 ## Approval
 
-- [ ] Accept the recommendation (H3 stream-one, exact ALPN `h3`, UDP-only
+- [x] Accept the recommendation (H3 stream-one, exact ALPN `h3`, UDP-only
       inbound, one connection per outbound, XMUX deferred to P3-17).
 - [ ] Add dual TCP/UDP binding for XHTTP in P3-14.
 - [ ] Allow mixed `h2`/`h3` ALPN in P3-14.
