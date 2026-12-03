@@ -103,3 +103,180 @@ where
         consumed: 0,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn varint(value: u64) -> Vec<u8> {
+        match value {
+            0..=63 => vec![value as u8],
+            64..=16_383 => vec![0x40 | ((value >> 8) as u8), value as u8],
+            _ => panic!("test varint is too large"),
+        }
+    }
+
+    fn request(address: &[u8], padding: usize) -> Vec<u8> {
+        let mut bytes = varint(TCP_REQUEST_ID);
+        bytes.extend(varint(address.len() as u64));
+        bytes.extend_from_slice(address);
+        bytes.extend(varint(padding as u64));
+        bytes.extend(vec![0_u8; padding]);
+        bytes
+    }
+
+    fn response(status: u8, message: &[u8], padding: usize) -> Vec<u8> {
+        let mut bytes = vec![status];
+        bytes.extend(varint(message.len() as u64));
+        bytes.extend_from_slice(message);
+        bytes.extend(varint(padding as u64));
+        bytes.extend(vec![0_u8; padding]);
+        bytes
+    }
+
+    async fn read_request(bytes: &[u8]) -> io::Result<Endpoint> {
+        let mut input = bytes;
+        read_tcp_request(&mut input).await
+    }
+
+    async fn read_response(bytes: &[u8]) -> io::Result<TcpResponse> {
+        let mut input = bytes;
+        read_tcp_response(&mut input).await
+    }
+
+    #[tokio::test]
+    async fn reads_tcp_request_and_response_headers() {
+        let bytes = request(b"example.com:443", 2);
+        let endpoint = read_request(&bytes).await.expect("request");
+        assert_eq!(endpoint.to_string(), "example.com:443");
+
+        let bytes = response(0, b"ok", 1);
+        let response = read_response(&bytes).await.expect("response");
+        assert_eq!(response.status, 0);
+        assert_eq!(response.message, "ok");
+    }
+
+    #[tokio::test]
+    async fn rejects_bad_tcp_request_headers() {
+        let mut bad_command = varint(TCP_REQUEST_ID + 1);
+        bad_command.extend(varint(3));
+        bad_command.extend_from_slice(b"a:1");
+        bad_command.extend(varint(0));
+        assert_eq!(
+            read_request(&bad_command)
+                .await
+                .expect_err("bad command")
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let mut empty_address = varint(TCP_REQUEST_ID);
+        empty_address.extend(varint(0));
+        assert_eq!(
+            read_request(&empty_address)
+                .await
+                .expect_err("empty address")
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let mut oversized_address = varint(TCP_REQUEST_ID);
+        oversized_address.extend(varint((MAX_ADDRESS_LEN + 1) as u64));
+        assert_eq!(
+            read_request(&oversized_address)
+                .await
+                .expect_err("oversized address")
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let mut invalid_utf8 = varint(TCP_REQUEST_ID);
+        invalid_utf8.extend(varint(1));
+        invalid_utf8.push(0xff);
+        assert_eq!(
+            read_request(&invalid_utf8)
+                .await
+                .expect_err("invalid utf8")
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let mut invalid_endpoint = varint(TCP_REQUEST_ID);
+        invalid_endpoint.extend(varint(3));
+        invalid_endpoint.extend_from_slice(b"???");
+        invalid_endpoint.extend(varint(0));
+        assert_eq!(
+            read_request(&invalid_endpoint)
+                .await
+                .expect_err("invalid endpoint")
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let mut oversized_padding = request(b"example.com:443", 0);
+        let length = oversized_padding.len();
+        oversized_padding.truncate(length - 1);
+        oversized_padding.extend(varint((MAX_PADDING + 1) as u64));
+        assert_eq!(
+            read_request(&oversized_padding)
+                .await
+                .expect_err("oversized padding")
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let mut truncated = varint(TCP_REQUEST_ID);
+        truncated.extend(varint(4));
+        truncated.extend_from_slice(b"a:1");
+        assert_eq!(
+            read_request(&truncated)
+                .await
+                .expect_err("truncated")
+                .kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_bad_tcp_response_headers() {
+        let mut oversized_message = vec![0_u8];
+        oversized_message.extend(varint((MAX_MESSAGE + 1) as u64));
+        assert_eq!(
+            read_response(&oversized_message)
+                .await
+                .expect_err("oversized message")
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let mut invalid_utf8 = vec![0_u8];
+        invalid_utf8.extend(varint(1));
+        invalid_utf8.push(0xff);
+        assert_eq!(
+            read_response(&invalid_utf8)
+                .await
+                .expect_err("invalid utf8")
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let mut oversized_padding = vec![0_u8];
+        oversized_padding.extend(varint(0));
+        oversized_padding.extend(varint((MAX_PADDING + 1) as u64));
+        assert_eq!(
+            read_response(&oversized_padding)
+                .await
+                .expect_err("oversized padding")
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        assert_eq!(
+            read_response(&[0, 2, b'o'][..])
+                .await
+                .expect_err("truncated message")
+                .kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+}
