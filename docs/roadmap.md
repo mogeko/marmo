@@ -77,9 +77,9 @@ under ADR-0030, and root HTTP/2 multiplexing/pooling under ADR-0031.
 
 ## Phase 3 — QUIC, TUIC, Hysteria2, gRPC, XHTTP
 
-**Status: in progress.** P3-1 through P3-5 are complete. P3-6 is the XHTTP
-gate item under ADR-0039. P3-7 through P3-13 are Phase 3 follow-ups;
-P3-14 through P3-16 are XHTTP follow-ups and are not gate items.
+**Status: in progress.** P3-1 through P3-6 are complete. P3-7 through P3-13 are
+Phase 3 follow-ups; P3-14 through P3-16 are XHTTP follow-ups and are not gate
+items.
 
 | ID | Item | Status | Depends on | Exit criteria | Estimate |
 | --- | --- | --- | --- | --- | --- |
@@ -88,7 +88,7 @@ P3-14 through P3-16 are XHTTP follow-ups and are not gate items.
 | P3-3 | TUIC inbound/outbound | Done | P3-2 | Auth, stream/datagram relay, congestion config, reference interop (ADR-0036) | 4–6 d |
 | P3-4 | Hysteria2 inbound/outbound | Done | P3-2 | HTTP/3 auth, TLS-over-QUIC, TCP/UDP relay, bounded Brutal policy, reference interop (ADR-0037) | 6–8 d |
 | P3-5 | gRPC transport | Done | P2-4 | H2 framing without `tonic`, `application/grpc`, `Hunk` payloads, trailers, gun mode, VLESS/VMess interop (ADR-0038) | 1–2 d |
-| P3-6 | XHTTP stream-one transport | In progress | P2-4 | `transport.network = "xhttp"`, stream-one over TLS + h2, reference interop, bounded bodies | 3–4 d |
+| P3-6 | XHTTP stream-one transport | Done | P2-4 | `transport.network = "xhttp"`, stream-one over TLS + h2, reference interop, bounded bodies (ADR-0039) | 3–4 d |
 | P3-7 | TUIC multi-user inbound | Planned | P3-3 | Bounded user table, duplicate-UUID rejection, per-user secret zeroization, constant-time token checks, multi-user auth tests | 1 d |
 | P3-8 | QUIC connection pooling | Planned | P3-2, P3-3 | Bounded physical connections per outbound, per-connection auth and UDP association namespaces, least-loaded selection, reconnect/failover, pool metrics | 2–3 d |
 | P3-9 | Hysteria2 Brutal pacing parity | Planned | P3-4 | Match quic-go window multiplier, pacer, and loss compensation, or record why the bounded approximation is sufficient | 1–2 d |
@@ -102,7 +102,7 @@ P3-14 through P3-16 are XHTTP follow-ups and are not gate items.
 
 XHTTP is newer than ADR-0002: current Xray releases removed HTTP/2 in favour
 of XHTTP, so it is the compatibility transport to add after the H2 work. P3-6
-delivers `stream-one` over TLS + h2 under ADR-0039 and is the only XHTTP gate
+delivered `stream-one` over TLS + h2 under ADR-0039 and is the only XHTTP gate
 item. It reuses the existing H2 manager and pool.
 
 `h3` is P3-14: it follows P3-6 in the Phase 3 follow-up window, may run
@@ -197,11 +197,12 @@ P1 core (net, config, relay, limits)
    QUIC endpoint boundary.
 2. P3-2 is closed: `marmo-transport::quic` provides bounded stream and datagram
    adapters. P3-3 TUIC and P3-4 Hysteria2 are closed.
-3. P3-5 is closed: gRPC ships gun mode over the H2 manager with VLESS/VMess
-   reference interop. P3-6 XHTTP `stream-one` is next under ADR-0039.
-   Its `h3` path is P3-14, after P3-6 and P3-2; `stream-up` and
-   `packet-up` are P3-15/P3-16 and are conditional, not gate items. P3-13
-   `TunMulti` follows the gun baseline and is not a gate item.
+3. P3-5 and P3-6 are closed: gRPC ships gun mode over the H2 manager with
+   VLESS/VMess reference interop, and XHTTP `stream-one` ships over the same
+   manager with VLESS/VMess interop. Its `h3` path is P3-14, after P3-6 and
+   P3-2; `stream-up` and `packet-up` are P3-15/P3-16 and are conditional, not
+   gate items. P3-13 `TunMulti` follows the gun baseline and is not a gate
+   item.
 4. P3-7 and P3-8 follow the P3-3 baseline; they raise the user and connection
    ceilings without changing the TUIC wire format.
 5. P3-9 through P3-12 follow the P3-4 Hysteria2 baseline; they add exact
