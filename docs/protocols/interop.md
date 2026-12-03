@@ -33,6 +33,7 @@ the program name. Set `MARMO_INTEROP_LOG=1` to forward reference output.
 | INT-5 | HTTP/1, SOCKS5 | curl | `tests/interop/curl.rs` | Done |
 | INT-6 | Trojan | trojan-gfw | `tests/interop/trojan_gfw.rs` | Done |
 | INT-7 | VLESS HTTP/2 | V2Ray 5.53 | `tests/interop/v2ray.rs` | Done |
+| INT-8 | XHTTP stream-one | Xray-core | `tests/interop/vless.rs` | Done |
 
 These are maintenance items for already-implemented protocols. They are not
 roadmap gate items and never run in CI.
@@ -58,8 +59,8 @@ shadowsocks-rust 1.25.0, Xray-core 26.11.9, curl 8.7.1, V2Ray 5.53.0, and
 trojan-gfw 1.16.0 on macOS arm64 (trojan-gfw under Rosetta 2). TCP and UDP
 passed in both directions for TUIC (native and quic modes, plus a fragmented
 datagram), Hysteria2 (plus a fragmented datagram), Shadowsocks 2022, Trojan
-(Xray and trojan-gfw), and VLESS HTTP/2; curl passed forward, CONNECT, and
-SOCKS5 CONNECT.
+(Xray and trojan-gfw), VLESS HTTP/2, and XHTTP `stream-one`; curl passed
+forward, CONNECT, and SOCKS5 CONNECT.
 
 ## Summary
 
@@ -73,6 +74,8 @@ SOCKS5 CONNECT.
 | Trojan | Xray-core | 26.11.9 | both | TLS | yes | yes | — | pass |
 | Trojan | trojan-gfw | 1.16.0 | both | TLS | yes | yes | — | pass |
 | VLESS | Xray-core | 26.11.9 | both | TLS, TCP/UDP/XUDP/Mux | yes | yes | yes | pass |
+| VLESS | Xray-core | 26.11.9 | both | TLS + XHTTP `stream-one` | yes | yes | no | pass |
+| VMess | Xray-core | 26.11.9 | both | TLS + XHTTP `stream-one` | yes | — | no | pass |
 | VLESS | Xray-core | 26.11.9 | both | TLS + WebSocket | yes | yes | opt-in | pass |
 | VLESS | V2Ray | 5.53 | both | HTTP/2 `PUT` | yes | yes | opt-in | pass |
 | VMess | Xray-core | 26.11.9 | both | TCP, TLS + WebSocket | yes | yes | yes | pass |
@@ -210,6 +213,25 @@ certificate over loopback and `serviceName: "svc"`:
   `cargo test -p marmo --test interop grpc -- --ignored --nocapture`
   runs both the VLESS and VMess gRPC cases.
 
+## XHTTP
+
+Checked 2026-12-03 against Xray 26.11.9 on macOS arm64, using the fixture
+ECDSA certificate over loopback and `mode: "stream-one"` on the Xray client:
+
+- Xray VLESS XHTTP client -> marmo VLESS inbound: TCP and XUDP passed.
+- marmo VLESS XHTTP outbound -> Xray XHTTP server: TCP and XUDP passed.
+- Xray VMess XHTTP client -> marmo VMess inbound: TCP passed.
+- marmo VMess XHTTP outbound -> Xray XHTTP server: TCP passed.
+- The Xray client sent `/xhttp/` after path normalization; the marmo server
+  accepted it with the configured `/xhttp` path.
+- Xray 26.11.9 sends a padded `Referer`; a request without `x_padding` is
+  rejected by the marmo inbound.
+- Only `stream-one` was exercised. h3, `stream-up`, and `packet-up` are
+  P3-14 through P3-16 and were not tested.
+
+The tests are ignored by default:
+`cargo test -p marmo --test interop xhttp -- --ignored --nocapture`.
+
 ## Mux.Cool
 
 Mux.Cool was checked through both carriers:
@@ -226,8 +248,9 @@ The shared codec is documented in [`vless.md`](vless.md) and
 
 - No live third-party servers are used.
 - HTTP/2 reference interop depends on V2Ray or older Xray builds.
-- XHTTP and TUN are out of scope for this record. gRPC reference interop
-  covers gun mode only; `TunMulti` is P3-13.
+- TUN is out of scope for this record. XHTTP h3, `stream-up`, and
+  `packet-up` are P3-14 through P3-16 and are not covered.
+- gRPC reference interop covers gun mode only; `TunMulti` is P3-13.
 - SOCKS5 half-close through reference clients is not a reliable interop
   signal; reference-to-reference control also loses the reply after a client
   FIN. The loopback suite covers the marmo half-close contract.
