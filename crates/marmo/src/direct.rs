@@ -122,6 +122,54 @@ impl Dialer {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn resolves_literal_addresses_and_checks_the_udp_family() {
+        let dialer = Dialer::default();
+        let ipv4: IpAddr = "127.0.0.1".parse().expect("ipv4");
+        let ipv6: IpAddr = "::1".parse().expect("ipv6");
+        let v4 = Endpoint::from_ip(ipv4, 53);
+        let v6 = Endpoint::from_ip(ipv6, 53);
+
+        assert_eq!(
+            dialer.resolve(&v4).await.expect("resolve v4"),
+            SocketAddr::new(ipv4, 53)
+        );
+        assert_eq!(
+            dialer.resolve(&v6).await.expect("resolve v6"),
+            SocketAddr::new(ipv6, 53)
+        );
+        assert_eq!(
+            dialer.resolve_udp(&v4, true).await.expect("udp v4"),
+            SocketAddr::new(ipv4, 53)
+        );
+        assert_eq!(
+            dialer.resolve_udp(&v6, false).await.expect("udp v6"),
+            SocketAddr::new(ipv6, 53)
+        );
+
+        assert_eq!(
+            dialer
+                .resolve_udp(&v4, false)
+                .await
+                .expect_err("v4 mismatch")
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            dialer
+                .resolve_udp(&v6, true)
+                .await
+                .expect_err("v6 mismatch")
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+}
+
 /// The built-in direct dialer.
 pub(crate) struct DirectOutbound {
     pub(crate) dialer: Dialer,
