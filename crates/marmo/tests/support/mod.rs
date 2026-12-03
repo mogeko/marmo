@@ -143,6 +143,59 @@ pub async fn tcp_echo() -> (SocketAddr, JoinHandle<()>) {
     (address, task)
 }
 
+/// A loopback HTTP server that returns one fixed body.
+pub async fn http_server(body: &'static str) -> (SocketAddr, JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+    let address = listener.local_addr().expect("addr");
+    let task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                loop {
+                    let mut chunk = [0_u8; 1024];
+                    let Ok(read) = stream.read(&mut chunk).await else {
+                        return;
+                    };
+                    if read == 0 {
+                        return;
+                    }
+                    request.extend_from_slice(&chunk[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    (address, task)
+}
+
+/// Runs curl with the supplied arguments and returns its stdout.
+pub async fn curl(args: Vec<String>) -> String {
+    let program = binary("curl", "MARMO_CURL_BIN");
+    tokio::task::spawn_blocking(move || {
+        let output = Command::new(program)
+            .args(args)
+            .env("NO_PROXY", "")
+            .output()
+            .expect("run curl");
+        assert!(
+            output.status.success(),
+            "curl failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("curl stdout")
+    })
+    .await
+    .expect("curl task")
+}
+
 /// A loopback UDP echo server.
 pub async fn udp_echo() -> (SocketAddr, JoinHandle<()>) {
     let socket = UdpSocket::bind(("127.0.0.1", 0)).await.expect("bind");
