@@ -465,17 +465,17 @@ pub(super) fn validate_inbound_transport(
     let tls = inbound.tls.as_ref().ok_or_else(|| {
         fail(
             format!("inbounds[{index}].tls"),
-            "required for the ws/h2 transport",
+            "required for the ws/h2/grpc transport",
         )
     })?;
     match transport.network {
-        StreamNetwork::H2 => {
+        StreamNetwork::H2 | StreamNetwork::Grpc => {
             if let Some(alpn) = tls.alpn.as_deref()
                 && !contains(alpn, "h2")
             {
                 return Err(fail(
                     format!("inbounds[{index}].tls.alpn"),
-                    "must contain 'h2' for the h2 transport",
+                    "must contain 'h2' for the h2/grpc transport",
                 ));
             }
         }

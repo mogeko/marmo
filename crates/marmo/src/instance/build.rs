@@ -372,7 +372,7 @@ impl InstanceBuilder {
                     transport,
                     ..
                 } => {
-                    let (ws, h2) = server_transport(transport.as_ref());
+                    let (ws, h2) = server_transport(transport.as_ref(), tag)?;
                     let mut tls = InboundTlsConfig::new(tls);
                     if tls.alpn.is_empty() {
                         if h2.is_some() {
@@ -394,7 +394,7 @@ impl InstanceBuilder {
                     transport,
                     ..
                 } => {
-                    let (ws, h2) = server_transport(transport.as_ref());
+                    let (ws, h2) = server_transport(transport.as_ref(), tag)?;
                     let tls = tls.as_ref().map(|tls| {
                         let mut tls = InboundTlsConfig::new(tls);
                         if tls.alpn.is_empty() {
@@ -409,7 +409,7 @@ impl InstanceBuilder {
                     if (ws.is_some() || h2.is_some()) && tls.is_none() {
                         return Err(BuildError::InboundOption {
                             tag: tag.to_owned(),
-                            reason: "tls is required for vmess ws/h2".into(),
+                            reason: "tls is required for vmess ws/h2/grpc".into(),
                         });
                     }
                     InboundConfig::Vmess {

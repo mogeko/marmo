@@ -1089,6 +1089,7 @@ dependencies = [
  "h3",
  "h3-quinn",
  "http",
+ "proptest",
  "quinn",
  "quinn-proto",
  "rustls",

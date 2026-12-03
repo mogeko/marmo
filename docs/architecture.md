@@ -1,7 +1,7 @@
 # Architecture
 
 Status: **Current Rust architecture.** Accepted decisions are ADR-0017 through
-ADR-0031. The library is the only implementation in this repository; there is
+ADR-0038. The library is the only implementation in this repository; there is
 no CLI, daemon, GUI, or application layer.
 
 ## 1. Purpose
@@ -78,11 +78,11 @@ Everything else is post-1.0 work (§19):
 | --- | --- |
 | SOCKS5 CONNECT + UDP ASSOCIATE inbound | — |
 | HTTP CONNECT + forward inbound | — |
-| HTTP CONNECT outbound | gRPC and XHTTP transports |
+| HTTP CONNECT outbound | XHTTP transport |
 | Shadowsocks 2022 TCP/UDP | — |
 | Trojan inbound/outbound (TLS, TCP/UDP, fallback) | — |
-| VLESS inbound/outbound (TCP/TLS/WS/H2, TCP/UoT/XUDP, Mux.Cool) | — |
-| VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2) | — |
+| VLESS inbound/outbound (TCP/TLS/WS/H2/gRPC, TCP/UoT/XUDP, Mux.Cool) | gRPC multi-mode (P3-13) |
+| VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2/gRPC) | gRPC multi-mode (P3-13) |
 | TLS 1.3 client/server, ALPN, mTLS | `http_head` probes, jitter, backoff |
 | QUIC endpoint, stream, and datagram adapters (`quinn`) | XHTTP `h3` later |
 | TUIC v5 inbound/outbound over QUIC | TUIC multi-user and connection pooling (P3-7/P3-8) |
@@ -261,7 +261,11 @@ Outbound -> protocol -> [tls | ws | tcp] -> base connect
 HTTP/2 is the exception. It is a root connection manager, not a `Layer`
 (ADR-0031): the outbound `H2Pool` owns a small set of TCP + TLS connections and
 opens streams on them, while the inbound accepts every stream on one accepted
-connection. QUIC follows the same root-connection shape (ADR-0035):
+connection. gRPC is a framing mode over that manager, not a second connection
+type (ADR-0038): each HTTP/2 stream carries `/{serviceName}/Tun`, five-byte
+message headers, protobuf `Hunk` payloads, and trailers, and the resulting
+`BoxStream` is unchanged for the protocol layer. QUIC follows the same
+root-connection shape (ADR-0035):
 `marmo-transport::quic` owns one UDP endpoint per outbound node or inbound
 listener, and each connection multiplexes bidirectional streams,
 unidirectional streams, and datagrams. The adapter applies fixed bounds rather
@@ -572,8 +576,8 @@ and interop suite. `Future` means it is not part of the current release.
 | HTTP proxy | TCP | yes | no | yes | yes | supported |
 | Shadowsocks 2022 | TCP/UDP | yes | yes | yes | yes | supported |
 | Trojan | TLS | yes | yes | yes | yes | supported |
-| VLESS | TCP/TLS/WS/H2 | yes | yes | yes | yes | supported |
-| VMess | TCP/TLS/WS/H2 | yes | yes | yes | yes | supported |
+| VLESS | TCP/TLS/WS/H2/gRPC | yes | yes | yes | yes | supported |
+| VMess | TCP/TLS/WS/H2/gRPC | yes | yes | yes | yes | supported |
 | TUIC | QUIC | yes | yes | yes | yes | supported |
 | Hysteria2 | QUIC + TLS | yes | yes | yes | yes | supported |
 
@@ -584,19 +588,22 @@ uses HTTP/3 authentication and QUIC datagrams (ADR-0037); Brutal parity,
 Salamander, multi-user authentication, and the injected masquerade provider are
 follow-ups (P3-9..P3-12).
 
-VLESS supports TCP, simple UoT, and XUDP over TCP, TLS, WebSocket, and HTTP/2,
-with the strict `transport` object of ADR-0016. Its inbound terminates full
-Mux.Cool for TCP and UDP sessions (ADR-0026); `mux: true` pools outbound TCP
-and UDP sessions over up to four physical connections (ADR-0027). The inbound
-serves every stream on one HTTP/2 connection under a separate stream budget;
-the outbound `H2Pool` keeps up to four connections with 16 streams each and 64
-streams in flight, so `mux: true` nests over pooled HTTP/2 streams (ADR-0031).
-gRPC is future work built on `h2`/`tonic`. XHTTP is future work for current
-Xray compatibility (roadmap P3-6); it needs an ADR and `h3` depends on the QUIC
-adapter. VMess implements the AEAD header only; legacy CFB is not planned. Its
-inbound terminates Mux.Cool for TCP and UDP sessions; the outbound uses direct
-UDP by default and `mux: true` for client-side pooling (ADR-0027). VMess uses
-the same inbound stream budget and outbound HTTP/2 pool as VLESS (ADR-0031).
+VLESS supports TCP, simple UoT, and XUDP over TCP, TLS, WebSocket, HTTP/2, and
+gRPC, with the strict `transport` object of ADR-0016. Its inbound terminates
+full Mux.Cool for TCP and UDP sessions (ADR-0026); `mux: true` pools outbound
+TCP and UDP sessions over up to four physical connections (ADR-0027). The
+inbound serves every stream on one HTTP/2 connection under a separate stream
+budget; the outbound `H2Pool` keeps up to four connections with 16 streams each
+and 64 streams in flight, so `mux: true` nests over pooled HTTP/2 streams
+(ADR-0031). gRPC is in-tree framing over the same HTTP/2 manager, gun mode only
+(`POST /{serviceName}/Tun`, protobuf `Hunk` messages), under ADR-0038;
+`TunMulti` is P3-13. XHTTP is
+future work for current Xray compatibility (roadmap P3-6); it needs an ADR and
+`h3` depends on the QUIC adapter. VMess implements the AEAD header only; legacy
+CFB is not planned. Its inbound terminates Mux.Cool for TCP and UDP sessions;
+the outbound uses direct UDP by default and `mux: true` for client-side pooling
+(ADR-0027). VMess uses the same inbound stream budget and outbound HTTP/2 pool
+as VLESS (ADR-0031).
 
 ## 13. Dependencies and transports
 
@@ -606,6 +613,7 @@ the same inbound stream budget and outbound HTTP/2 pool as VLESS (ADR-0031).
 | Cancellation, task tracking, codecs | `tokio-util` | `CancellationToken`, `TaskTracker`, `Framed` |
 | TLS 1.3 client/server, ALPN, mTLS | `rustls`, `tokio-rustls` | TLS 1.3 only; platform verifier |
 | HTTP/2 | `h2` | framing, HPACK, flow control, 1xx, trailers |
+| gRPC framing | `h2` | in-tree gRPC messages with `Hunk` payloads and trailers; no `tonic` (ADR-0038) |
 | WebSocket | `ws-net` | RFC 6455, permessage-deflate, subprotocols |
 | HTTP/1.1 | `httparse` (+ `hyper` only if needed) | the inbound is minimal; no general server |
 | IDN | `idna` | RFC 3492/UTS-46 canonical form for domains and rules |
@@ -996,7 +1004,7 @@ The current release line is `0.0.4`. The dependency-ordered work list is in
 | Item | Enabled by |
 | --- | --- |
 | QUIC, TUIC, Hysteria2 | `quinn` |
-| gRPC transport | `h2`/`tonic` |
+| gRPC transport | `h2` (in-tree framing, gun mode; P3-13 multi-mode) |
 | XHTTP transport | `h2`, later `quinn` (`h3`) |
 | Rule sets, GEOIP/GEOSITE | injected `DomainSet`/`IpSet` |
 | Process rules | injected `ProcessResolver` |
@@ -1018,6 +1026,8 @@ The current release line is `0.0.4`. The dependency-ordered work list is in
 | Hysteria2 HTTP/3 dependency and handoff | h3/h3-quinn adapter is isolated; a handoff test proves the QUIC connection survives auth |
 | Hysteria2 Brutal approximation | fixed-rate window is documented as approximate; P3-9 tracks quic-go parity |
 | Hysteria2 masquerade fingerprinting | static string or 404 in P3-4; P3-12 adds injected file/proxy content |
+| gRPC trailer and half-close mismatch | h2 loopback tests; missing `grpc-status` accepted; reference interop records the observed close behavior |
+| gRPC multi-mode gap | gun mode is the reference default; P3-13 adds `TunMulti` after the P3-5 baseline |
 | DNS dependency churn and MSRV | `hickory-resolver` 0.26.3 is pinned and feature-gated; ADR-0030 records the MSRV bump and review |
 | External audit | accepted risk for the 0.x line; revisit before a 1.0 production-readiness claim or an embedder requirement |
 
@@ -1030,7 +1040,7 @@ Open questions:
 
 ## 21. Decision index
 
-Current decisions are ADR-0017 through ADR-0037. Historical decisions from the
+Current decisions are ADR-0017 through ADR-0038. Historical decisions from the
 initial implementation are ADR-0001 through ADR-0016 and remain in
 [`docs/decisions/`](decisions/README.md); their bodies are unchanged.
 
@@ -1057,3 +1067,4 @@ initial implementation are ADR-0001 through ADR-0016 and remain in
 | [0035](decisions/0035-quic-endpoint-boundary.md) | QUIC endpoint boundary and `quinn` adapter | Accepted |
 | [0036](decisions/0036-tuic-v5.md) | TUIC v5 inbound and outbound | Accepted |
 | [0037](decisions/0037-hysteria2.md) | Hysteria2 inbound and outbound | Accepted |
+| [0038](decisions/0038-grpc-transport.md) | gRPC transport over HTTP/2 | Accepted |

@@ -5,16 +5,16 @@ Source: the VLESS protocol as documented by XTLS/Xray-core and V2Fly
 <https://github.com/v2fly/v2ray-core/blob/master/common/protocol/headers.go>),
 retrieved 2026-11-19. TLS record details come from RFC 8446. The Rust tree
 uses `rustls` for both TLS roles, `ws-net` for WebSocket, and `h2` for HTTP/2
-(ADR-0018, ADR-0021).
+and gRPC framing (ADR-0018, ADR-0021, ADR-0038).
 
 ## Implemented
 
 - VLESS outbound and inbound; TCP command `1`, simple UDP command `2`, and
   Xray-compatible XUDP command `3`.
-- Outbound transport is TCP, optional TLS 1.3, WebSocket, or HTTP/2, selected
-  by `transport.network` (ADR-0016). Inbound transport is mandatory TLS 1.3,
-  optionally wrapped by WebSocket or HTTP/2; the accepted stream is wrapped
-  before the VLESS header is parsed.
+- Outbound transport is TCP, optional TLS 1.3, WebSocket, HTTP/2, or gRPC,
+  selected by `transport.network` (ADR-0016, ADR-0038). Inbound transport is
+  mandatory TLS 1.3, optionally wrapped by WebSocket, HTTP/2, or gRPC; the
+  accepted stream is wrapped before the VLESS header is parsed.
 - WebSocket transport uses `path` and `host`, and optionally
   `permessage-deflate` (`compression`) and subprotocols (`subprotocols`).
   HTTP/2 uses a `PUT` stream with `:authority` from `host` and `:path` from
@@ -23,6 +23,12 @@ uses `rustls` for both TLS roles, `ws-net` for WebSocket, and `h2` for HTTP/2
   ignores the header (ADR-0022). One HTTP/2 connection carries many VLESS
   streams in both directions (ADR-0031): the inbound serves every accepted
   stream, and the outbound pools up to four connections with 16 streams each.
+- gRPC uses `POST /{service_name}/Tun` (or `/Tun` when the name is empty) with
+  `content-type: application/grpc` and `te: trailers`. Each gRPC message has
+  the standard five-byte header and a protobuf `Hunk { bytes data = 1; }`
+  payload; the response ends with `grpc-status` trailers. It requires ALPN
+  `h2`. Only gun mode is implemented; `multiMode`/`TunMulti` is P3-13
+  (ADR-0038).
 - Inbound UUID authentication uses a constant-time comparison, then routes and
   connects to the selected outbound. The empty response header is sent only
   after the outbound connection is established.
@@ -42,10 +48,11 @@ uses `rustls` for both TLS roles, `ws-net` for WebSocket, and `h2` for HTTP/2
   - inbound/outbound TLS `handshake_timeout_s` defaults to 10 and must be
     positive;
   - `uuid` and `tls` are rejected on other outbound/inbound protocols;
-  - `transport.network` is `tcp`, `ws`, or `h2`; `ws`/`h2` reject an invalid
-    path/host, `compression`/`subprotocols` are WS-only, and `h2` requires TLS
-    with an ALPN list containing `h2`; a configured WS ALPN list must contain
-    `http/1.1`.
+  - `transport.network` is `tcp`, `ws`, `h2`, or `grpc`; `ws`/`h2`/`grpc`
+    reject an invalid path/host, `compression`/`subprotocols` are WS-only, and
+    `h2`/`grpc` require TLS with an ALPN list containing `h2`; a configured WS
+    ALPN list must contain `http/1.1`. `grpc` requires `path` to remain `/`
+    and validates `service_name` as an ASCII path prefix.
   - The inbound enforces the configured path but not the configured `host`;
     host checking is outbound-only for now.
 - Request header: version `0`, 16-byte UUID, zero addon length, command `1`
@@ -158,9 +165,10 @@ with `mux`.
   closed.
 - No request addons are generated; response addons are skipped. No
   `flow`/XTLS Vision.
-- WebSocket/HTTP/2 are configured only through the VLESS `transport` object;
-  there are no arbitrary WS headers, early-data (`?ed=`), heartbeat, h2c, or
-  HTTP/2 WebSocket options. gRPC is not implemented.
+- WebSocket/HTTP/2/gRPC are configured only through the VLESS `transport`
+  object; there are no arbitrary WS headers, early-data (`?ed=`), heartbeat,
+  h2c, gRPC compression, custom metadata, or HTTP/2 WebSocket options. gRPC
+  supports gun mode only; `multiMode`/`TunMulti` is P3-13.
 - HTTP/2 outbound pooling is fixed at four connections, 16 streams per
   connection, and 64 streams in flight. There is no idle-close timer; a
   connection error fails every stream on that connection, and the next dial

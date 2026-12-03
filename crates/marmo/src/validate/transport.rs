@@ -9,17 +9,19 @@ pub(super) fn validate_transport_shape(
         StreamNetwork::Tcp => {
             if transport.path != "/"
                 || transport.host.is_some()
+                || transport.service_name.is_some()
                 || transport.compression
                 || transport.subprotocols.is_some()
                 || transport.origins.is_some()
             {
                 return Err(fail(
                     base.to_string(),
-                    "tcp does not take path, host, compression, subprotocols, or origins",
+                    "tcp does not take path, host, service_name, compression, \
+                     subprotocols, or origins",
                 ));
             }
         }
-        StreamNetwork::Ws | StreamNetwork::H2 => {
+        StreamNetwork::Ws | StreamNetwork::H2 | StreamNetwork::Grpc => {
             if !valid_path(&transport.path) {
                 return Err(fail(
                     format!("{base}.path"),
@@ -31,24 +33,55 @@ pub(super) fn validate_transport_shape(
             {
                 return Err(fail(format!("{base}.host"), "invalid host"));
             }
-            if transport.network == StreamNetwork::H2 {
-                if transport.compression
-                    || transport.subprotocols.is_some()
-                    || transport.origins.is_some()
-                {
-                    return Err(fail(
-                        base.to_string(),
-                        "compression, subprotocols, and origins only apply to ws",
-                    ));
+            match transport.network {
+                StreamNetwork::Grpc => {
+                    if transport.path != "/" {
+                        return Err(fail(
+                            format!("{base}.path"),
+                            "grpc derives its method path from service_name; path must be '/'",
+                        ));
+                    }
+                    if transport.compression
+                        || transport.subprotocols.is_some()
+                        || transport.origins.is_some()
+                    {
+                        return Err(fail(
+                            base.to_string(),
+                            "compression, subprotocols, and origins only apply to ws",
+                        ));
+                    }
+                    let service = transport.service_name.as_deref().unwrap_or_default();
+                    marmo_transport::grpc::GrpcOptions::new(service)
+                        .map(|_| ())
+                        .map_err(|error| fail(format!("{base}.service_name"), error.to_string()))?;
                 }
-            } else {
-                if let Some(protocols) = transport.subprotocols.as_deref() {
-                    validate_subprotocols(protocols, base)?;
+                StreamNetwork::H2 => {
+                    if transport.service_name.is_some() {
+                        return Err(fail(format!("{base}.service_name"), "only applies to grpc"));
+                    }
+                    if transport.compression
+                        || transport.subprotocols.is_some()
+                        || transport.origins.is_some()
+                    {
+                        return Err(fail(
+                            base.to_string(),
+                            "compression, subprotocols, and origins only apply to ws",
+                        ));
+                    }
                 }
-                if let Some(origins) = transport.origins.as_deref() {
-                    marmo_transport::ws::validate_origins(origins)
-                        .map_err(|message| fail(format!("{base}.origins"), message))?;
+                StreamNetwork::Ws => {
+                    if transport.service_name.is_some() {
+                        return Err(fail(format!("{base}.service_name"), "only applies to grpc"));
+                    }
+                    if let Some(protocols) = transport.subprotocols.as_deref() {
+                        validate_subprotocols(protocols, base)?;
+                    }
+                    if let Some(origins) = transport.origins.as_deref() {
+                        marmo_transport::ws::validate_origins(origins)
+                            .map_err(|message| fail(format!("{base}.origins"), message))?;
+                    }
                 }
+                StreamNetwork::Tcp => {}
             }
         }
     }

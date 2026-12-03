@@ -347,6 +347,246 @@ fn marmo_xudp_outbound(server: SocketAddr) -> String {
     )
 }
 
+fn marmo_grpc_inbound() -> String {
+    format!(
+        r#"{{
+  "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
+  "inbounds": [{{
+    "tag": "vl", "protocol": "vless", "listen": "127.0.0.1:0", "uuid": "{UUID}",
+    "tls": {{ "certificate": {}, "private_key": {} }},
+    "transport": {{ "network": "grpc", "service_name": "svc" }}
+  }}],
+  "outbounds": [{{ "tag": "direct", "protocol": "direct" }}],
+  "route": {{ "final": "direct" }}
+}}"#,
+        json_string(SERVER_CERT),
+        json_string(SERVER_KEY)
+    )
+}
+
+fn xray_grpc_client(socks_port: u16, server: SocketAddr) -> String {
+    let pin = "ed608c59dc77d50801ed0889fad68623277e400daec375869965a27e90b5ba6f";
+    format!(
+        r#"{{
+  "log": {{ "loglevel": "warning" }},
+  "inbounds": [{{
+    "listen": "127.0.0.1", "port": {socks_port}, "protocol": "socks",
+    "settings": {{ "auth": "noauth", "udp": true }}
+  }}],
+  "outbounds": [{{
+    "protocol": "vless",
+    "settings": {{ "vnext": [{{ "address": "127.0.0.1", "port": {server_port},
+      "users": [{{ "id": "{UUID}", "encryption": "none" }}] }}] }},
+    "streamSettings": {{
+      "network": "grpc", "security": "tls",
+      "tlsSettings": {{ "serverName": "localhost",
+        "pinnedPeerCertSha256": "{pin}" }},
+      "grpcSettings": {{ "serviceName": "svc" }}
+    }}
+  }}]
+}}"#,
+        server_port = server.port(),
+    )
+}
+
+fn xray_vless_grpc_server(port: u16) -> String {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../marmo-transport/tests/fixtures/tls");
+    format!(
+        r#"{{
+  "log": {{ "loglevel": "warning" }},
+  "inbounds": [{{
+    "listen": "127.0.0.1", "port": {port}, "protocol": "vless",
+    "settings": {{ "decryption": "none", "clients": [{{ "id": "{UUID}" }}] }},
+    "streamSettings": {{
+      "network": "grpc", "security": "tls",
+      "tlsSettings": {{ "certificates": [{{
+        "certificateFile": "{cert}", "keyFile": "{key}" }}] }},
+      "grpcSettings": {{ "serviceName": "svc" }}
+    }}
+  }}],
+  "outbounds": [{{ "protocol": "freedom", "settings": {{ "finalRules": [
+    {{ "action": "allow", "ip": ["127.0.0.0/8"] }}
+  ] }} }}]
+}}"#,
+        cert = fixtures.join("server.pem").display(),
+        key = fixtures.join("server.key").display(),
+    )
+}
+
+fn marmo_grpc_outbound(server: SocketAddr) -> String {
+    format!(
+        r#"{{
+  "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
+  "inbounds": [{{ "tag": "socks", "protocol": "socks5", "listen": "127.0.0.1:0" }}],
+  "outbounds": [{{ "tag": "vl", "protocol": "vless", "server": "{server}",
+    "uuid": "{UUID}", "tls": {{ "insecure": true }},
+    "transport": {{ "network": "grpc", "service_name": "svc" }} }}],
+  "route": {{ "final": "vl" }}
+}}"#
+    )
+}
+
+#[test]
+#[ignore = "requires a local xray binary"]
+fn vless_grpc_interop_with_xray_client() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (tcp_echo, tcp_task) = echo_tcp().await;
+        let (inbound, handle, task) = start_marmo(&marmo_grpc_inbound()).await;
+        let socks_port = free_port();
+        let xray = start_xray(&xray_grpc_client(socks_port, inbound), socks_port).await;
+        let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
+        tcp_through_socks(socks, tcp_echo).await;
+        stop_marmo(handle, task).await;
+        drop(xray);
+        tcp_task.abort();
+    });
+}
+
+#[test]
+#[ignore = "requires a local xray binary"]
+fn vless_grpc_outbound_interop_with_xray() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (tcp_echo, tcp_task) = echo_tcp().await;
+        let port = free_port();
+        let xray = start_xray(&xray_vless_grpc_server(port), port).await;
+        let server = SocketAddr::from(([127, 0, 0, 1], port));
+        let (proxy, handle, task) = start_marmo(&marmo_grpc_outbound(server)).await;
+        tcp_through_socks(proxy, tcp_echo).await;
+        stop_marmo(handle, task).await;
+        drop(xray);
+        tcp_task.abort();
+    });
+}
+
+fn vmess_marmo_inbound() -> String {
+    format!(
+        r#"{{
+  "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
+  "inbounds": [{{
+    "tag": "vm", "protocol": "vmess", "listen": "127.0.0.1:0", "uuid": "{UUID}",
+    "tls": {{ "certificate": {}, "private_key": {} }},
+    "transport": {{ "network": "grpc", "service_name": "svc" }}
+  }}],
+  "outbounds": [{{ "tag": "direct", "protocol": "direct" }}],
+  "route": {{ "final": "direct" }}
+}}"#,
+        json_string(SERVER_CERT),
+        json_string(SERVER_KEY)
+    )
+}
+
+fn xray_vmess_grpc_client(socks_port: u16, server: SocketAddr) -> String {
+    let pin = "ed608c59dc77d50801ed0889fad68623277e400daec375869965a27e90b5ba6f";
+    format!(
+        r#"{{
+  "log": {{ "loglevel": "warning" }},
+  "inbounds": [{{
+    "listen": "127.0.0.1", "port": {socks_port}, "protocol": "socks",
+    "settings": {{ "auth": "noauth", "udp": true }}
+  }}],
+  "outbounds": [{{
+    "protocol": "vmess",
+    "settings": {{ "vnext": [{{ "address": "127.0.0.1", "port": {server_port},
+      "users": [{{ "id": "{UUID}", "security": "auto" }}] }}] }},
+    "streamSettings": {{
+      "network": "grpc", "security": "tls",
+      "tlsSettings": {{ "serverName": "localhost",
+        "pinnedPeerCertSha256": "{pin}" }},
+      "grpcSettings": {{ "serviceName": "svc" }}
+    }}
+  }}]
+}}"#,
+        server_port = server.port(),
+    )
+}
+
+fn xray_vmess_grpc_server(port: u16) -> String {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../marmo-transport/tests/fixtures/tls");
+    format!(
+        r#"{{
+  "log": {{ "loglevel": "warning" }},
+  "inbounds": [{{
+    "listen": "127.0.0.1", "port": {port}, "protocol": "vmess",
+    "settings": {{ "clients": [{{ "id": "{UUID}", "alterId": 0 }}] }},
+    "streamSettings": {{
+      "network": "grpc", "security": "tls",
+      "tlsSettings": {{ "certificates": [{{
+        "certificateFile": "{cert}", "keyFile": "{key}" }}] }},
+      "grpcSettings": {{ "serviceName": "svc" }}
+    }}
+  }}],
+  "outbounds": [{{ "protocol": "freedom", "settings": {{ "finalRules": [
+    {{ "action": "allow", "ip": ["127.0.0.0/8"] }}
+  ] }} }}]
+}}"#,
+        cert = fixtures.join("server.pem").display(),
+        key = fixtures.join("server.key").display(),
+    )
+}
+
+fn vmess_marmo_outbound(server: SocketAddr) -> String {
+    format!(
+        r#"{{
+  "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
+  "inbounds": [{{ "tag": "socks", "protocol": "socks5", "listen": "127.0.0.1:0" }}],
+  "outbounds": [{{ "tag": "vm", "protocol": "vmess", "server": "{server}",
+    "uuid": "{UUID}", "tls": {{ "insecure": true }},
+    "transport": {{ "network": "grpc", "service_name": "svc" }} }}],
+  "route": {{ "final": "vm" }}
+}}"#
+    )
+}
+
+#[test]
+#[ignore = "requires a local xray binary"]
+fn vmess_grpc_interop_with_xray_client() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (tcp_echo, tcp_task) = echo_tcp().await;
+        let (inbound, handle, task) = start_marmo(&vmess_marmo_inbound()).await;
+        let socks_port = free_port();
+        let xray = start_xray(&xray_vmess_grpc_client(socks_port, inbound), socks_port).await;
+        let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
+        tcp_through_socks(socks, tcp_echo).await;
+        stop_marmo(handle, task).await;
+        drop(xray);
+        tcp_task.abort();
+    });
+}
+
+#[test]
+#[ignore = "requires a local xray binary"]
+fn vmess_grpc_outbound_interop_with_xray() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (tcp_echo, tcp_task) = echo_tcp().await;
+        let port = free_port();
+        let xray = start_xray(&xray_vmess_grpc_server(port), port).await;
+        let server = SocketAddr::from(([127, 0, 0, 1], port));
+        let (proxy, handle, task) = start_marmo(&vmess_marmo_outbound(server)).await;
+        tcp_through_socks(proxy, tcp_echo).await;
+        stop_marmo(handle, task).await;
+        drop(xray);
+        tcp_task.abort();
+    });
+}
+
 #[test]
 #[ignore = "requires a local xray binary"]
 fn vless_xudp_interop_with_xray() {
