@@ -111,7 +111,8 @@ fn spawn_trojan(config: &str) -> ReferenceProcess {
 #[ignore = "requires a local trojan-gfw binary"]
 async fn trojan_gfw_client_relays_tcp_to_marmo() {
     let (echo, echo_task) = tcp_echo().await;
-    let (address, handle, serve) = start_marmo(&marmo_inbound()).await;
+    let instance = MarmoInstance::start(&marmo_inbound()).await;
+    let address = instance.address();
     let socks_port = free_port();
     let reference = spawn_trojan(&trojan_gfw_client(socks_port, address));
     let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
@@ -123,16 +124,17 @@ async fn trojan_gfw_client_relays_tcp_to_marmo() {
     client.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"trojan-gfw tcp");
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
+    echo_task.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires a local trojan-gfw binary"]
 async fn trojan_gfw_client_relays_udp_to_marmo() {
     let (echo, echo_task) = udp_echo().await;
-    let (address, handle, serve) = start_marmo(&marmo_inbound()).await;
+    let instance = MarmoInstance::start(&marmo_inbound()).await;
+    let address = instance.address();
     let socks_port = free_port();
     let reference = spawn_trojan(&trojan_gfw_client(socks_port, address));
     let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
@@ -141,9 +143,9 @@ async fn trojan_gfw_client_relays_udp_to_marmo() {
     let payload = socks5_udp_echo(socks, echo, b"trojan-gfw udp").await;
     assert_eq!(payload, b"trojan-gfw udp");
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
+    echo_task.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -155,7 +157,8 @@ async fn marmo_outbound_relays_tcp_to_trojan_gfw() {
     let reference = spawn_trojan(&trojan_gfw_server(port, fallback));
     let server = SocketAddr::from(([127, 0, 0, 1], port));
     wait_for_tcp(server).await;
-    let (proxy, handle, serve) = start_marmo(&marmo_outbound(server)).await;
+    let instance = MarmoInstance::start(&marmo_outbound(server)).await;
+    let proxy = instance.address();
 
     let mut client = socks5_connect(proxy, echo).await;
     client.write_all(b"marmo trojan-gfw").await.expect("write");
@@ -163,10 +166,10 @@ async fn marmo_outbound_relays_tcp_to_trojan_gfw() {
     client.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"marmo trojan-gfw");
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
-    fallback_task.abort();
+    echo_task.shutdown().await;
+    fallback_task.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -178,13 +181,14 @@ async fn marmo_outbound_relays_udp_to_trojan_gfw() {
     let reference = spawn_trojan(&trojan_gfw_server(port, fallback));
     let server = SocketAddr::from(([127, 0, 0, 1], port));
     wait_for_tcp(server).await;
-    let (proxy, handle, serve) = start_marmo(&marmo_outbound(server)).await;
+    let instance = MarmoInstance::start(&marmo_outbound(server)).await;
+    let proxy = instance.address();
 
     let payload = socks5_udp_echo(proxy, echo, b"marmo trojan-gfw udp").await;
     assert_eq!(payload, b"marmo trojan-gfw udp");
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
-    fallback_task.abort();
+    echo_task.shutdown().await;
+    fallback_task.shutdown().await;
 }

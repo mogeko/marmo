@@ -141,7 +141,8 @@ fn spawn_v2ray(config: &str) -> ReferenceProcess {
 #[ignore = "requires a local v2ray binary"]
 async fn v2ray_client_relays_tcp_to_marmo() {
     let (echo, echo_task) = tcp_echo().await;
-    let (address, handle, serve) = start_marmo(&marmo_inbound()).await;
+    let instance = MarmoInstance::start(&marmo_inbound()).await;
+    let address = instance.address();
     let socks_port = free_port();
     let reference = spawn_v2ray(&v2ray_client(socks_port, address));
     let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
@@ -153,16 +154,17 @@ async fn v2ray_client_relays_tcp_to_marmo() {
     client.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"v2ray h2 tcp");
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
+    echo_task.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires a local v2ray binary"]
 async fn v2ray_client_relays_udp_to_marmo() {
     let (echo, echo_task) = udp_echo().await;
-    let (address, handle, serve) = start_marmo(&marmo_inbound()).await;
+    let instance = MarmoInstance::start(&marmo_inbound()).await;
+    let address = instance.address();
     let socks_port = free_port();
     let reference = spawn_v2ray(&v2ray_client(socks_port, address));
     let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
@@ -171,9 +173,9 @@ async fn v2ray_client_relays_udp_to_marmo() {
     let payload = socks5_udp_echo(socks, echo, b"v2ray h2 udp").await;
     assert_eq!(payload, b"v2ray h2 udp");
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
+    echo_task.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -184,7 +186,8 @@ async fn marmo_outbound_relays_tcp_to_v2ray() {
     let reference = spawn_v2ray(&v2ray_server(port));
     let server = SocketAddr::from(([127, 0, 0, 1], port));
     wait_for_tcp(server).await;
-    let (proxy, handle, serve) = start_marmo(&marmo_outbound(server)).await;
+    let instance = MarmoInstance::start(&marmo_outbound(server)).await;
+    let proxy = instance.address();
 
     let mut client = socks5_connect(proxy, echo).await;
     client.write_all(b"marmo h2 tcp").await.expect("write");
@@ -192,9 +195,9 @@ async fn marmo_outbound_relays_tcp_to_v2ray() {
     client.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"marmo h2 tcp");
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
+    echo_task.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -205,12 +208,13 @@ async fn marmo_outbound_relays_udp_to_v2ray() {
     let reference = spawn_v2ray(&v2ray_server(port));
     let server = SocketAddr::from(([127, 0, 0, 1], port));
     wait_for_tcp(server).await;
-    let (proxy, handle, serve) = start_marmo(&marmo_outbound(server)).await;
+    let instance = MarmoInstance::start(&marmo_outbound(server)).await;
+    let proxy = instance.address();
 
     let payload = socks5_udp_echo(proxy, echo, b"marmo h2 udp").await;
     assert_eq!(payload, b"marmo h2 udp");
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
+    echo_task.shutdown().await;
 }

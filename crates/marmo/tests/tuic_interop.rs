@@ -169,7 +169,8 @@ async fn wait_for_quic(server: SocketAddr) {
 #[ignore = "requires a local sing-box binary"]
 async fn sing_box_client_relays_tcp() {
     let (echo, echo_task) = tcp_echo().await;
-    let (address, handle, serve) = start_marmo(&marmo_inbound()).await;
+    let instance = MarmoInstance::start(&marmo_inbound()).await;
+    let address = instance.address();
     let socks_port = free_port();
     let reference = spawn_sing_box(&sing_box_client(socks_port, address, "native"));
     wait_for_tcp(SocketAddr::from(([127, 0, 0, 1], socks_port))).await;
@@ -180,16 +181,17 @@ async fn sing_box_client_relays_tcp() {
     client.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"tuic tcp");
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
+    echo_task.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires a local sing-box binary"]
 async fn sing_box_client_relays_native_udp() {
     let (echo, echo_task) = udp_echo().await;
-    let (address, handle, serve) = start_marmo(&marmo_inbound()).await;
+    let instance = MarmoInstance::start(&marmo_inbound()).await;
+    let address = instance.address();
     let socks_port = free_port();
     let reference = spawn_sing_box(&sing_box_client(socks_port, address, "native"));
     let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
@@ -198,16 +200,17 @@ async fn sing_box_client_relays_native_udp() {
     let payload = socks5_udp_echo(socks, echo, b"tuic native udp").await;
     assert_eq!(payload, b"tuic native udp");
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
+    echo_task.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires a local sing-box binary"]
 async fn sing_box_client_relays_quic_udp() {
     let (echo, echo_task) = udp_echo().await;
-    let (address, handle, serve) = start_marmo(&marmo_inbound()).await;
+    let instance = MarmoInstance::start(&marmo_inbound()).await;
+    let address = instance.address();
     let socks_port = free_port();
     let reference = spawn_sing_box(&sing_box_client(socks_port, address, "quic"));
     let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
@@ -216,16 +219,17 @@ async fn sing_box_client_relays_quic_udp() {
     let payload = socks5_udp_echo(socks, echo, b"tuic quic udp").await;
     assert_eq!(payload, b"tuic quic udp");
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
+    echo_task.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires a local sing-box binary"]
 async fn sing_box_client_relays_fragmented_udp() {
     let (echo, echo_task) = udp_echo().await;
-    let (address, handle, serve) = start_marmo(&marmo_inbound()).await;
+    let instance = MarmoInstance::start(&marmo_inbound()).await;
+    let address = instance.address();
     let socks_port = free_port();
     let reference = spawn_sing_box(&sing_box_client(socks_port, address, "native"));
     let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
@@ -235,9 +239,9 @@ async fn sing_box_client_relays_fragmented_udp() {
     let echoed = socks5_udp_echo(socks, echo, &payload).await;
     assert_eq!(echoed, payload);
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
+    echo_task.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -248,7 +252,8 @@ async fn marmo_outbound_relays_tcp_to_sing_box() {
     let reference = spawn_sing_box(&sing_box_server(port));
     let server = SocketAddr::from(([127, 0, 0, 1], port));
     wait_for_quic(server).await;
-    let (proxy, handle, serve) = start_marmo(&marmo_outbound(server, "native")).await;
+    let instance = MarmoInstance::start(&marmo_outbound(server, "native")).await;
+    let proxy = instance.address();
 
     let mut client = socks5_connect(proxy, echo).await;
     client.write_all(b"marmo tcp").await.expect("write");
@@ -256,9 +261,9 @@ async fn marmo_outbound_relays_tcp_to_sing_box() {
     client.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"marmo tcp");
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
+    echo_task.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -269,14 +274,15 @@ async fn marmo_outbound_relays_native_udp_to_sing_box() {
     let reference = spawn_sing_box(&sing_box_server(port));
     let server = SocketAddr::from(([127, 0, 0, 1], port));
     wait_for_quic(server).await;
-    let (proxy, handle, serve) = start_marmo(&marmo_outbound(server, "native")).await;
+    let instance = MarmoInstance::start(&marmo_outbound(server, "native")).await;
+    let proxy = instance.address();
 
     let payload = socks5_udp_echo(proxy, echo, b"marmo native udp").await;
     assert_eq!(payload, b"marmo native udp");
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
+    echo_task.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -287,14 +293,15 @@ async fn marmo_outbound_relays_quic_udp_to_sing_box() {
     let reference = spawn_sing_box(&sing_box_server(port));
     let server = SocketAddr::from(([127, 0, 0, 1], port));
     wait_for_quic(server).await;
-    let (proxy, handle, serve) = start_marmo(&marmo_outbound(server, "quic")).await;
+    let instance = MarmoInstance::start(&marmo_outbound(server, "quic")).await;
+    let proxy = instance.address();
 
     let payload = socks5_udp_echo(proxy, echo, b"marmo quic udp").await;
     assert_eq!(payload, b"marmo quic udp");
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
+    echo_task.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -305,13 +312,14 @@ async fn marmo_outbound_relays_fragmented_udp_to_sing_box() {
     let reference = spawn_sing_box(&sing_box_server(port));
     let server = SocketAddr::from(([127, 0, 0, 1], port));
     wait_for_quic(server).await;
-    let (proxy, handle, serve) = start_marmo(&marmo_outbound(server, "native")).await;
+    let instance = MarmoInstance::start(&marmo_outbound(server, "native")).await;
+    let proxy = instance.address();
 
     let payload = vec![0xa5_u8; 3000];
     let echoed = socks5_udp_echo(proxy, echo, &payload).await;
     assert_eq!(echoed, payload);
 
-    stop_marmo(handle, serve).await;
+    instance.stop().await;
     drop(reference);
-    echo_task.abort();
+    echo_task.shutdown().await;
 }
