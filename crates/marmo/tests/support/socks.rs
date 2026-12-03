@@ -34,6 +34,47 @@ pub async fn socks5_connect_status(proxy: SocketAddr, target: SocketAddr) -> (Tc
     (stream, status)
 }
 
+/// Negotiates a SOCKS5 CONNECT tunnel to a domain on an existing stream.
+pub async fn socks5_connect_domain_on(stream: &mut TcpStream, domain: &str, port: u16) -> u8 {
+    stream.write_all(&[5, 1, 0]).await.expect("greeting");
+    let mut method = [0_u8; 2];
+    stream.read_exact(&mut method).await.expect("method");
+    assert_eq!(method, [5, 0]);
+
+    let length = u8::try_from(domain.len()).expect("domain length");
+    let mut request = vec![5, 1, 0, 3, length];
+    request.extend_from_slice(domain.as_bytes());
+    request.extend_from_slice(&port.to_be_bytes());
+    stream.write_all(&request).await.expect("request");
+    let mut reply = [0_u8; 10];
+    stream.read_exact(&mut reply).await.expect("reply");
+    assert_eq!(reply[0], 5);
+    reply[1]
+}
+
+/// Opens a SOCKS5 CONNECT tunnel to a domain and returns its reply status.
+pub async fn socks5_connect_domain_status(
+    proxy: SocketAddr, domain: &str, port: u16,
+) -> (TcpStream, u8) {
+    let mut stream = TcpStream::connect(proxy).await.expect("socks connect");
+    let status = socks5_connect_domain_on(&mut stream, domain, port).await;
+    (stream, status)
+}
+
+/// Opens a SOCKS5 CONNECT tunnel to a domain and asserts success.
+pub async fn socks5_connect_domain(proxy: SocketAddr, domain: &str, port: u16) -> TcpStream {
+    let (stream, status) = socks5_connect_domain_status(proxy, domain, port).await;
+    assert_eq!(status, 0, "SOCKS5 CONNECT failed");
+    stream
+}
+
+/// Negotiates a SOCKS5 CONNECT tunnel to a `host:port` string on an existing stream.
+pub async fn socks5_connect_host_on(stream: &mut TcpStream, target: &str) -> u8 {
+    let (domain, port) = target.rsplit_once(':').expect("host:port target");
+    let port = port.parse().expect("target port");
+    socks5_connect_domain_on(stream, domain, port).await
+}
+
 /// Opens a SOCKS5 CONNECT tunnel and asserts success.
 pub async fn socks5_connect(proxy: SocketAddr, target: SocketAddr) -> TcpStream {
     let (stream, status) = socks5_connect_status(proxy, target).await;
@@ -79,6 +120,16 @@ pub fn socks5_udp_packet_frag(target: SocketAddr, frag: u8, payload: &[u8]) -> V
 /// Encodes one unfragmented SOCKS5 UDP request.
 pub fn socks5_udp_packet(target: SocketAddr, payload: &[u8]) -> Vec<u8> {
     socks5_udp_packet_frag(target, 0, payload)
+}
+
+/// Encodes one SOCKS5 UDP request carrying a domain target.
+pub fn socks5_udp_packet_domain(domain: &str, port: u16, payload: &[u8]) -> Vec<u8> {
+    let length = u8::try_from(domain.len()).expect("domain length");
+    let mut packet = vec![0, 0, 0, 3, length];
+    packet.extend_from_slice(domain.as_bytes());
+    packet.extend_from_slice(&port.to_be_bytes());
+    packet.extend_from_slice(payload);
+    packet
 }
 
 /// Round-trips one payload through a SOCKS5 UDP association.
