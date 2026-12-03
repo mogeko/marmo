@@ -1,6 +1,7 @@
 //! Property tests for parsing boundaries that see untrusted text.
 
 use marmo::{Config, Endpoint, Metadata, Network, Router};
+use marmo_proto::mux::{NETWORK_TCP, encode_new_meta, parse_meta};
 use proptest::prelude::*;
 
 const ROUTES: &str = r#"{
@@ -27,6 +28,28 @@ proptest! {
         if let Ok(config) = Config::from_json(&text) {
             let _ = Router::compile(&config);
         }
+    }
+
+    #[test]
+    fn endpoint_text_round_trips(label in "[a-z0-9]{1,20}", port in any::<u16>()) {
+        let text = format!("{label}.example:{port}");
+        let endpoint = Endpoint::parse(&text).expect("endpoint");
+        let reparsed = Endpoint::parse(&endpoint.to_string()).expect("reparse");
+        prop_assert_eq!(endpoint, reparsed);
+    }
+
+    #[test]
+    fn mux_new_metadata_round_trips(
+        session in any::<u16>(),
+        label in "[a-z0-9]{1,20}",
+        port in any::<u16>(),
+    ) {
+        let target = Endpoint::from_domain(&label, port).expect("target");
+        let mut out = [0_u8; 1024];
+        let length = encode_new_meta(session, &target, NETWORK_TCP, &mut out).expect("encode");
+        let meta = parse_meta(&out[..length]).expect("parse");
+        prop_assert_eq!(meta.session, session);
+        prop_assert_eq!(meta.target.as_ref(), Some(&target));
     }
 
     #[test]

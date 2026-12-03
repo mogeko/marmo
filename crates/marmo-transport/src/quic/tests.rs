@@ -346,6 +346,48 @@ async fn wait_idle_finishes_after_endpoint_close() {
         .expect("server task");
 }
 
+#[test]
+fn options_debug_redacts_credentials() {
+    let mut client = QuicClientOptions::new("localhost", &[]);
+    client.client_certificate = Some("CLIENT-CERT");
+    client.client_private_key = Some("CLIENT-KEY");
+    let debug = format!("{client:?}");
+    assert!(!debug.contains("CLIENT-CERT"));
+    assert!(!debug.contains("CLIENT-KEY"));
+    assert!(debug.contains("<redacted>"));
+
+    let mut server = QuicServerOptions::new("SERVER-CERT", "SERVER-KEY", &[]);
+    server.client_ca = Some("CLIENT-CA");
+    let debug = format!("{server:?}");
+    assert!(!debug.contains("SERVER-CERT"));
+    assert!(!debug.contains("SERVER-KEY"));
+    assert!(!debug.contains("CLIENT-CA"));
+    assert!(debug.contains("<redacted>"));
+}
+
+#[test]
+fn rejects_invalid_quic_options() {
+    assert!(matches!(validate_alpn(&[]), Err(QuicError::Alpn)));
+    assert!(matches!(validate_alpn(&["".into()]), Err(QuicError::Alpn)));
+    assert!(matches!(
+        validate_alpn(&["x".repeat(256)]),
+        Err(QuicError::Alpn)
+    ));
+    assert!(matches!(
+        idle_timeout(Some(Duration::ZERO)),
+        Err(QuicError::Config(_))
+    ));
+    assert!(
+        QuicClientOptions::new("localhost", &[])
+            .idle_timeout
+            .is_none()
+    );
+    assert_eq!(
+        QuicServerOptions::new("cert", "key", &[]).client_auth,
+        crate::tls::ClientAuth::None
+    );
+}
+
 #[tokio::test]
 async fn closing_the_endpoint_wakes_accept() {
     let alpns = alpn("h3");

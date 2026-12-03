@@ -168,4 +168,45 @@ mod tests {
         drop(stream);
         task.await.expect("task");
     }
+
+    async fn expect_connect_error(response: Vec<u8>) -> io::Error {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut request = [0_u8; 1024];
+            let _ = socket.read(&mut request).await;
+            let _ = socket.write_all(&response).await;
+        });
+
+        let server = Endpoint::from(address);
+        let target = Endpoint::from_domain("example.com", 80).expect("target");
+        let error = match connect(&Dialer::default(), &server, &target).await {
+            Ok(_) => panic!("connect unexpectedly succeeded"),
+            Err(error) => error,
+        };
+        let _ = task.await;
+        error
+    }
+
+    #[tokio::test]
+    async fn rejects_a_non_200_response() {
+        let error =
+            expect_connect_error(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n".to_vec())
+                .await;
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
+        assert!(error.to_string().contains("407"));
+    }
+
+    #[tokio::test]
+    async fn rejects_an_oversized_response_head() {
+        let error = expect_connect_error(vec![b'x'; HEAD_MAX + 1]).await;
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn rejects_eof_before_the_response() {
+        let error = expect_connect_error(Vec::new()).await;
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    }
 }

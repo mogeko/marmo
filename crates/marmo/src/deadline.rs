@@ -61,3 +61,38 @@ pub(crate) async fn wait_for_activity(limit: Option<Duration>, activity: &Notify
         None => std::future::pending().await,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metrics::Metrics;
+
+    #[tokio::test(start_paused = true)]
+    async fn deadline_expires_and_records_a_timeout() {
+        let metrics = Arc::new(Metrics::new(None));
+        let deadline = Deadline::after(Duration::from_millis(10), Arc::clone(&metrics));
+
+        let result = deadline.run(std::future::pending::<()>()).await;
+
+        assert_eq!(result, Err(Elapsed));
+        assert_eq!(metrics.snapshot().timeouts_handshake, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn deadline_returns_the_value_before_expiry() {
+        let metrics = Arc::new(Metrics::new(None));
+        let deadline = Deadline::after(Duration::from_millis(10), metrics);
+
+        assert_eq!(deadline.run(async { 7 }).await, Ok(7));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_for_activity_times_out_or_wakes() {
+        let notify = Arc::new(Notify::new());
+        assert!(wait_for_activity(Some(Duration::from_millis(10)), &notify).await);
+
+        let notify = Arc::new(Notify::new());
+        notify.notify_one();
+        assert!(!wait_for_activity(Some(Duration::from_millis(10)), &notify).await);
+    }
+}

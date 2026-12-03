@@ -7,7 +7,9 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use hickory_resolver::TokioResolver;
 use hickory_resolver::config::{NameServerConfig, ResolveHosts, ResolverConfig, ResolverOpts};
@@ -431,7 +433,7 @@ impl DnsResolver for HickoryResolver {
             let lookup = self.resolver.lookup_ip(name).await.map_err(map_net_error)?;
             let ttl = lookup
                 .valid_until()
-                .saturating_duration_since(Instant::now());
+                .saturating_duration_since(std::time::Instant::now());
             let addresses: Vec<IpAddr> = lookup.iter().collect();
             if addresses.is_empty() {
                 return Err(DnsError::NotFound);
@@ -656,7 +658,7 @@ mod tests {
         assert_eq!(snapshot.dns_cache_hits, 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn expires_positive_answers() {
         let fake = Fake::new(vec![
             Ok(DnsAnswer::new(
@@ -676,7 +678,7 @@ mod tests {
         assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn ttl_churn_keeps_the_eviction_queue_bounded() {
         let mut answers = Vec::new();
         for _ in 0..6 {
@@ -819,7 +821,7 @@ mod tests {
         assert_eq!(runtime.metrics.snapshot().dns_fallbacks, 0);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn times_out_a_slow_lookup() {
         let fake: Arc<dyn DnsResolver> = Fake::delayed(Duration::from_millis(50));
         let runtime = runtime(injected(fake), policy(1, 8, 4));

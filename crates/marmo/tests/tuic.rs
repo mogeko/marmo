@@ -287,6 +287,24 @@ async fn rejects_bad_credentials_and_auth_timeout() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn drops_before_authentication() {
+    let _guard = TEST_LOCK.lock().await;
+    let (server_address, server_handle, server_task) = server().await;
+    let metrics = server_handle.clone();
+
+    let (endpoint, connection) = quic_client(server_address).await;
+    drop(connection);
+    endpoint.close();
+    drop(endpoint);
+
+    stop(server_handle, server_task).await;
+    let snapshot = metrics.metrics();
+    assert_eq!(snapshot.tuic_streams_accepted, 0);
+    assert_eq!(snapshot.tuic_associations_opened, 0);
+    assert_eq!(snapshot.connections_active, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn completes_a_handshake_slower_than_the_reaper_tick() {
     let _guard = TEST_LOCK.lock().await;
     let (server_address, server_handle, server_task) = server().await;

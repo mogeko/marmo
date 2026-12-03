@@ -3,7 +3,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use marmo::{BoundInstance, BuildError, Config, Instance, InstanceHandle, ServeError};
+use marmo::{BindError, BoundInstance, BuildError, Config, Instance, InstanceHandle, ServeError};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
@@ -78,6 +78,17 @@ async fn stop(handle: InstanceHandle, task: JoinHandle<Result<(), ServeError>>) 
         .expect("serve timeout")
         .expect("join")
         .expect("serve");
+}
+
+async fn wait_until<F: Fn() -> bool>(condition: F, what: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while !condition() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 async fn socks5_connect(client: &mut TcpStream, target: SocketAddr) -> u8 {
@@ -217,6 +228,31 @@ async fn idle_timeout_closes_the_relay() {
         .await
         .expect("idle close");
     assert!(matches!(result, Ok(0) | Err(_)));
+    assert!(handle.metrics().timeouts_idle >= 1);
+
+    stop(handle, serve).await;
+    echo_task.abort();
+}
+
+#[tokio::test]
+async fn zero_idle_timeout_keeps_the_relay_open() {
+    let (echo, echo_task) = echo_server().await;
+    let json = r#"{
+      "limits": { "handshake_timeout_s": 2, "idle_timeout_s": 0 },
+      "inbounds": [
+        { "tag": "socks", "protocol": "socks5", "listen": "127.0.0.1:0" }
+      ],
+      "route": { "final": "direct" }
+    }"#;
+    let (address, handle, serve) = start(json).await;
+
+    let mut client = TcpStream::connect(address).await.expect("connect");
+    assert_eq!(socks5_connect(&mut client, echo).await, 0);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    client.write_all(b"z").await.expect("write");
+    let mut buffer = [0_u8; 1];
+    client.read_exact(&mut buffer).await.expect("read");
+    assert_eq!(&buffer, b"z");
 
     stop(handle, serve).await;
     echo_task.abort();
@@ -244,6 +280,7 @@ async fn connection_limit_rejects_extra_clients() {
     let mut method = [0_u8; 2];
     let result = timeout(Duration::from_secs(1), second.read_exact(&mut method)).await;
     assert!(matches!(result, Ok(Err(_)) | Err(_)));
+    assert_eq!(handle.metrics().connections_rejected, 1);
 
     stop(handle, serve).await;
     echo_task.abort();
@@ -252,14 +289,174 @@ async fn connection_limit_rejects_extra_clients() {
 #[tokio::test]
 async fn external_shutdown_stops_serve() {
     let bound = start_bound(DIRECT).await;
-    let serve = tokio::spawn(bound.serve_with_shutdown(async {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    let (shutdown, wait) = tokio::sync::oneshot::channel();
+    let serve = tokio::spawn(bound.serve_with_shutdown(async move {
+        let _ = wait.await;
     }));
+    shutdown.send(()).expect("shutdown");
     timeout(Duration::from_secs(2), serve)
         .await
         .expect("serve timeout")
         .expect("join")
         .expect("serve");
+}
+
+#[tokio::test]
+async fn instance_serve_stops_via_handle() {
+    let config = Config::from_json(DIRECT).expect("config");
+    let instance = Instance::builder(config).build().expect("build");
+    let handle = instance.handle();
+    assert!(!handle.is_shutdown());
+    let _ = instance.metrics();
+
+    let serve = tokio::spawn(instance.serve());
+    handle.shutdown();
+    timeout(Duration::from_secs(2), serve)
+        .await
+        .expect("serve timeout")
+        .expect("join")
+        .expect("serve");
+    assert!(handle.is_shutdown());
+}
+
+#[tokio::test]
+async fn instance_serve_with_shutdown_stops() {
+    let config = Config::from_json(DIRECT).expect("config");
+    let instance = Instance::builder(config).build().expect("build");
+    let (shutdown, wait) = tokio::sync::oneshot::channel();
+
+    let serve = tokio::spawn(instance.serve_with_shutdown(async move {
+        let _ = wait.await;
+    }));
+    shutdown.send(()).expect("shutdown");
+    timeout(Duration::from_secs(2), serve)
+        .await
+        .expect("serve timeout")
+        .expect("join")
+        .expect("serve");
+}
+
+#[tokio::test]
+async fn bind_failure_rolls_back_earlier_listeners() {
+    let occupied = TcpListener::bind(("127.0.0.1", 0)).await.expect("occupied");
+    let occupied_address = occupied.local_addr().expect("occupied addr");
+    let good = TcpListener::bind(("127.0.0.1", 0)).await.expect("good");
+    let good_port = good.local_addr().expect("good addr").port();
+    drop(good);
+
+    let json = format!(
+        r#"{{
+          "inbounds": [
+            {{ "tag": "first", "protocol": "socks5", "listen": "127.0.0.1:{good_port}" }},
+            {{ "tag": "second", "protocol": "socks5", "listen": "127.0.0.1:{}" }}
+          ],
+          "route": {{ "final": "direct" }}
+        }}"#,
+        occupied_address.port()
+    );
+    let config = Config::from_json(&json).expect("config");
+    let error = match Instance::builder(config)
+        .build()
+        .expect("build")
+        .bind()
+        .await
+    {
+        Ok(_) => panic!("bind unexpectedly succeeded"),
+        Err(error) => error,
+    };
+
+    match error {
+        BindError::Inbound { inbound, .. } => assert_eq!(inbound, "second"),
+        other => panic!("unexpected bind error: {other:?}"),
+    }
+    TcpListener::bind(("127.0.0.1", good_port))
+        .await
+        .expect("first listener should be closed");
+    drop(occupied);
+}
+
+#[tokio::test]
+async fn shutdown_cancels_an_in_flight_relay() {
+    let target = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+    let target_address = target.local_addr().expect("addr");
+    let target_task = tokio::spawn(async move {
+        let (mut stream, _) = target.accept().await.expect("accept");
+        let mut buffer = [0_u8; 1];
+        let _ = stream.read(&mut buffer).await;
+    });
+
+    let (address, handle, serve) = start(DIRECT).await;
+    let mut client = TcpStream::connect(address).await.expect("connect");
+    assert_eq!(socks5_connect(&mut client, target_address).await, 0);
+    handle.shutdown();
+
+    let mut buffer = [0_u8; 1];
+    let result = timeout(Duration::from_secs(2), client.read(&mut buffer))
+        .await
+        .expect("shutdown timeout");
+    assert!(matches!(result, Ok(0) | Err(_)));
+
+    let metrics = handle.clone();
+    stop(handle, serve).await;
+    target_task.await.expect("target task");
+    assert_eq!(metrics.metrics().connections_active, 0);
+}
+
+#[tokio::test]
+async fn connection_permit_is_released_after_close() {
+    let (echo, echo_task) = echo_server().await;
+    let json = r#"{
+      "limits": { "max_connections": 1, "handshake_timeout_s": 2 },
+      "inbounds": [
+        { "tag": "socks", "protocol": "socks5", "listen": "127.0.0.1:0" }
+      ],
+      "route": { "final": "direct" }
+    }"#;
+    let (address, handle, serve) = start(json).await;
+
+    let mut first = TcpStream::connect(address).await.expect("connect");
+    assert_eq!(socks5_connect(&mut first, echo).await, 0);
+    first.write_all(b"x").await.expect("write");
+    let mut byte = [0_u8; 1];
+    first.read_exact(&mut byte).await.expect("echo");
+    drop(first);
+
+    let metrics = handle.clone();
+    wait_until(
+        || metrics.metrics().connections_active == 0,
+        "connection close",
+    )
+    .await;
+
+    let mut second = TcpStream::connect(address).await.expect("connect");
+    assert_eq!(socks5_connect(&mut second, echo).await, 0);
+    second.write_all(b"y").await.expect("write");
+    second.read_exact(&mut byte).await.expect("echo");
+
+    stop(handle, serve).await;
+    echo_task.abort();
+}
+
+#[tokio::test]
+async fn zero_max_connections_rejects_every_client() {
+    let json = r#"{
+      "limits": { "max_connections": 0, "handshake_timeout_s": 2 },
+      "inbounds": [
+        { "tag": "socks", "protocol": "socks5", "listen": "127.0.0.1:0" }
+      ],
+      "route": { "final": "direct" }
+    }"#;
+    let (address, handle, serve) = start(json).await;
+
+    let mut client = TcpStream::connect(address).await.expect("connect");
+    let mut buffer = [0_u8; 1];
+    let result = timeout(Duration::from_secs(1), client.read(&mut buffer)).await;
+    assert!(matches!(result, Ok(Ok(0)) | Ok(Err(_))));
+
+    let metrics = handle.metrics();
+    assert_eq!(metrics.connections_accepted, 0);
+    assert_eq!(metrics.connections_rejected, 1);
+    stop(handle, serve).await;
 }
 
 #[tokio::test]
@@ -338,8 +535,17 @@ async fn selector_falls_back_after_a_dead_node() {
     assert_eq!(&buffer, b"fallback");
 
     drop(client);
-    tokio::time::sleep(Duration::from_millis(50)).await;
     let metrics = handle.clone();
+    wait_until(
+        || {
+            let snapshot = metrics.metrics();
+            snapshot.connections_active == 0
+                && snapshot.bytes_client_to_remote >= 8
+                && snapshot.bytes_remote_to_client >= 8
+        },
+        "relay metrics",
+    )
+    .await;
     stop(handle, serve).await;
     let snapshot = metrics.metrics();
     assert!(snapshot.connections_accepted >= 1);
@@ -348,6 +554,41 @@ async fn selector_falls_back_after_a_dead_node() {
     assert!(snapshot.bytes_client_to_remote >= 8);
     assert!(snapshot.bytes_remote_to_client >= 8);
     dead_task.abort();
+    echo_task.abort();
+}
+
+#[tokio::test]
+async fn selector_health_probes_run_and_update_metrics() {
+    let (echo, echo_task) = echo_server().await;
+    let json = format!(
+        r#"{{
+          "limits": {{ "handshake_timeout_s": 2, "idle_timeout_s": 5 }},
+          "inbounds": [
+            {{ "tag": "socks", "protocol": "socks5", "listen": "127.0.0.1:0" }}
+          ],
+          "outbounds": [
+            {{ "tag": "direct", "protocol": "direct" }},
+            {{ "tag": "group", "protocol": "selector", "nodes": ["direct"],
+               "strategy": "least_latency",
+               "health_check": {{ "target": "127.0.0.1:{}", "interval_s": 1, "timeout_s": 1 }} }}
+          ],
+          "route": {{ "final": "group" }}
+        }}"#,
+        echo.port()
+    );
+    let (address, handle, serve) = start(&json).await;
+    let metrics = handle.clone();
+    wait_until(|| metrics.metrics().health_probes >= 1, "health probe").await;
+    assert_eq!(metrics.metrics().health_failures, 0);
+
+    let mut client = TcpStream::connect(address).await.expect("connect");
+    assert_eq!(socks5_connect(&mut client, echo).await, 0);
+    client.write_all(b"h").await.expect("write");
+    let mut buffer = [0_u8; 1];
+    client.read_exact(&mut buffer).await.expect("read");
+    assert_eq!(&buffer, b"h");
+
+    stop(handle, serve).await;
     echo_task.abort();
 }
 

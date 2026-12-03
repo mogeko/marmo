@@ -294,7 +294,7 @@ mod tests {
         assert_eq!(stats.remote_to_client, 4);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn unidirectional_traffic_keeps_the_idle_deadline_open() {
         let (mut client, client_relay) = duplex_pair(64);
         let (remote_relay, mut remote) = duplex_pair(64);
@@ -314,7 +314,7 @@ mod tests {
             let mut byte = [0_u8; 1];
             client.read_exact(&mut byte).await.expect("read");
             assert_eq!(&byte, b"x");
-            tokio::time::sleep(Duration::from_millis(40)).await;
+            tokio::time::advance(Duration::from_millis(40)).await;
         }
 
         drop(client);
@@ -342,7 +342,7 @@ mod tests {
         assert_eq!(counters.snapshot().client_to_remote, 3);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn idle_both_directions_returns_idle() {
         let (client, client_relay) = duplex_pair(64);
         let (remote_relay, remote) = duplex_pair(64);

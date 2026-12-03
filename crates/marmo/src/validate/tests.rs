@@ -29,6 +29,76 @@ fn default_config_is_valid() {
 }
 
 #[test]
+fn rejects_invalid_outbound_shapes() {
+    let cases = [
+        (
+            r#"{"outbounds":[{"tag":"h","protocol":"http"}]}"#,
+            "outbounds[0].server",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"h","protocol":"http","server":"not-an-endpoint"}]}"#,
+            "outbounds[0].server",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"h","protocol":"http","server":"127.0.0.1:1","password":"x"}]}"#,
+            "outbounds[0]",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"s","protocol":"shadowsocks"}]}"#,
+            "outbounds[0].server",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"s","protocol":"shadowsocks","server":"127.0.0.1:1"}]}"#,
+            "outbounds[0].method",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"s","protocol":"shadowsocks","server":"127.0.0.1:1","method":"bogus"}]}"#,
+            "outbounds[0].method",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"s","protocol":"shadowsocks","server":"127.0.0.1:1","method":"2022-blake3-aes-128-gcm"}]}"#,
+            "outbounds[0].password",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"s","protocol":"shadowsocks","server":"127.0.0.1:1","method":"2022-blake3-aes-128-gcm","password":"short"}]}"#,
+            "outbounds[0].password",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"g","protocol":"selector"}]}"#,
+            "outbounds[0].nodes",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"g","protocol":"selector","nodes":[]}]}"#,
+            "outbounds[0].nodes",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"g","protocol":"selector","nodes":["g"],"strategy":"manual"}]}"#,
+            "outbounds[0].nodes[0]",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"g","protocol":"selector","nodes":["missing"],"strategy":"manual"}]}"#,
+            "outbounds[0].nodes[0]",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"g","protocol":"selector","nodes":["d"],"strategy":"manual","health_check":{"target":"bad","interval_s":1,"timeout_s":1}},{"tag":"d","protocol":"direct"}]}"#,
+            "outbounds[0].health_check.target",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"g","protocol":"selector","nodes":["d"],"strategy":"manual","health_check":{"target":"127.0.0.1:1","interval_s":0,"timeout_s":1}},{"tag":"d","protocol":"direct"}]}"#,
+            "outbounds[0].health_check",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"g","protocol":"selector","nodes":["d"],"strategy":"manual","health_check":{"target":"127.0.0.1:1","interval_s":1,"timeout_s":2}},{"tag":"d","protocol":"direct"}]}"#,
+            "outbounds[0].health_check",
+        ),
+    ];
+
+    for (text, path) in cases {
+        assert_path(error(text), path);
+    }
+}
+
+#[test]
 fn rejects_unsupported_version() {
     assert_path(error(r#"{"version":1}"#), "version");
     assert_path(error(r#"{"version":3}"#), "version");

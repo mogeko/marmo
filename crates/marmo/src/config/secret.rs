@@ -29,3 +29,17 @@ impl fmt::Debug for SecretString {
         f.write_str("<redacted>")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exposes_the_secret_and_redacts_debug() {
+        let secret = SecretString::new("hunter2");
+        assert_eq!(secret.expose(), "hunter2");
+        let debug = format!("{secret:?}");
+        assert!(!debug.contains("hunter2"));
+        assert!(debug.contains("<redacted>"));
+    }
+}

@@ -288,6 +288,37 @@ fn redacts_tls_private_key_in_debug() {
 }
 
 #[test]
+fn redacts_config_credentials_in_debug() {
+    let text = r#"{
+      "inbounds": [
+        {
+          "tag": "ss",
+          "protocol": "shadowsocks",
+          "listen": "127.0.0.1:1",
+          "method": "2022-blake3-aes-128-gcm",
+          "password": "MDEyMzQ1Njc4OWFiY2RlZg=="
+        },
+        {
+          "tag": "vless",
+          "protocol": "vless",
+          "listen": "127.0.0.1:2",
+          "uuid": "00112233-4455-6677-8899-aabbccddeeff",
+          "tls": {
+            "certificate": "-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----",
+            "private_key": "-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"
+          }
+        }
+      ],
+      "route": { "final": "direct" }
+    }"#;
+    let config = Config::from_json(text).expect("config");
+    let debug = format!("{config:?}");
+    assert!(!debug.contains("MDEyMzQ1Njc4OWFiY2RlZg=="));
+    assert!(!debug.contains("00112233-4455-6677-8899-aabbccddeeff"));
+    assert!(debug.contains("Config"));
+}
+
+#[test]
 fn rejects_unknown_fields() {
     let error = Config::from_json(r#"{"unknown": true}"#).expect_err("unknown");
     match error {
