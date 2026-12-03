@@ -78,13 +78,13 @@ Everything else is post-1.0 work (§19):
 | --- | --- |
 | SOCKS5 CONNECT + UDP ASSOCIATE inbound | — |
 | HTTP CONNECT + forward inbound | — |
-| HTTP CONNECT outbound | XHTTP transport |
+| HTTP CONNECT outbound | — |
 | Shadowsocks 2022 TCP/UDP | — |
 | Trojan inbound/outbound (TLS, TCP/UDP, fallback) | — |
-| VLESS inbound/outbound (TCP/TLS/WS/H2/gRPC, TCP/UoT/XUDP, Mux.Cool) | gRPC multi-mode (P3-13) |
-| VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2/gRPC) | gRPC multi-mode (P3-13) |
+| VLESS inbound/outbound (TCP/TLS/WS/H2/gRPC/XHTTP, TCP/UoT/XUDP, Mux.Cool) | H3 (P3-14), gRPC multi-mode (P3-13) |
+| VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2/gRPC/XHTTP) | H3 (P3-14), gRPC multi-mode (P3-13) |
 | TLS 1.3 client/server, ALPN, mTLS | `http_head` probes, jitter, backoff |
-| QUIC endpoint, stream, and datagram adapters (`quinn`) | XHTTP `h3` later |
+| QUIC endpoint, stream, and datagram adapters (`quinn`) | XHTTP H3 (P3-14) |
 | TUIC v5 inbound/outbound over QUIC | TUIC multi-user and connection pooling (P3-7/P3-8) |
 | Hysteria2 inbound/outbound over QUIC | Brutal parity, Salamander, multi-user, injected masquerade (P3-9..P3-12) |
 | manual/RR/random/fallback/least-latency, TCP probes, root-level H2 pooling | — |
@@ -274,8 +274,8 @@ direction per connection, 30 s idle, 256 KiB stream and 1 MiB connection
 windows, 256 KiB datagram buffers, and a 64-entry server incoming queue with a
 1 MiB total handshake buffer. TUIC implements its protocol framing in `marmo`
 over these primitives; Hysteria2 does the same. XHTTP `stream-one` is an H2
-mode under ADR-0039; its `h3` path (P3-14) reuses the same QUIC
-endpoint.
+mode under ADR-0039; its `h3` path (P3-14, ADR-0040 Proposed) reuses the same
+QUIC endpoint.
 
 TUIC v5 is the first protocol over that endpoint (ADR-0036). A TUIC inbound is
 a UDP-only QUIC listener; `BoundInbound` carries either a TCP listener or a QUIC
@@ -600,8 +600,9 @@ and 64 streams in flight, so `mux: true` nests over pooled HTTP/2 streams
 (`POST /{serviceName}/Tun`, protobuf `Hunk` messages), under ADR-0038;
 `TunMulti` is P3-13. XHTTP `stream-one` over TLS + h2 is implemented under
 ADR-0039 for roadmap P3-6; it is an H2 mode and reuses the H2
-manager. `h3` (P3-14), `stream-up` (P3-15), and `packet-up` (P3-16) are
-follow-ups. VMess implements the AEAD header only; legacy
+manager. `h3` (P3-14, ADR-0040 Proposed), `stream-up` (P3-15), and
+`packet-up` (P3-16) are follow-ups; XMUX is P3-17. VMess implements the AEAD
+header only; legacy
 CFB is not planned. Its inbound terminates Mux.Cool for TCP and UDP sessions;
 the outbound uses direct UDP by default and `mux: true` for client-side pooling
 (ADR-0027). VMess uses the same inbound stream budget and outbound HTTP/2 pool
@@ -1012,7 +1013,7 @@ The current release line is `0.0.4`. The dependency-ordered work list is in
 | --- | --- |
 | QUIC, TUIC, Hysteria2 | `quinn` |
 | gRPC transport | `h2` (in-tree framing, gun mode; P3-13 multi-mode) |
-| XHTTP transport | `h2`, later `quinn` (`h3`) |
+| XHTTP transport | `h2`; `quinn` H3 (P3-14); XMUX (P3-17) |
 | Rule sets, GEOIP/GEOSITE | injected `DomainSet`/`IpSet` |
 | Process rules | injected `ProcessResolver` |
 | `http_head` health checks, jitter, backoff | `tokio::time` |
@@ -1047,7 +1048,7 @@ Open questions:
 
 ## 21. Decision index
 
-Current decisions are ADR-0017 through ADR-0038. Historical decisions from the
+Current decisions are ADR-0017 through ADR-0040. Historical decisions from the
 initial implementation are ADR-0001 through ADR-0016 and remain in
 [`docs/decisions/`](decisions/README.md); their bodies are unchanged.
 
@@ -1075,3 +1076,5 @@ initial implementation are ADR-0001 through ADR-0016 and remain in
 | [0036](decisions/0036-tuic-v5.md) | TUIC v5 inbound and outbound | Accepted |
 | [0037](decisions/0037-hysteria2.md) | Hysteria2 inbound and outbound | Accepted |
 | [0038](decisions/0038-grpc-transport.md) | gRPC transport over HTTP/2 | Accepted |
+| [0039](decisions/0039-xhttp-stream-one.md) | XHTTP stream-one transport over HTTP/2 | Accepted |
+| [0040](decisions/0040-xhttp-h3.md) | XHTTP stream-one over HTTP/3 | Proposed |

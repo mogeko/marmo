@@ -78,7 +78,7 @@ under ADR-0030, and root HTTP/2 multiplexing/pooling under ADR-0031.
 ## Phase 3 — QUIC, TUIC, Hysteria2, gRPC, XHTTP
 
 **Status: in progress.** P3-1 through P3-6 are complete. P3-7 through P3-13 are
-Phase 3 follow-ups; P3-14 through P3-16 are XHTTP follow-ups and are not gate
+Phase 3 follow-ups; P3-14 through P3-17 are XHTTP follow-ups and are not gate
 items.
 
 | ID | Item | Status | Depends on | Exit criteria | Estimate |
@@ -96,9 +96,10 @@ items.
 | P3-11 | Hysteria2 multi-user authentication | Planned | P3-4 | Bounded user table, auth IDs, duplicate rejection, secret zeroization, multi-user tests | 1 d |
 | P3-12 | Hysteria2 injected masquerade provider | Planned | P3-4 | Embedder-supplied file/proxy response source, bounded headers/body, no library filesystem I/O, explicit proxy SSRF policy | 1–2 d |
 | P3-13 | gRPC multi-mode (`TunMulti`) | Planned (follow-up) | P3-5 | `multiMode: true`, `TunMulti`, bounded hunk framing and stream IDs, Xray interop | 1–2 d |
-| P3-14 | XHTTP `h3` stream-one | Planned (follow-up) | P3-6, P3-2 | QUIC endpoint reuse, `h3` ALPN, inbound TCP/UDP binding decision, VLESS/VMess interop, bounded bodies | 2–3 d |
+| P3-14 | XHTTP `h3` stream-one | Planned (follow-up) | P3-6, P3-2 | QUIC endpoint reuse, exact `h3` ALPN, UDP-only inbound, VLESS/VMess interop, bounded bodies (ADR-0040 proposed) | 2–3 d |
 | P3-15 | XHTTP stream-up | Planned (conditional) | P3-6 | Separate upload POST and download GET, session correlation, bounded upload handling, keep-alives, reference interop; only on a real peer or embedder requirement | 2–3 d |
 | P3-16 | XHTTP packet-up | Planned (conditional) | P3-6 | Sequential POST framing with session and sequence, bounded reorder buffer, `scMaxEachPostBytes`, CDN interop; only on a real peer or embedder requirement | 3–4 d |
+| P3-17 | XHTTP XMUX connection reuse | Planned (conditional) | P3-6; P3-14 for h3 | Bounded `maxConcurrency`, `maxConnections`, `cMaxReuseTimes`, `hMaxRequestTimes`, `hMaxReusableSecs`, `hKeepAlivePeriod`; H2/H3 outbound integration; no unbounded connections; Xray interop; only on a measured reuse or CDN requirement | 3–5 d |
 
 XHTTP is newer than ADR-0002: current Xray releases removed HTTP/2 in favour
 of XHTTP, so it is the compatibility transport to add after the H2 work. P3-6
@@ -110,9 +111,11 @@ alongside P3-7 through P3-13, reuses the QUIC endpoint, and is not required by
 the Phase 3 gate. `stream-up` (P3-15) and `packet-up` (P3-16) are not
 scheduled: they land only if a real peer or embedder requires them, or a
 measured CDN compatibility gap appears.
-`stream-up` comes first; `packet-up` follows only if that gap remains. Phase 4
-does not depend on any of them. XMUX, `downloadSettings`, custom headers, and
-other Xray `extra` settings remain out of scope until a measured need.
+`stream-up` comes first; `packet-up` follows only if that gap remains. `XMUX`
+is P3-17: bounded connection-reuse policy for H2 and H3, also conditional on a
+measured reuse or CDN requirement. Phase 4 does not depend on P3-14 through
+P3-17. `downloadSettings`, custom headers, and other Xray `extra` settings
+remain out of scope until a separate measured need.
 
 TUIC v5 is the current protocol version; v4 is the obsolete, incompatible
 generation and is not planned (a new ADR and an embedder requirement would be
@@ -134,8 +137,9 @@ through P3-12, and is not a Phase 3 gate item. Phase 4 does not depend on it.
 **Phase 3 gate:** QUIC adapter bounded and cancellable; TUIC and Hysteria2
 interop against self-hosted reference implementations; gRPC gun
 framing/trailer tests (P3-13 multi-mode is not a gate item); XHTTP ADR and H2
-stream-one interop (P3-14 h3, P3-15 stream-up, and P3-16 packet-up are not gate
-items); fuzz/decoder coverage where a new codec exists; docs updated.
+stream-one interop (P3-14 h3, P3-15 stream-up, P3-16 packet-up, and P3-17 XMUX
+are not gate items); fuzz/decoder coverage where a new codec exists; docs
+updated.
 
 Open question: Hysteria2's Brutal congestion controller must fit `quinn`'s
 controller trait, or the design needs an ADR before implementation.
@@ -170,7 +174,7 @@ P1 core (net, config, relay, limits)
   +--> P2-3 TLS -----+--> P2-4 WS/H2 --+--> P2-12 H2 pooling
   |                                    +--> P3-5 gRPC --> P3-13 gRPC TunMulti
   |                                    +--> P3-6 XHTTP stream-one
-  |                                           |--> P3-14 XHTTP h3
+  |                                           |--> P3-14 XHTTP h3 --> P3-17 XHTTP XMUX (conditional)
   |                                           |--> P3-15 XHTTP stream-up (conditional)
   |                                           +--> P3-16 XHTTP packet-up (conditional)
   +--> P2-5 selectors/health
@@ -201,7 +205,8 @@ P1 core (net, config, relay, limits)
    VLESS/VMess reference interop, and XHTTP `stream-one` ships over the same
    manager with VLESS/VMess interop. Its `h3` path is P3-14, after P3-6 and
    P3-2; `stream-up` and `packet-up` are P3-15/P3-16 and are conditional, not
-   gate items. P3-13 `TunMulti` follows the gun baseline and is not a gate
+   gate items. XMUX is P3-17 and is conditional on measured reuse or CDN
+   behavior. P3-13 `TunMulti` follows the gun baseline and is not a gate
    item.
 4. P3-7 and P3-8 follow the P3-3 baseline; they raise the user and connection
    ceilings without changing the TUIC wire format.

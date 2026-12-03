@@ -227,7 +227,7 @@ ECDSA certificate over loopback and `mode: "stream-one"` on the Xray client:
 - Xray 26.11.9 sends a padded `Referer`; a request without `x_padding` is
   rejected by the marmo inbound.
 - Only `stream-one` was exercised. h3, `stream-up`, and `packet-up` are
-  P3-14 through P3-16 and were not tested.
+  P3-14 through P3-16; XMUX is P3-17 and was not tested.
 
 The tests are ignored by default:
 `cargo test -p marmo --test interop xhttp -- --ignored --nocapture`.
@@ -249,7 +249,7 @@ The shared codec is documented in [`vless.md`](vless.md) and
 - No live third-party servers are used.
 - HTTP/2 reference interop depends on V2Ray or older Xray builds.
 - TUN is out of scope for this record. XHTTP h3, `stream-up`, and
-  `packet-up` are P3-14 through P3-16 and are not covered.
+  `packet-up` are P3-14 through P3-16; XMUX is P3-17 and is not covered.
 - gRPC reference interop covers gun mode only; `TunMulti` is P3-13.
 - SOCKS5 half-close through reference clients is not a reliable interop
   signal; reference-to-reference control also loses the reply after a client

@@ -63,6 +63,7 @@ ADR-0017 onward.
 | [0037](0037-hysteria2.md) | Hysteria2 inbound and outbound | Accepted (2026-12-01) | HTTP/3 auth; TCP/UDP; static string masquerade; Brutal approximation; P3-9..P3-12 follow-ups |
 | [0038](0038-grpc-transport.md) | gRPC transport over HTTP/2 | Accepted (2026-12-02) | in-tree framing; gun mode; TLS + h2; P3-13 TunMulti follow-up |
 | [0039](0039-xhttp-stream-one.md) | XHTTP stream-one transport over HTTP/2 | Accepted (2026-12-03) | H2 stream-one; TLS + h2; padding; P3-14 h3, P3-15 stream-up, P3-16 packet-up follow-ups |
+| [0040](0040-xhttp-h3.md) | XHTTP stream-one over HTTP/3 | Proposed | H3 stream-one; exact `h3` ALPN; UDP-only inbound; single outbound connection; P3-17 XMUX follow-up |
 
 ADR-0001, 0003, 0007, 0010, 0013, and 0014 are superseded. ADR-0009 is
 superseded only in its license half; its clean-room protocol rule remains in

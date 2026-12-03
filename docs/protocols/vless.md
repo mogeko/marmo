@@ -170,7 +170,7 @@ with `mux`.
   heartbeat, h2c, gRPC compression, custom metadata, or HTTP/2 WebSocket
   options. gRPC supports gun mode only; `multiMode`/`TunMulti` is P3-13. XHTTP
   supports `stream-one` only; h3, `stream-up`, and `packet-up` are P3-14
-  through P3-16.
+  through P3-16, and XMUX is P3-17.
 - HTTP/2 outbound pooling is fixed at four connections, 16 streams per
   connection, and 64 streams in flight. There is no idle-close timer; a
   connection error fails every stream on that connection, and the next dial
@@ -189,8 +189,9 @@ with `mux`.
 XHTTP (formerly SplitHTTP) is Xray's HTTP-carried transport. Current Xray
 releases removed their HTTP/2 transport in favour of XHTTP, so XHTTP is the
 compatibility transport for current Xray peers. P3-6 implements `stream-one`
-over TLS + HTTP/2 under ADR-0039; `h3` is P3-14, `stream-up` is P3-15, and
-`packet-up` is P3-16. None of the follow-ups is a Phase 3 gate item.
+over TLS + HTTP/2 under ADR-0039; `h3` is P3-14 under ADR-0040 (Proposed),
+`stream-up` is P3-15, `packet-up` is P3-16, and XMUX is P3-17. None of the
+follow-ups is a Phase 3 gate item.
 
 Implemented scope:
 
@@ -207,7 +208,8 @@ Implemented scope:
   bytes. No request or response body is buffered in full.
 - Do not enable `mux: true`; Xray does not accept Mux.Cool over XHTTP, and
   configuration rejects it.
-- No h2c, XMUX, `downloadSettings`, custom headers, or h3 in P3-6.
+- No h2c, XMUX, `downloadSettings`, custom headers, or h3 in P3-6. XMUX is
+  P3-17; h3 is P3-14.
 - Clean-room from the public Xray XHTTP description. Sources: Xray discussion
   4113 (2024-12-05), the Xray XHTTP documentation page, and Xray 26.11.9
   behavior. Reference results are in [`interop.md`](interop.md).
