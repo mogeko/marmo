@@ -106,6 +106,76 @@ pub(crate) async fn sniff_stream(
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+
+    fn policy(protocols: Option<Vec<SniffProtocol>>) -> Option<Policy> {
+        Policy::from_config(Some(&Sniffing {
+            enabled: true,
+            protocols,
+        }))
+    }
+
+    #[test]
+    fn disabled_or_absent_sniffing_has_no_policy() {
+        assert!(Policy::from_config(None).is_none());
+        assert!(
+            Policy::from_config(Some(&Sniffing {
+                enabled: false,
+                protocols: None,
+            }))
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn defaults_to_all_protocols_and_honours_the_list() {
+        let all = policy(None).expect("all protocols");
+        assert!(all.tls && all.http && all.http2);
+
+        let tls = policy(Some(vec![SniffProtocol::Tls])).expect("tls");
+        assert!(tls.tls);
+        assert!(!tls.http);
+        assert!(!tls.http2);
+
+        let http = policy(Some(vec![SniffProtocol::Http])).expect("http");
+        assert!(!http.tls);
+        assert!(http.http);
+        assert!(!http.http2);
+
+        let http2 = policy(Some(vec![SniffProtocol::Http2])).expect("http2");
+        assert!(!http2.tls);
+        assert!(!http2.http);
+        assert!(http2.http2);
+    }
+
+    #[tokio::test]
+    async fn replays_unrecognized_bytes_after_eof() {
+        let (mut client, server) = tokio::io::duplex(64);
+        let stream: BoxStream = Box::new(server);
+        let task = tokio::spawn(sniff_stream(
+            stream,
+            Vec::new(),
+            policy(None).expect("policy"),
+        ));
+
+        client
+            .write_all(b"not a recognised protocol")
+            .await
+            .expect("write");
+        client.shutdown().await.expect("shutdown");
+
+        let sniffed = task.await.expect("sniff task");
+        assert!(sniffed.domain.is_none());
+        let mut replay = sniffed.stream;
+        let mut output = Vec::new();
+        replay.read_to_end(&mut output).await.expect("replay");
+        assert_eq!(output, b"not a recognised protocol");
+    }
+}
+
 fn replay(stream: BoxStream, prefix: Vec<u8>) -> BoxStream {
     if prefix.is_empty() {
         return stream;
