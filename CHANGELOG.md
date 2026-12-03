@@ -5,6 +5,10 @@ and behavior may change between minor releases.
 
 ## Unreleased
 
+- Add authenticated-input fuzz targets for SS2022 TCP/UDP and VMess. The new
+  `ss2022_tcp_auth`, `ss2022_udp_auth`, and `vmess_auth` targets seal arbitrary
+  fuzz plaintext with fixed keys, reaching post-auth address, padding, length,
+  and chunk parsing instead of stopping at AEAD authentication.
 - Add in-tree, ignored interop harnesses for TUIC (sing-box), Hysteria2
   (Hysteria), Shadowsocks 2022 (shadowsocks-rust), Trojan (Xray and
   trojan-gfw), VLESS HTTP/2 (V2Ray), and HTTP/1 plus SOCKS5 (curl). The

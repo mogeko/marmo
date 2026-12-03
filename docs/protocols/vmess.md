@@ -268,7 +268,9 @@ a bounded pool of up to four physical connections.
   `crates/marmo/tests/vmess_interop.rs`.
 - Golden VMess request/response/chunk fixtures live in
   `crates/marmo-proto/tests/fixtures/vmess/`; synthetic corpus files live in
-  `fuzz/corpus/vmess/`. The `vmess` target runs under `cargo +nightly fuzz run`.
+  `fuzz/corpus/vmess/`. The `vmess` and `vmess_auth` targets run under
+  `cargo +nightly fuzz run`; `vmess_auth` seals arbitrary chunk plaintext and
+  encodes a valid authenticated request/response header.
   Differential results are in [`interop.md`](interop.md).
 - Standalone example: `crates/marmo/examples/vmess.rs` runs a server over TCP,
   TLS, WebSocket, or HTTP/2 and a SOCKS5 client with an optional body cipher or
