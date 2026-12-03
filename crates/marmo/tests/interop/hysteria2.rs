@@ -1,16 +1,14 @@
 //! Hysteria2 interop against the official Hysteria binary.
 //!
 //! Ignored by default; CI has no reference binary. Run with:
-//! `cargo test -p marmo --test hysteria2_interop -- --ignored --nocapture`.
+//! `cargo test -p marmo --test interop hysteria2:: -- --ignored --nocapture`.
 //! Override the binary with `MARMO_HYSTERIA_BIN`.
-
-mod support;
 
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use crate::support::*;
 use marmo_transport::quic::{QuicClientEndpoint, QuicClientOptions};
-use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const PASSWORD: &str = "hysteria2-interop-secret";

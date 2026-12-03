@@ -1,14 +1,12 @@
 //! Shadowsocks 2022 interop against shadowsocks-rust.
 //!
 //! Ignored by default; CI has no reference binary. Run with:
-//! `cargo test -p marmo --test shadowsocks_interop -- --ignored --nocapture`.
+//! `cargo test -p marmo --test interop shadowsocks:: -- --ignored --nocapture`.
 //! Override the binaries with `MARMO_SSSERVER_BIN` and `MARMO_SSLOCAL_BIN`.
-
-mod support;
 
 use std::net::SocketAddr;
 
-use support::*;
+use crate::support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const METHOD: &str = "2022-blake3-aes-128-gcm";

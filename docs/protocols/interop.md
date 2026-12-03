@@ -9,7 +9,7 @@ Rules:
 - Only self-hosted references on loopback are used. No live third-party
   servers.
 - Reference binaries, their config files, and certificates are not committed.
-  The ignored harnesses live in `crates/marmo/tests/*_interop.rs`; they write
+  The ignored harnesses live in `crates/marmo/tests/interop/`; they write
   temporary configs and clean them up on exit.
 - Reference projects may be GPL/AGPL/MPL. Only their published wire behavior
   was exercised; no code, patch, or fixture is copied (ADR-0009).
@@ -26,27 +26,31 @@ the program name. Set `MARMO_INTEROP_LOG=1` to forward reference output.
 
 | ID | Protocol | Reference | Harness | Status |
 | --- | --- | --- | --- | --- |
-| INT-1 | TUIC v5 | sing-box | `tests/tuic_interop.rs` | Done |
-| INT-2 | Hysteria2 | Hysteria | `tests/hysteria2_interop.rs` | Done |
-| INT-3 | Shadowsocks 2022 | shadowsocks-rust | `tests/shadowsocks_interop.rs` | Done |
-| INT-4 | Trojan | Xray-core | `tests/trojan_interop.rs` | Done |
-| INT-5 | HTTP/1, SOCKS5 | curl | `tests/curl_interop.rs` | Done |
-| INT-6 | Trojan | trojan-gfw | `tests/trojan_gfw_interop.rs` | Done |
-| INT-7 | VLESS HTTP/2 | V2Ray 5.53 | `tests/v2ray_interop.rs` | Done |
+| INT-1 | TUIC v5 | sing-box | `tests/interop/tuic.rs` | Done |
+| INT-2 | Hysteria2 | Hysteria | `tests/interop/hysteria2.rs` | Done |
+| INT-3 | Shadowsocks 2022 | shadowsocks-rust | `tests/interop/shadowsocks.rs` | Done |
+| INT-4 | Trojan | Xray-core | `tests/interop/trojan.rs` | Done |
+| INT-5 | HTTP/1, SOCKS5 | curl | `tests/interop/curl.rs` | Done |
+| INT-6 | Trojan | trojan-gfw | `tests/interop/trojan_gfw.rs` | Done |
+| INT-7 | VLESS HTTP/2 | V2Ray 5.53 | `tests/interop/v2ray.rs` | Done |
 
 These are maintenance items for already-implemented protocols. They are not
 roadmap gate items and never run in CI.
 
 ```sh
-cargo test -p marmo --test tuic_interop -- --ignored --nocapture
-cargo test -p marmo --test hysteria2_interop -- --ignored --nocapture
-cargo test -p marmo --test shadowsocks_interop -- --ignored --nocapture
-cargo test -p marmo --test trojan_interop -- --ignored --nocapture
-cargo test -p marmo --test curl_interop -- --ignored --nocapture
-cargo test -p marmo --test v2ray_interop -- --ignored --nocapture
-cargo test -p marmo --test trojan_gfw_interop -- --ignored --nocapture
-cargo test -p marmo --test vless_interop -- --ignored --nocapture
-cargo test -p marmo --test vmess_interop -- --ignored --nocapture
+# All ignored interop tests.
+cargo test -p marmo --test interop -- --ignored --nocapture
+
+# One reference family; use the module filter.
+cargo test -p marmo --test interop tuic:: -- --ignored --nocapture
+cargo test -p marmo --test interop hysteria2:: -- --ignored --nocapture
+cargo test -p marmo --test interop shadowsocks:: -- --ignored --nocapture
+cargo test -p marmo --test interop trojan:: -- --ignored --nocapture
+cargo test -p marmo --test interop trojan_gfw:: -- --ignored --nocapture
+cargo test -p marmo --test interop curl:: -- --ignored --nocapture
+cargo test -p marmo --test interop v2ray:: -- --ignored --nocapture
+cargo test -p marmo --test interop vless:: -- --ignored --nocapture
+cargo test -p marmo --test interop vmess:: -- --ignored --nocapture
 ```
 
 Harness reruns on 2026-12-03 used sing-box 1.14.7, Hysteria 2.14.0,
@@ -101,7 +105,7 @@ Local self-hosted `shadowsocks-rust` 1.25.0:
 - marmo outbound -> reference server: TCP and UDP passed;
 - both directions used the same 2022-blake3 AES-128-GCM method.
 
-The ignored harness is `crates/marmo/tests/shadowsocks_interop.rs`. The
+The ignored harness is `crates/marmo/tests/interop/shadowsocks.rs`. The
 protocol notes and limits are in [`shadowsocks.md`](shadowsocks.md).
 
 ## Trojan
@@ -203,7 +207,7 @@ certificate over loopback and `serviceName: "svc"`:
 - Xray 26.11.9 logs the gRPC transport as deprecated, but it remains the
   available reference for this wire format.
 - The tests are ignored by default:
-  `cargo test -p marmo --test vless_interop grpc -- --ignored --nocapture`
+  `cargo test -p marmo --test interop grpc -- --ignored --nocapture`
   runs both the VLESS and VMess gRPC cases.
 
 ## Mux.Cool

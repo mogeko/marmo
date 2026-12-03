@@ -940,7 +940,7 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
   decoder is hickory's, so the feature adds config tests rather than a new fuzz
   target.
 - Interop runs against self-hosted reference binaries outside CI. The ignored
-  harnesses live in `crates/marmo/tests/*_interop.rs`; binaries and their
+  harnesses live in `crates/marmo/tests/interop/`; binaries and their
   configs are not committed. No GPL code is linked, ported, or distributed.
 - CI matrix: Linux x86_64, macOS arm64, Windows x86_64; `cargo fmt --check`,
   `clippy -D warnings`, `cargo test`, `cargo audit`, and the copyleft check.

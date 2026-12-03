@@ -1,14 +1,12 @@
 //! Trojan interop against a local Xray binary.
 //!
 //! Ignored by default; CI has no reference binary. Run with:
-//! `cargo test -p marmo --test trojan_interop -- --ignored --nocapture`.
+//! `cargo test -p marmo --test interop trojan:: -- --ignored --nocapture`.
 //! Override the binary with `MARMO_XRAY_BIN`.
-
-mod support;
 
 use std::net::SocketAddr;
 
-use support::*;
+use crate::support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const PASSWORD: &str = "trojan-interop-secret";

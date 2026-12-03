@@ -1,11 +1,9 @@
 //! VLESS Mux.Cool interop against a local Xray client.
 //!
 //! Ignored by default: CI has no reference binary. Run with
-//! `cargo test -p marmo --test vless_interop -- --ignored --nocapture`.
+//! `cargo test -p marmo --test interop vless:: -- --ignored --nocapture`.
 
-mod support;
-
-use support::*;
+use crate::support::*;
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -14,8 +12,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UdpSocket;
 use tokio::time::timeout;
 
-const SERVER_CERT: &str = include_str!("../../marmo-transport/tests/fixtures/tls/server.pem");
-const SERVER_KEY: &str = include_str!("../../marmo-transport/tests/fixtures/tls/server.key");
+const SERVER_CERT: &str = include_str!("../../../marmo-transport/tests/fixtures/tls/server.pem");
+const SERVER_KEY: &str = include_str!("../../../marmo-transport/tests/fixtures/tls/server.key");
 const UUID: &str = "00112233-4455-6677-8899-aabbccddeeff";
 
 #[allow(clippy::zombie_processes)]

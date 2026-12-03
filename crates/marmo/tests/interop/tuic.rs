@@ -1,16 +1,14 @@
 //! TUIC v5 interop against a local sing-box binary.
 //!
 //! Ignored by default; CI has no reference binary. Run with:
-//! `cargo test -p marmo --test tuic_interop -- --ignored --nocapture`.
+//! `cargo test -p marmo --test interop tuic:: -- --ignored --nocapture`.
 //! Override the binary with `MARMO_SING_BOX_BIN`.
-
-mod support;
 
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use crate::support::*;
 use marmo_transport::quic::{QuicClientEndpoint, QuicClientOptions, QuicConnection};
-use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const UUID: &str = "123e4567-e89b-12d3-a456-426614174000";

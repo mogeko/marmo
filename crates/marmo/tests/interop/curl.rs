@@ -1,14 +1,12 @@
 //! HTTP/1 and SOCKS5 interop against curl.
 //!
 //! Ignored by default; CI has no reference binary. Run with:
-//! `cargo test -p marmo --test curl_interop -- --ignored --nocapture`.
+//! `cargo test -p marmo --test interop curl:: -- --ignored --nocapture`.
 //! Override the binary with `MARMO_CURL_BIN`.
-
-mod support;
 
 use std::net::SocketAddr;
 
-use support::*;
+use crate::support::*;
 
 fn http_inbound() -> &'static str {
     r#"{

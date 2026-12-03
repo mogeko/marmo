@@ -1,14 +1,12 @@
 //! VLESS HTTP/2 interop against V2Ray 5.x.
 //!
 //! Ignored by default; CI has no reference binary. Run with:
-//! `cargo test -p marmo --test v2ray_interop -- --ignored --nocapture`.
+//! `cargo test -p marmo --test interop v2ray:: -- --ignored --nocapture`.
 //! Override the binary with `MARMO_V2RAY_BIN`.
-
-mod support;
 
 use std::net::SocketAddr;
 
-use support::*;
+use crate::support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const UUID: &str = "00112233-4455-6677-8899-aabbccddeeff";

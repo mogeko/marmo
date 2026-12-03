@@ -144,8 +144,8 @@ that points at the same listener.
 
 Local, self-hosted checks only. Reference binaries, configs, and certificates
 are not committed. The ignored harnesses are
-`crates/marmo/tests/trojan_interop.rs` (Xray) and
-`crates/marmo/tests/trojan_gfw_interop.rs` (trojan-gfw); neither is part of CI.
+`crates/marmo/tests/interop/trojan.rs` (Xray) and
+`crates/marmo/tests/interop/trojan_gfw.rs` (trojan-gfw); neither is part of CI.
 
 ### Xray-core 26.11.9 (darwin/arm64)
 

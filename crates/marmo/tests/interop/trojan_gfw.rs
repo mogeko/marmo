@@ -1,17 +1,15 @@
 //! Trojan interop against trojan-gfw.
 //!
 //! Ignored by default; CI has no reference binary. Run with:
-//! `cargo test -p marmo --test trojan_gfw_interop -- --ignored --nocapture`.
+//! `cargo test -p marmo --test interop trojan_gfw:: -- --ignored --nocapture`.
 //! Override the binary with `MARMO_TROJAN_BIN`.
 //!
 //! trojan-gfw 1.16.0 is an x86_64 build on some hosts; this harness only
 //! spawns the configured binary and does not assume the architecture.
 
-mod support;
-
 use std::net::SocketAddr;
 
-use support::*;
+use crate::support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const PASSWORD: &str = "trojan-gfw-interop-secret";

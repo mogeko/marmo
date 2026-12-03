@@ -1,12 +1,10 @@
 //! VMess reference interop against a local Xray server.
 //!
 //! Ignored by default: CI has no reference binary. Run with
-//! `cargo test -p marmo --test vmess_interop -- --ignored --nocapture`
+//! `cargo test -p marmo --test interop vmess:: -- --ignored --nocapture`
 //! when `xray` (26.11.9 or compatible) is on `PATH`.
 
-mod support;
-
-use support::*;
+use crate::support::*;
 
 use std::io::Write;
 use std::net::SocketAddr;
