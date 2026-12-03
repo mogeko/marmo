@@ -135,4 +135,5 @@ rather than a protocol error.
 
 Loopback tests cover TCP, native UDP, quic-mode UDP, fragmentation, full-cone
 replies, bad credentials, and authentication timeout. Reference interop is
-recorded in [`interop.md`](interop.md); it is not a CI job.
+recorded in [`interop.md`](interop.md); the ignored harness is
+`crates/marmo/tests/tuic_interop.rs` and is not a CI job.

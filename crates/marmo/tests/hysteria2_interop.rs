@@ -1,0 +1,255 @@
+//! Hysteria2 interop against the official Hysteria binary.
+//!
+//! Ignored by default; CI has no reference binary. Run with:
+//! `cargo test -p marmo --test hysteria2_interop -- --ignored --nocapture`.
+//! Override the binary with `MARMO_HYSTERIA_BIN`.
+
+mod support;
+
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use marmo_transport::quic::{QuicClientEndpoint, QuicClientOptions};
+use support::*;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+const PASSWORD: &str = "hysteria2-interop-secret";
+
+fn marmo_inbound() -> String {
+    format!(
+        r#"{{
+          "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
+          "inbounds": [{{
+            "tag": "hy2-in",
+            "protocol": "hysteria2",
+            "listen": "127.0.0.1:0",
+            "password": "{PASSWORD}",
+            "congestion": "bbr",
+            "udp": true,
+            "tls": {{
+              "certificate": {},
+              "private_key": {},
+              "alpn": ["h3"]
+            }}
+          }}],
+          "outbounds": [{{ "tag": "direct", "protocol": "direct" }}],
+          "route": {{ "final": "direct" }}
+        }}"#,
+        json_string(SERVER_CERT_PEM),
+        json_string(SERVER_KEY_PEM)
+    )
+}
+
+fn marmo_outbound(server: SocketAddr) -> String {
+    format!(
+        r#"{{
+          "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
+          "inbounds": [
+            {{ "tag": "socks", "protocol": "socks5", "listen": "127.0.0.1:0" }}
+          ],
+          "outbounds": [{{
+            "tag": "hy2",
+            "protocol": "hysteria2",
+            "server": "{server}",
+            "password": "{PASSWORD}",
+            "congestion": "bbr",
+            "bandwidth": {{ "up_bps": 0, "down_bps": 0 }},
+            "tls": {{ "sni": "localhost", "insecure": true, "alpn": ["h3"] }}
+          }}],
+          "route": {{ "final": "hy2" }}
+        }}"#
+    )
+}
+
+fn hysteria_server(port: u16) -> String {
+    format!(
+        r#"listen: 127.0.0.1:{port}
+tls:
+  cert: {SERVER_CERT_PATH}
+  key: {SERVER_KEY_PATH}
+auth:
+  type: password
+  password: {PASSWORD}
+masquerade:
+  type: string
+  string:
+    content: hello
+    statusCode: 200
+    headers:
+      content-type: text/plain
+"#
+    )
+}
+
+fn hysteria_client(socks_port: u16, server: SocketAddr) -> String {
+    format!(
+        r#"server: 127.0.0.1:{}
+auth: {PASSWORD}
+tls:
+  sni: localhost
+  insecure: true
+socks5:
+  listen: 127.0.0.1:{socks_port}
+"#,
+        server.port()
+    )
+}
+
+fn spawn_hysteria(config: &str, mode: &str) -> ReferenceProcess {
+    ReferenceProcess::spawn(
+        "hysteria",
+        &binary("hysteria", "MARMO_HYSTERIA_BIN"),
+        &[mode, "-c"],
+        config,
+        "yaml",
+    )
+}
+
+async fn wait_for_quic(server: SocketAddr) {
+    let alpn = vec!["h3".to_owned()];
+    for _ in 0..100 {
+        let endpoint = QuicClientEndpoint::bind(
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            QuicClientOptions {
+                server_name: "localhost",
+                alpn: &alpn,
+                insecure: true,
+                client_certificate: None,
+                client_private_key: None,
+                idle_timeout: None,
+                handshake_timeout: Some(Duration::from_millis(500)),
+                congestion: None,
+                brutal_rate: None,
+            },
+        )
+        .expect("probe endpoint");
+        match endpoint.connect(server).await {
+            Ok(connection) => {
+                drop(connection);
+                endpoint.close();
+                return;
+            }
+            Err(_) => {
+                endpoint.close();
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    }
+    panic!("hysteria server did not accept a QUIC connection on {server}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires a local hysteria binary"]
+async fn hysteria_client_relays_tcp() {
+    let (echo, echo_task) = tcp_echo().await;
+    let (address, handle, serve) = start_marmo(&marmo_inbound()).await;
+    let socks_port = free_port();
+    let reference = spawn_hysteria(&hysteria_client(socks_port, address), "client");
+    let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
+    wait_for_tcp(socks).await;
+
+    let mut client = socks5_connect(socks, echo).await;
+    client.write_all(b"hysteria tcp").await.expect("write");
+    let mut buffer = [0_u8; 12];
+    client.read_exact(&mut buffer).await.expect("read");
+    assert_eq!(&buffer, b"hysteria tcp");
+
+    stop_marmo(handle, serve).await;
+    drop(reference);
+    echo_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires a local hysteria binary"]
+async fn hysteria_client_relays_udp() {
+    let (echo, echo_task) = udp_echo().await;
+    let (address, handle, serve) = start_marmo(&marmo_inbound()).await;
+    let socks_port = free_port();
+    let reference = spawn_hysteria(&hysteria_client(socks_port, address), "client");
+    let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
+    wait_for_tcp(socks).await;
+
+    let payload = socks5_udp_echo(socks, echo, b"hysteria udp").await;
+    assert_eq!(payload, b"hysteria udp");
+
+    stop_marmo(handle, serve).await;
+    drop(reference);
+    echo_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires a local hysteria binary"]
+async fn hysteria_client_relays_fragmented_udp() {
+    let (echo, echo_task) = udp_echo().await;
+    let (address, handle, serve) = start_marmo(&marmo_inbound()).await;
+    let socks_port = free_port();
+    let reference = spawn_hysteria(&hysteria_client(socks_port, address), "client");
+    let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
+    wait_for_tcp(socks).await;
+
+    let payload = vec![0x3c_u8; 3000];
+    let echoed = socks5_udp_echo(socks, echo, &payload).await;
+    assert_eq!(echoed, payload);
+
+    stop_marmo(handle, serve).await;
+    drop(reference);
+    echo_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires a local hysteria binary"]
+async fn marmo_outbound_relays_tcp_to_hysteria() {
+    let (echo, echo_task) = tcp_echo().await;
+    let port = free_port();
+    let reference = spawn_hysteria(&hysteria_server(port), "server");
+    let server = SocketAddr::from(([127, 0, 0, 1], port));
+    wait_for_quic(server).await;
+    let (proxy, handle, serve) = start_marmo(&marmo_outbound(server)).await;
+
+    let mut client = socks5_connect(proxy, echo).await;
+    client.write_all(b"marmo tcp").await.expect("write");
+    let mut buffer = [0_u8; 9];
+    client.read_exact(&mut buffer).await.expect("read");
+    assert_eq!(&buffer, b"marmo tcp");
+
+    stop_marmo(handle, serve).await;
+    drop(reference);
+    echo_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires a local hysteria binary"]
+async fn marmo_outbound_relays_udp_to_hysteria() {
+    let (echo, echo_task) = udp_echo().await;
+    let port = free_port();
+    let reference = spawn_hysteria(&hysteria_server(port), "server");
+    let server = SocketAddr::from(([127, 0, 0, 1], port));
+    wait_for_quic(server).await;
+    let (proxy, handle, serve) = start_marmo(&marmo_outbound(server)).await;
+
+    let payload = socks5_udp_echo(proxy, echo, b"marmo udp").await;
+    assert_eq!(payload, b"marmo udp");
+
+    stop_marmo(handle, serve).await;
+    drop(reference);
+    echo_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires a local hysteria binary"]
+async fn marmo_outbound_relays_fragmented_udp_to_hysteria() {
+    let (echo, echo_task) = udp_echo().await;
+    let port = free_port();
+    let reference = spawn_hysteria(&hysteria_server(port), "server");
+    let server = SocketAddr::from(([127, 0, 0, 1], port));
+    wait_for_quic(server).await;
+    let (proxy, handle, serve) = start_marmo(&marmo_outbound(server)).await;
+
+    let payload = vec![0xc3_u8; 3000];
+    let echoed = socks5_udp_echo(proxy, echo, &payload).await;
+    assert_eq!(echoed, payload);
+
+    stop_marmo(handle, serve).await;
+    drop(reference);
+    echo_task.abort();
+}

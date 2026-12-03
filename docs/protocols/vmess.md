@@ -264,7 +264,8 @@ a bounded pool of up to four physical connections.
 - Reference interop with Xray 26.11.9: marmo outbound to Xray over TCP and
   WebSocket (TCP and UDP), with and without `mux: true`; Xray to marmo inbound
   over TCP (TCP and UDP), with mux disabled and enabled. The mux-enabled client
-  exercised XUDP session `0`.
+  exercised XUDP session `0`. The ignored harness is
+  `crates/marmo/tests/vmess_interop.rs`.
 - Golden VMess request/response/chunk fixtures live in
   `crates/marmo-proto/tests/fixtures/vmess/`; synthetic corpus files live in
   `fuzz/corpus/vmess/`. The `vmess` target runs under `cargo +nightly fuzz run`.

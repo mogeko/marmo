@@ -41,5 +41,5 @@ codec is in `marmo-proto/src/socks5.rs`; the inbound relay state machine is in
 - Integration: SOCKS5 CONNECT and UDP ASSOCIATE loopback relay tests.
 - Local RFC conformance: curl 8.7.1 `--socks5-hostname` to a local HTTP server
   through a marmo SOCKS5 inbound passed on 2026-11-24 (CONNECT path); UDP
-  ASSOCIATE is covered by loopback integration tests. See
-  [`interop.md`](interop.md).
+  ASSOCIATE is covered by loopback integration tests. The ignored harness is
+  `crates/marmo/tests/curl_interop.rs`. See [`interop.md`](interop.md).
