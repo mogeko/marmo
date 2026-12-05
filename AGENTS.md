@@ -74,7 +74,7 @@ cargo clippy --workspace --all-targets --locked --all-features -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked
 cargo +1.88.0 test --workspace --locked --all-features
 cargo audit
-cargo tree --workspace --format '{l}'   # license review
+cargo deny --locked check licenses
 cargo +nightly fuzz build
 ```
 
@@ -86,8 +86,8 @@ Run one test with `cargo test -p marmo --test <name>` or
 live third-party servers in tests.
 
 CI runs the first four checks on Linux, macOS, and Windows, and the doc check
-on Linux. The copyleft check and `cargo audit` run in the `Dependencies`
-workflow; the PR-only fuzz smoke runs all decoder targets.
+on Linux. The license allowlist check and `cargo audit` run in the
+`Dependencies` workflow; the PR-only fuzz smoke runs all decoder targets.
 
 ## Review checklist
 

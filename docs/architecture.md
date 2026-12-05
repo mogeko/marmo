@@ -48,8 +48,9 @@ handling, and configuration storage.
   satisfies the pinned dependency set; it starts at 1.88 and is recorded in
   `Cargo.toml`. CI builds both the current stable and 1.88.0. The MSRV rose
   from 1.85 to 1.87 for `ctutils` >= 0.4.4 (RUSTSEC-2026-0385), then from 1.87
-  to 1.88 for `hickory-resolver` 0.26.3 (ADR-0030). Raising it again needs a
-  commit message that names the dependency and the version that forced it.
+  to 1.88 for `hickory-resolver` 0.26.3 (ADR-0030; 0.26.4 is the current
+  patch). Raising it again needs a commit message that names the dependency and
+  the version that forced it.
 - **Runtime**: tokio is the only supported runtime. The embedder owns the
   runtime; the library takes a `tokio::runtime::Handle` and never builds one
   implicitly. Codecs and policy code are runtime-free, but the I/O layer is
@@ -613,14 +614,14 @@ stream budget and outbound HTTP/2 pool as VLESS (ADR-0031).
 | Need | Crate | Notes |
 | --- | --- | --- |
 | Runtime, TCP/UDP, timers, sync | `tokio` | only supported runtime |
-| Cancellation, task tracking, codecs | `tokio-util` | `CancellationToken`, `TaskTracker`, `Framed` |
+| Cancellation, task tracking | `tokio-util` | `CancellationToken`, `TaskTracker` |
 | TLS 1.3 client/server, ALPN, mTLS | `rustls`, `tokio-rustls` | TLS 1.3 only; platform verifier |
 | HTTP/2 | `h2` | framing, HPACK, flow control, 1xx, trailers |
 | gRPC framing | `h2` | in-tree gRPC messages with `Hunk` payloads and trailers; no `tonic` (ADR-0038) |
 | WebSocket | `ws-net` | RFC 6455, permessage-deflate, subprotocols |
 | HTTP/1.1 | `httparse` (+ `hyper` only if needed) | the inbound is minimal; no general server |
 | IDN | `idna` | RFC 3492/UTS-46 canonical form for domains and rules |
-| VMess crypto | `md-5`, `sha3`, `hmac`, `chacha20poly1305` | CmdKey, SHAKE128 masks, HMAC KDF, ChaCha body |
+| VMess crypto | `md-5`, `shake`, `hmac`, `chacha20poly1305` | CmdKey, SHAKE128 masks, HMAC KDF, ChaCha body |
 | QUIC | `quinn` | root endpoint, streams, datagrams; CUBIC/NewReno/BBR/Brutal approximation; default features off (ADR-0035, ADR-0036, ADR-0037) |
 | QUIC controller internals | `quinn-proto` | `RttEstimator` and controller trait for Brutal; default features off |
 | HTTP/3 auth and XHTTP H3 | `h3`, `h3-quinn` | Hysteria2 request/response and XHTTP stream-one duplex (ADR-0037, ADR-0040) |
@@ -649,11 +650,13 @@ Rules:
   requires a C toolchain and assembly. `ring` is not a second supported
   backend. ADR-0018 records the accepted build prerequisite.
 - **Crypto primitives** come from the TLS provider or RustCrypto crates
-  (`aes-gcm`, `chacha20poly1305`, `blake3`, `sha2`, `sha3`, `hmac`, `md-5`);
+  (`aes-gcm`, `chacha20poly1305`, `blake3`, `sha2`, `shake`, `hmac`, `md-5`);
   never implement AES, ChaCha20, Poly1305, BLAKE, SHA, HKDF, or X25519 by
   hand.
-- **License gate.** CI rejects GPL/AGPL/MPL with a `cargo tree --format '{l}'`
-  check; dependency-changing PRs record the same output as a license review.
+- **License gate.** CI runs `cargo deny --locked check licenses`. The
+  auto-discovered `.deny.toml` enforces the ADR-0020 allowlist over the
+  all-features crate graph.
+  Dependency-changing PRs record the same result as a license review.
   `cargo-audit` covers advisories; `Cargo.lock` is committed and CI uses
   `--locked`.
 - **Config validation** rejects a transport or protocol that is not
@@ -951,7 +954,8 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
   harnesses live in `crates/marmo/tests/interop/`; binaries and their
   configs are not committed. No GPL code is linked, ported, or distributed.
 - CI matrix: Linux x86_64, macOS arm64, Windows x86_64; `cargo fmt --check`,
-  `clippy -D warnings`, `cargo test`, `cargo audit`, and the copyleft check.
+  `clippy -D warnings`, `cargo test`, `cargo audit`, and the license allowlist
+  check.
   A Linux docs job builds every feature with `RUSTDOCFLAGS="-D warnings"` so
   broken intra-doc links and other rustdoc warnings fail CI.
 - Benchmarks (`criterion`) and `miri`/`loom` runs are not part of the current
@@ -983,8 +987,8 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
   `forbid`-denied in `marmo-proto` and `marmo` and requires a written
   justification in `marmo-transport`.
 - Dependency surface is part of the security surface: pinned lockfile, the
-  copyleft check, `cargo-audit`, and a documented review before accepting a new
-  crate with `unsafe` or a build script.
+  license allowlist check, `cargo-audit`, and a documented review before
+  accepting a new crate with `unsafe` or a build script.
 - Cancellation safety is a security property: a dropped protocol state machine
   must not leave a half-authenticated session reachable. TUIC holds relay tasks
   until the TLS-exporter token verifies and closes the whole QUIC connection on
@@ -1027,7 +1031,7 @@ The current release line is `0.0.4`. The dependency-ordered work list is in
 | Risk | Mitigation |
 | --- | --- |
 | Cancellation-safety bugs in protocol state machines | drop-mid-await tests; `select!` review |
-| Dependency supply chain | pinned lockfile, `--locked`, copyleft check, `cargo-audit`, review new build scripts |
+| Dependency supply chain | pinned lockfile, `--locked`, license allowlist check, `cargo-audit`, review new build scripts |
 | Injected provider contract violations | documented contract, fake-provider tests, per-provider audit; library bounds tags, cache, timeout, and in-flight calls |
 | C toolchain friction on Windows/macOS | one pinned provider, CI images documented; a platform that cannot build `aws-lc-rs` needs a new ADR, not a silent backend switch |
 | License-change consent | both copyright holders must agree; ADR-0020 records the decision |
@@ -1040,7 +1044,7 @@ The current release line is `0.0.4`. The dependency-ordered work list is in
 | Hysteria2 masquerade fingerprinting | static string or 404 in P3-4; P3-12 adds injected file/proxy content |
 | gRPC trailer and half-close mismatch | h2 loopback tests; missing `grpc-status` accepted; reference interop records the observed close behavior |
 | gRPC multi-mode gap | gun mode is the reference default; P3-13 adds `TunMulti` after the P3-5 baseline |
-| DNS dependency churn and MSRV | `hickory-resolver` 0.26.3 is pinned and feature-gated; ADR-0030 records the MSRV bump and review |
+| DNS dependency churn and MSRV | `hickory-resolver` 0.26.4 is pinned and feature-gated; ADR-0030 records the MSRV bump and review |
 | External audit | accepted risk for the 0.x line; revisit before a 1.0 production-readiness claim or an embedder requirement |
 
 Open questions:

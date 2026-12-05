@@ -102,7 +102,8 @@ stream-up/packet-up, and XHTTP XMUX).
   Message domains are canonicalized to ASCII/punycode with IDNA before routing
   and resolution.
 - **Dependency surface.** `Cargo.lock` is committed and CI uses `--locked`;
-  CI rejects GPL/AGPL/MPL and runs `cargo-audit` when dependencies change.
+  CI enforces the ADR-0020 license allowlist with `cargo deny check licenses`
+  and runs `cargo-audit` when dependencies change.
 - **Fuzzing.** Every decoder in `marmo-proto`, including HTTP/1 and Mux.Cool
   metadata, has a fuzz target. Wire-format fixtures cover the encoder-backed
   codecs; the Mux.Cool frame reader is covered by unit tests rather than a
@@ -186,8 +187,8 @@ stream-up/packet-up, and XHTTP XMUX).
   pull requests and manual dispatch. A long soak is optional local work, not a
   release gate.
 - These decisions do not reduce the other obligations: dependency audit,
-  copyleft check, interop records, cancellation review, resource-bound review,
-  and secret-handling tests remain required.
+  license allowlist check, interop records, cancellation review, resource-bound
+  review, and secret-handling tests remain required.
 
 ## 4. Residual risks
 
@@ -245,7 +246,7 @@ stream-up/packet-up, and XHTTP XMUX).
    bounds, and Brutal policy; rerun Hysteria reference interop.
 8. Review the DNS resolver: explicit upstreams, TLS trust, cache bounds,
    deadline, fallback policy, and the absence of query names in logs.
-9. Run `cargo audit` and the copyleft check; record the dependency tree and
-   provider version.
+9. Run `cargo audit` and `cargo deny --locked check licenses`; record the
+   dependency tree and provider version.
 10. Confirm the release text says "internal audit only; no external audit" and
    record any new accepted risk in §3.1.

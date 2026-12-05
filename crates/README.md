@@ -26,11 +26,11 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked
 cargo audit
-cargo tree --workspace --format '{l}'   # license review
+cargo deny --locked check licenses
 ```
 
 CI runs the first three on Linux, macOS, and Windows, and the doc check on Linux.
-The copyleft check and `cargo audit` run in a separate `Dependencies` workflow,
+The license allowlist check and `cargo audit` run in a separate `Dependencies` workflow,
 only when a manifest or `Cargo.lock` changes; Dependabot alerts cover advisories
 for unchanged dependencies. `cargo-fuzz` runs on nightly only. Pushing a `vX.Y.Z`
 tag runs the `Release` workflow.
@@ -55,8 +55,9 @@ tag runs the `Release` workflow.
   parser and Mux.Cool metadata. Every bug fix adds a regression test.
 - Public items need documentation. `missing_docs` is denied by CI.
 - License is MIT OR Apache-2.0. Dependency changes record a
-  `cargo tree --format '{l}'` review; CI rejects GPL/AGPL/MPL. Apache-2.0-only
-  crates are accepted; `cargo-audit` covers advisories.
+  `cargo deny --locked check licenses` result; CI enforces the ADR-0020
+  allowlist. Apache-2.0-only crates are accepted; `cargo-audit` covers
+  advisories.
 
 See [`../docs/architecture.md`](../docs/architecture.md) and
 [`../docs/decisions/`](../docs/decisions/) before changing a boundary.

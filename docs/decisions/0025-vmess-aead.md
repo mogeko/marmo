@@ -236,3 +236,15 @@ Reference interop against Xray 26.11.9 corrected two wire details:
 
 The implementation and `docs/protocols/vmess.md` record the observed layout.
 Direct UDP (`0x02`) remains supported and is what the outbound sends.
+
+## Amendment (2026-12-06)
+
+The RustCrypto dependencies moved to the `digest` 0.11 generation: `sha2`
+0.11.3, `hmac` 0.13.0, and `md-5` 0.11.0. SHAKE128 moved out of `sha3` 0.12
+into the `shake` 0.1 crate (RustCrypto/XOFs), which is now the direct
+dependency for the VMess chunk mask. `aes`, `aes-gcm`, and
+`chacha20poly1305` remain on the `cipher` 0.5 generation.
+
+The `zeroize` feature is enabled on the digest, AEAD, and BLAKE3 crates so
+key schedules and hash state are wiped on drop. There is no wire-format or
+key-derivation change; the VMess, Trojan, and fixture vectors are unchanged.

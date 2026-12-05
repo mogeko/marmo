@@ -41,19 +41,19 @@ ADR-0017 onward.
 | [0015](0015-connection-limits-and-timeouts.md) | Connection limits and timeouts | Accepted | global limits and deadlines |
 | [0016](0016-protocol-transport-wiring.md) | Protocol transport wiring | Accepted; H2 method superseded by ADR-0022; H2 one-stream clause superseded by ADR-0031 | VLESS transport object |
 | [0017](0017-language-and-runtime.md) | Language, runtime, and interface model | Accepted | Rust + tokio |
-| [0018](0018-dependencies-and-crypto.md) | Dependencies and crypto backend | Accepted; amended | `rustls` + `aws-lc-rs` |
+| [0018](0018-dependencies-and-crypto.md) | Dependencies and crypto backend | Accepted; amended (2026-12-06) | `rustls` + `aws-lc-rs`; `cargo-deny` license gate |
 | [0019](0019-workspace-and-packaging.md) | Workspace layout and packaging | Accepted; fifth crate superseded by ADR-0024 | four published crates |
-| [0020](0020-license.md) | License change | Accepted; amended | MIT OR Apache-2.0 |
+| [0020](0020-license.md) | License change | Accepted; amended (2026-12-06) | MIT OR Apache-2.0; `cargo-deny` allowlist |
 | [0021](0021-websocket-backend.md) | WebSocket backend and permessage-deflate | Accepted; amended (2026-11-25) | `ws-net` + tokio pump; opt-in origin allowlist |
 | [0022](0022-vless-http2-method.md) | VLESS HTTP/2 transport method | Accepted | `PUT` client, no content type |
 | [0023](0023-tls-credentials-inline.md) | TLS credentials as inline configuration | Accepted | inline PEM; schema v2 |
 | [0024](0024-drop-testkit.md) | Drop the unused testkit crate | Accepted (2026-11-21) | four published crates |
-| [0025](0025-vmess-aead.md) | VMess AEAD, UDP, and Mux.Cool | Accepted (2026-11-22) | AEAD inbound/outbound; Mux.Cool inbound |
+| [0025](0025-vmess-aead.md) | VMess AEAD, UDP, and Mux.Cool | Accepted (2026-11-22); amended (2026-12-06) | AEAD inbound/outbound; Mux.Cool inbound; `shake` for SHAKE128 |
 | [0026](0026-vless-mux.md) | VLESS inbound Mux.Cool | Accepted (2026-11-22) | shared Mux.Cool dispatcher |
 | [0027](0027-client-mux.md) | Client-side Mux.Cool outbound | Accepted (2026-11-22) | shared pool; `mux: true` |
 | [0028](0028-rule-sets.md) | Injected rule sets | Accepted (2026-11-22) | `DomainSet`/`IpSet`; no library format |
 | [0029](0029-process-identity.md) | Process identity injection | Accepted (2026-11-22) | injected resolver; no OS lookup in the library |
-| [0030](0030-dns-resolver.md) | DNS cache and DoH/DoT resolver | Accepted (2026-11-22) | `dns` feature; built-in + injected resolver; MSRV 1.88 |
+| [0030](0030-dns-resolver.md) | DNS cache and DoH/DoT resolver | Accepted (2026-11-22); amended (2026-12-06) | `dns` feature; built-in + injected resolver; MSRV 1.88; hickory 0.26.4 |
 | [0031](0031-root-http2-multiplexing.md) | Root-level HTTP/2 multiplexing and pooling | Accepted (2026-11-23) | root H2 managers; fixed 4/16/64 outbound bounds; inbound stream budget |
 | [0032](0032-validated-config-api.md) | Validated configuration and runtime limits | Accepted (2026-11-24) | opaque `Config`; `ConfigBuilder`; typed schema; `Limits`/`RuntimeLimits` split |
 | [0033](0033-datagram-boundary.md) | Datagram boundary for UDP outbounds | Accepted (2026-11-24) | `Datagram`/`BoxDatagram`; `DatagramError::NoReply`; remove `UdpOutbound` |

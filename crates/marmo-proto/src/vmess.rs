@@ -25,9 +25,7 @@ use chacha20poly1305::ChaCha20Poly1305;
 use hmac::{Hmac, Mac};
 use marmo_net::Endpoint;
 use sha2::{Digest, Sha256};
-use sha3::Shake128;
-use sha3::Shake128Reader;
-use sha3::digest::{ExtendableOutput, XofReader};
+use shake::{ExtendableOutput, Shake128, Shake128Reader, XofReader};
 use thiserror::Error;
 use zeroize::Zeroize;
 
@@ -814,7 +812,7 @@ impl Mask for Shake128Reader {
 
 fn shake(iv: &[u8; 16]) -> Shake128Reader {
     let mut hasher = Shake128::default();
-    sha3::digest::Update::update(&mut hasher, iv);
+    shake::Update::update(&mut hasher, iv);
     hasher.finalize_xof()
 }
 
