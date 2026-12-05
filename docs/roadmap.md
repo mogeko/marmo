@@ -97,8 +97,8 @@ not gate items.
 | P3-12 | Hysteria2 injected masquerade provider | Planned | P3-4 | Embedder-supplied file/proxy response source, bounded headers/body, no library filesystem I/O, explicit proxy SSRF policy | 1–2 d |
 | P3-13 | gRPC multi-mode (`TunMulti`) | Planned (follow-up) | P3-5 | `multiMode: true`, `TunMulti`, bounded hunk framing and stream IDs, Xray interop | 1–2 d |
 | P3-14 | XHTTP `h3` stream-one | Done | P3-6, P3-2 | QUIC endpoint reuse, exact `h3` ALPN, UDP-only inbound, VLESS/VMess interop, bounded bodies (ADR-0040) | 2–3 d |
-| P3-15 | XHTTP stream-up | Planned (conditional) | P3-6 | Separate upload POST and download GET, session correlation, bounded upload handling, keep-alives, reference interop; only on a real peer or embedder requirement | 2–3 d |
-| P3-16 | XHTTP packet-up | Planned (conditional) | P3-6 | Sequential POST framing with session and sequence, bounded reorder buffer, `scMaxEachPostBytes`, CDN interop; only on a real peer or embedder requirement | 3–4 d |
+| P3-15 | XHTTP stream-up | Planned (conditional) | P3-6, P3-14 | H2 and H3 upload POST + download GET, path session IDs, bounded session table/TTL, keep-alives, Xray interop; only on a real peer or embedder requirement | 5–6 d |
+| P3-16 | XHTTP packet-up | Planned (conditional) | P3-6, P3-14 | H2 and H3 sequential POST framing with session and sequence, bounded reorder buffer, `scMaxEachPostBytes`, CDN interop; only on a real peer or embedder requirement | 5–6 d |
 | P3-17 | XHTTP XMUX connection reuse | Planned (conditional) | P3-6; P3-14 for h3 | Bounded `maxConcurrency`, `maxConnections`, `cMaxReuseTimes`, `hMaxRequestTimes`, `hMaxReusableSecs`, `hKeepAlivePeriod`; H2/H3 outbound integration; no unbounded connections; Xray interop; only on a measured reuse or CDN requirement | 3–5 d |
 
 XHTTP is newer than ADR-0002: current Xray releases removed HTTP/2 in favour
@@ -108,13 +108,14 @@ item. It reuses the existing H2 manager and pool.
 
 `h3` is P3-14: it follows P3-6, is implemented, reuses the QUIC endpoint as a
 UDP-only listener, and is not required by the Phase 3 gate. `stream-up`
-(P3-15) and `packet-up` (P3-16) are not scheduled: they land only if a real
-peer or embedder requires them, or a measured CDN compatibility gap appears.
-`stream-up` comes first; `packet-up` follows only if that gap remains. `XMUX`
-is P3-17: bounded connection-reuse policy for H2 and H3, also conditional on a
-measured reuse or CDN requirement. Phase 4 does not depend on P3-14 through
-P3-17. `downloadSettings`, custom headers, and other Xray `extra` settings
-remain out of scope until a separate measured need.
+(P3-15) and `packet-up` (P3-16) are cross-transport modes over both H2 and H3;
+they are not scheduled and land only if a real peer or embedder requires them,
+or a measured CDN compatibility gap appears. `stream-up` comes first;
+`packet-up` follows only if that gap remains. `XMUX` is P3-17: bounded
+connection-reuse policy for H2 and H3, also conditional on a measured reuse or
+CDN requirement. Phase 4 does not depend on P3-15 through P3-17.
+`downloadSettings`, custom headers, and other Xray `extra` settings remain out
+of scope until a separate measured need.
 
 TUIC v5 is the current protocol version; v4 is the obsolete, incompatible
 generation and is not planned (a new ADR and an embedder requirement would be
@@ -202,10 +203,11 @@ P1 core (net, config, relay, limits)
    adapters. P3-3 TUIC and P3-4 Hysteria2 are closed.
 3. P3-5, P3-6, and P3-14 are closed: gRPC ships gun mode over the H2 manager,
    XHTTP `stream-one` ships over H2 and H3, and both have VLESS/VMess
-   reference interop. `stream-up` and `packet-up` are P3-15/P3-16 and are
-   conditional, not gate items. XMUX is P3-17 and is conditional on measured
-   reuse or CDN behavior. P3-13 `TunMulti` follows the gun baseline and is not
-   a gate item.
+   reference interop. `stream-up` and `packet-up` are P3-15/P3-16, cover both
+   H2 and H3, and are conditional, not gate items; stream-up is specified by
+   ADR-0041 (Proposed). XMUX is P3-17 and is conditional on measured reuse or
+   CDN behavior. P3-13 `TunMulti` follows the gun baseline and is not a gate
+   item.
 4. P3-7 and P3-8 follow the P3-3 baseline; they raise the user and connection
    ceilings without changing the TUIC wire format.
 5. P3-9 through P3-12 follow the P3-4 Hysteria2 baseline; they add exact
