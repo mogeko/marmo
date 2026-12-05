@@ -77,8 +77,8 @@ under ADR-0030, and root HTTP/2 multiplexing/pooling under ADR-0031.
 
 ## Phase 3 — QUIC, TUIC, Hysteria2, gRPC, XHTTP
 
-**Status: in progress.** P3-1 through P3-6, P3-14, and P3-15 are complete.
-P3-7 through P3-13 are Phase 3 follow-ups; P3-16 through P3-18 are XHTTP
+**Status: in progress.** P3-1 through P3-6, P3-14, P3-15, and P3-16 are complete.
+P3-7 through P3-13 are Phase 3 follow-ups; P3-17 and P3-18 are XHTTP
 follow-ups and are not gate items.
 
 | ID | Item | Status | Depends on | Exit criteria | Estimate |
@@ -98,7 +98,7 @@ follow-ups and are not gate items.
 | P3-13 | gRPC multi-mode (`TunMulti`) | Planned (follow-up) | P3-5 | `multiMode: true`, `TunMulti`, bounded hunk framing and stream IDs, Xray interop | 1–2 d |
 | P3-14 | XHTTP `h3` stream-one | Done | P3-6, P3-2 | QUIC endpoint reuse, exact `h3` ALPN, UDP-only inbound, VLESS/VMess interop, bounded bodies (ADR-0040) | 2–3 d |
 | P3-15 | XHTTP stream-up | Done | P3-6, P3-14 | H2 and H3 upload POST + download GET, path session IDs, bounded session table/TTL, keep-alives, Xray interop (ADR-0041) | 5–6 d |
-| P3-16 | XHTTP packet-up | In progress | P3-6, P3-14 | H2 and H3 sequential POST framing with session and sequence, bounded reorder buffer, `scMaxEachPostBytes`, CDN interop; auto is P3-18 (ADR-0042) | 5–6 d |
+| P3-16 | XHTTP packet-up | Done | P3-6, P3-14 | H2 and H3 sequential POST framing with session and sequence, bounded reorder buffer, `scMaxEachPostBytes`, CDN interop; auto is P3-18 (ADR-0042) | 5–6 d |
 | P3-17 | XHTTP XMUX connection reuse | Planned (conditional) | P3-6; P3-14 for h3 | Bounded `maxConcurrency`, `maxConnections`, `cMaxReuseTimes`, `hMaxRequestTimes`, `hMaxReusableSecs`, `hKeepAlivePeriod`; H2/H3 outbound integration; no unbounded connections; Xray interop; only on a measured reuse or CDN requirement | 3–5 d |
 | P3-18 | XHTTP `auto` mode | Planned (conditional) | P3-15, P3-16 | Client `auto` resolution and server dispatch across stream-one, stream-up, and packet-up over H2/H3, session-kind conflict rules, Xray interop; only if drop-in auto compatibility is required | 3–5 d |
 
@@ -109,14 +109,13 @@ item. It reuses the existing H2 manager and pool.
 
 `h3` is P3-14: it follows P3-6, is implemented, reuses the QUIC endpoint as a
 UDP-only listener, and is not required by the Phase 3 gate. `stream-up` (P3-15)
-is implemented over both H2 and H3. `packet-up` (P3-16) is not scheduled and
-lands only if a real peer or embedder requires it, or a measured CDN
-compatibility gap appears. `auto` (P3-18) is a separate conditional follow-up:
-it must dispatch all three server modes and resolve the client's H2/H3
-defaults. `XMUX` is P3-17: bounded connection-reuse policy for H2 and H3, also
-conditional on a measured reuse or CDN requirement. Phase 4 does not depend on
-P3-16 through P3-18. `downloadSettings`, custom headers, and other Xray `extra`
-settings remain out of scope until a separate measured need.
+and `packet-up` (P3-16) are implemented over both H2 and H3. `auto` (P3-18) is
+a separate conditional follow-up: it must dispatch all three server modes and
+resolve the client's H2/H3 defaults. `XMUX` is P3-17: bounded connection-reuse
+policy for H2 and H3, also conditional on a measured reuse or CDN requirement.
+Phase 4 does not depend on P3-17 or P3-18. `downloadSettings`, custom headers,
+and other Xray `extra` settings remain out of scope until a separate measured
+need.
 
 TUIC v5 is the current protocol version; v4 is the obsolete, incompatible
 generation and is not planned (a new ADR and an embedder requirement would be
@@ -177,7 +176,7 @@ P1 core (net, config, relay, limits)
   |                                    +--> P3-6 XHTTP stream-one
   |                                           |--> P3-14 XHTTP h3 --> P3-17 XHTTP XMUX (conditional)
   |                                           |--> P3-15 XHTTP stream-up (conditional)
-  |                                           +--> P3-16 XHTTP packet-up (conditional) --> P3-18 XHTTP auto (conditional)
+  |                                           +--> P3-16 XHTTP packet-up --> P3-18 XHTTP auto (conditional)
   +--> P2-5 selectors/health
   +--> P1-6 routing --+--> P2-9 rule sets --> P4-1 TUN
                       +--> P2-10 process rules
@@ -202,10 +201,10 @@ P1 core (net, config, relay, limits)
    QUIC endpoint boundary.
 2. P3-2 is closed: `marmo-transport::quic` provides bounded stream and datagram
    adapters. P3-3 TUIC and P3-4 Hysteria2 are closed.
-3. P3-5, P3-6, P3-14, and P3-15 are closed: gRPC ships gun mode over the H2
-   manager, XHTTP `stream-one` ships over H2 and H3, and XHTTP `stream-up`
-   ships over both transports with session pairing. `packet-up` is P3-16 and
-   is conditional. XMUX is P3-17 and is conditional on measured reuse or CDN
+3. P3-5, P3-6, P3-14, P3-15, and P3-16 are closed: gRPC ships gun mode over
+   the H2 manager, XHTTP `stream-one` ships over H2 and H3, `stream-up` ships
+   over both transports with session pairing, and `packet-up` ships with bounded
+   reorder buffering. XMUX is P3-17 and is conditional on measured reuse or CDN
    behavior. `auto` is P3-18 and depends on both P3-15 and P3-16.
    P3-13 `TunMulti` follows the gun baseline and is not a gate item.
 4. P3-7 and P3-8 follow the P3-3 baseline; they raise the user and connection
