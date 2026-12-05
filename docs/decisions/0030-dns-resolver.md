@@ -416,3 +416,12 @@ of CI.
 - [ ] Compile DNS without a feature.
 - [ ] Resolve DNS before routing as well.
 - [ ] Choose an alternative: ...
+
+## Amendment (2026-12-06)
+
+`hickory-resolver` is now on 0.26.4, a patch update over the 0.26.3 recorded in
+the decision. The manifest keeps the 0.26.x range and `Cargo.lock` pins the
+exact version. The MSRV remains 1.88, the feature set is unchanged,
+and the library-owned cache, deadline, in-flight limit, and fallback policy are
+unchanged. The 0.26.3 references in the decision record the original pin that
+raised the MSRV.

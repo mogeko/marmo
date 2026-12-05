@@ -97,3 +97,11 @@ CC0, Unicode-3.0, CDLA-Permissive-2.0) are unchanged.
 The root `LICENSE` pointer was removed after the cutover. The license text is
 in `LICENSE-MIT` and `LICENSE-APACHE`; the `Cargo.toml` license metadata is
 unchanged.
+
+## Amendment (2026-12-06)
+
+The license gate is `cargo deny check licenses` using `.deny.toml`. It
+enforces the allowlist above, including `Unicode-3.0` for IDNA/ICU4X data and
+`CDLA-Permissive-2.0`. `cargo-audit` remains separate. This replaces the
+`cargo tree` / GPL/MPL deny-list mechanism described in the 2026-11-21
+amendment; the dual-license choice and allowlist are unchanged.

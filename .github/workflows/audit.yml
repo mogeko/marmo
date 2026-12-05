@@ -3,6 +3,7 @@ name: Dependencies
 on:
   pull_request:
     paths:
+      - .deny.toml
       - Cargo.lock
       - Cargo.toml
       - "crates/*/Cargo.toml"
@@ -10,6 +11,7 @@ on:
   push:
     branches: [master]
     paths:
+      - .deny.toml
       - Cargo.lock
       - Cargo.toml
       - "crates/*/Cargo.toml"
@@ -29,13 +31,11 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Reject copyleft dependencies
-        run: |
-          set -euo pipefail
-          if cargo tree --workspace --locked --format '{l}' | grep -Eiq 'GPL|MPL'; then
-            echo "copyleft dependency detected; see docs/decisions/0020-license.md" >&2
-            exit 1
-          fi
+      - name: Check dependency licenses
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses
+          arguments: --locked
       - uses: rustsec/audit-check@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}

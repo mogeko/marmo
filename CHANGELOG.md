@@ -5,6 +5,19 @@ and behavior may change between minor releases.
 
 ## Unreleased
 
+- Replace the license deny-list with `cargo deny check licenses` and
+  `.deny.toml`, enforcing the ADR-0020 allowlist over the all-features crate
+  graph. `cargo-audit` remains the advisory scanner.
+- Unify the RustCrypto dependencies on the `digest` 0.11 generation:
+  `sha2` 0.11, `hmac` 0.13, `md-5` 0.11, and `shake` 0.1 for SHAKE128.
+  `sha3` 0.10 is removed, so `block-buffer`, `crypto-common`, and
+  `cpufeatures` no longer appear in two generations.
+- Enable the `zeroize` feature on the digest, AEAD, and BLAKE3 crates, and
+  disable the unused `alloc`/`getrandom` defaults of `aes-gcm`. The protocol
+  crate no longer pulls `getrandom` through `aes-gcm`.
+- Update `hickory-resolver` to 0.26.4, `rustls` to 0.23.48, and `base64` to
+  0.23 with the safe non-SIMD feature set. Move `quinn-proto` into workspace
+  dependencies so it stays aligned with `quinn`.
 - Add authenticated-input fuzz targets for SS2022 TCP/UDP and VMess. The new
   `ss2022_tcp_auth`, `ss2022_udp_auth`, and `vmess_auth` targets seal arbitrary
   fuzz plaintext with fixed keys, reaching post-auth address, padding, length,

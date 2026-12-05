@@ -91,3 +91,10 @@ as a `cargo tree --format '{l}'` check in CI (it fails on GPL/AGPL/MPL) plus a
 license review recorded in every dependency-changing PR. `cargo-audit` remains
 for advisories. The allowlist and the ban on copyleft dependencies are
 unchanged.
+
+## Amendment (2026-12-06)
+
+The 2026-11-21 preference against `cargo-deny` is withdrawn. The license gate
+is `cargo deny check licenses` using `.deny.toml`, which enforces the ADR-0020
+allowlist over the all-features crate graph. `cargo-audit` remains the advisory
+scanner; `bans`, `sources`, and `advisories` are not enabled in this check.
