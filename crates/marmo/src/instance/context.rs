@@ -17,7 +17,7 @@ use marmo_transport::h3::{H3ClientOptions, H3ServerOptions};
 use marmo_transport::quic::{QuicClientOptions, QuicCongestion, QuicServerOptions};
 use marmo_transport::tls::{TlsClient, TlsClientOptions, TlsServer, TlsServerOptions};
 use marmo_transport::ws::{WsClient, WsClientOptions, WsServer, WsServerOptions};
-use marmo_transport::xhttp::{XhttpMode, XhttpOptions, XhttpSessionTable};
+use marmo_transport::xhttp::{XhttpMode, XhttpOptions, XhttpPacketTable, XhttpSessionTable};
 use marmo_transport::{
     BoxStream, Layer, RelayCounters, RelayError, RelayOptions, relay_with_counters,
 };
@@ -784,6 +784,7 @@ pub(super) fn server_transport(
                     path: transport.path.clone(),
                     mode: H2Mode::Tunnel,
                     sessions: None,
+                    packets: None,
                 }),
                 None,
             ))
@@ -801,6 +802,7 @@ pub(super) fn server_transport(
                     path: transport.path.clone(),
                     mode: H2Mode::Grpc(options),
                     sessions: None,
+                    packets: None,
                 }),
                 None,
             ))
@@ -810,6 +812,7 @@ pub(super) fn server_transport(
             let mode = match transport.mode.unwrap_or(ConfigXhttpMode::StreamOne) {
                 ConfigXhttpMode::StreamOne => XhttpMode::StreamOne,
                 ConfigXhttpMode::StreamUp => XhttpMode::StreamUp,
+                ConfigXhttpMode::PacketUp => XhttpMode::PacketUp,
             };
             let options =
                 XhttpOptions::with_mode(transport.path.clone(), mode).map_err(|error| {
@@ -820,6 +823,7 @@ pub(super) fn server_transport(
                 })?;
             let sessions =
                 (mode == XhttpMode::StreamUp).then(|| Arc::new(XhttpSessionTable::new()));
+            let packets = (mode == XhttpMode::PacketUp).then(|| Arc::new(XhttpPacketTable::new()));
             if is_h3_alpn(alpn) {
                 return Ok((
                     None,
@@ -827,6 +831,7 @@ pub(super) fn server_transport(
                     Some(H3ServerOptions {
                         xhttp: options,
                         sessions,
+                        packets,
                     }),
                 ));
             }
@@ -836,6 +841,7 @@ pub(super) fn server_transport(
                     path: options.path().to_owned(),
                     mode: H2Mode::Xhttp(options),
                     sessions,
+                    packets,
                 }),
                 None,
             ))
@@ -895,6 +901,7 @@ pub(super) fn client_transport(
             let mode = match transport.mode.unwrap_or(ConfigXhttpMode::StreamOne) {
                 ConfigXhttpMode::StreamOne => XhttpMode::StreamOne,
                 ConfigXhttpMode::StreamUp => XhttpMode::StreamUp,
+                ConfigXhttpMode::PacketUp => XhttpMode::PacketUp,
             };
             let options =
                 XhttpOptions::with_mode(transport.path.clone(), mode).map_err(|error| {

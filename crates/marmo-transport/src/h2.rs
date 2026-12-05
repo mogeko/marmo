@@ -24,14 +24,15 @@ use bytes::Bytes;
 use h2::{RecvStream, SendStream};
 use http::{Method, Request, Response, StatusCode, header};
 use thiserror::Error;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::BoxStream;
 use crate::grpc::{self, GrpcError, GrpcOptions, GrpcRole, GrpcStream};
 use crate::xhttp::{
-    self, XhttpError, XhttpMode, XhttpOptions, XhttpSessionRole, XhttpSessionTable,
+    self, XhttpError, XhttpMode, XhttpOptions, XhttpPacketTable, XhttpSessionRole,
+    XhttpSessionTable,
 };
 
 /// Largest HTTP/2 frame advertised.
@@ -82,6 +83,8 @@ pub struct H2ServerOptions {
     pub mode: H2Mode,
     /// Shared stream-up session table, when XHTTP stream-up is enabled.
     pub sessions: Option<Arc<XhttpSessionTable>>,
+    /// Shared packet-up session table, when XHTTP packet-up is enabled.
+    pub packets: Option<Arc<XhttpPacketTable>>,
 }
 
 /// An HTTP/2 client with a fixed authority and path.
@@ -169,6 +172,11 @@ impl H2ClientConnection {
             && xhttp.mode() == XhttpMode::StreamUp
         {
             return self.open_stream_up(xhttp, scheme).await;
+        }
+        if let H2Mode::Xhttp(xhttp) = &options.mode
+            && xhttp.mode() == XhttpMode::PacketUp
+        {
+            return self.open_stream_packet(xhttp, scheme).await;
         }
         let (request, kind) = match &options.mode {
             H2Mode::Tunnel => {
@@ -312,6 +320,120 @@ impl H2ClientConnection {
         Ok(xhttp::pair_client(post, get))
     }
 
+    async fn open_stream_packet(
+        &self, xhttp: &XhttpOptions, scheme: &str,
+    ) -> Result<BoxStream, H2Error> {
+        let session = xhttp::generate_session_id()?;
+        let path = xhttp.session_path(&session);
+        let padding = xhttp::padding()?;
+        let host = &self.inner.options.host;
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri(xhttp.request_uri_for(scheme, host, &path))
+            .header(header::REFERER, xhttp.referer_uri(scheme, host, &padding))
+            .body(())
+            .map_err(|error| H2Error::Request(error.to_string()))?;
+        let mut sender = self
+            .inner
+            .sender
+            .clone()
+            .ready()
+            .await
+            .map_err(|error| H2Error::Handshake(error.to_string()))?;
+        let (response, send) = sender
+            .send_request(request, true)
+            .map_err(|error| H2Error::Handshake(error.to_string()))?;
+        let response = response
+            .await
+            .map_err(|error| H2Error::Handshake(error.to_string()))?;
+        if response.status() != StatusCode::OK {
+            return Err(H2Error::Status(response.status().as_u16()));
+        }
+        let download = bridge(
+            send,
+            Some(response.into_body()),
+            None,
+            KeepAlive::Client {
+                _connection: Arc::clone(&self.inner),
+            },
+            None,
+            false,
+        );
+        let (local_read, local_write) = tokio::io::duplex(16 * 1024);
+        let connection = self.clone();
+        let xhttp = xhttp.clone();
+        let scheme = scheme.to_owned();
+        let task = tokio::spawn(async move {
+            let mut local_read = local_read;
+            let mut buffer = vec![0_u8; xhttp::MAX_POST_BYTES];
+            let mut sequence = 0_u64;
+            while let Ok(length) = local_read.read(&mut buffer).await {
+                if length == 0 {
+                    break;
+                }
+                if connection
+                    .send_packet_post(&xhttp, &scheme, &path, sequence, &buffer[..length])
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                sequence = sequence.saturating_add(1);
+            }
+        });
+        Ok(xhttp::packet_client(download, local_write, task))
+    }
+
+    async fn send_packet_post(
+        &self, xhttp: &XhttpOptions, scheme: &str, session_path: &str, sequence: u64, data: &[u8],
+    ) -> Result<(), H2Error> {
+        let path = format!("{session_path}/{sequence}");
+        let padding = xhttp::padding()?;
+        let host = &self.inner.options.host;
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(xhttp.request_uri_for(scheme, host, &path))
+            .header(header::REFERER, xhttp.referer_uri(scheme, host, &padding))
+            .body(())
+            .map_err(|error| H2Error::Request(error.to_string()))?;
+        let mut sender = self
+            .inner
+            .sender
+            .clone()
+            .ready()
+            .await
+            .map_err(|error| H2Error::Handshake(error.to_string()))?;
+        let (response, send) = sender
+            .send_request(request, false)
+            .map_err(|error| H2Error::Handshake(error.to_string()))?;
+        let mut upload = bridge(
+            send,
+            None,
+            None,
+            KeepAlive::Client {
+                _connection: Arc::clone(&self.inner),
+            },
+            None,
+            false,
+        );
+        upload.write_all(data).await.map_err(H2Error::Io)?;
+        upload.shutdown().await.map_err(H2Error::Io)?;
+        let response = response
+            .await
+            .map_err(|error| H2Error::Handshake(error.to_string()))?;
+        if response.status() != StatusCode::OK {
+            return Err(H2Error::Status(response.status().as_u16()));
+        }
+        let mut recv = response.into_body();
+        while let Some(chunk) = recv.data().await {
+            let chunk = chunk.map_err(|error| H2Error::Handshake(error.to_string()))?;
+            recv.flow_control()
+                .release_capacity(chunk.len())
+                .map_err(|error| H2Error::Handshake(error.to_string()))?;
+        }
+        Ok(())
+    }
+
     /// Whether the connection driver has finished.
     ///
     /// A finished driver means every later [`open_stream`](Self::open_stream)
@@ -340,10 +462,10 @@ impl H2Server {
     /// The connection stays open until the returned stream is dropped, so a
     /// standalone caller can use the stream as a one-shot tunnel.
     pub async fn accept(&self, inner: BoxStream) -> Result<BoxStream, H2Error> {
-        if matches!(&self.options.mode, H2Mode::Xhttp(options) if options.mode() == XhttpMode::StreamUp)
+        if matches!(&self.options.mode, H2Mode::Xhttp(options) if options.mode() != XhttpMode::StreamOne)
         {
             return Err(H2Error::Request(
-                "stream-up requires accept_connection".into(),
+                "stream-up and packet-up require accept_connection".into(),
             ));
         }
         let mut builder = h2::server::Builder::new();
@@ -436,9 +558,14 @@ impl H2Server {
             .sessions
             .clone()
             .unwrap_or_else(|| Arc::new(XhttpSessionTable::new()));
+        let packets = self
+            .options
+            .packets
+            .clone()
+            .unwrap_or_else(|| Arc::new(XhttpPacketTable::new()));
         let (sender, streams) = mpsc::channel(MAX_STREAMS as usize);
         let driver = tokio::spawn(async move {
-            drive_server(connection, path, mode, sessions, sender).await;
+            drive_server(connection, path, mode, sessions, packets, sender).await;
         });
         Ok(H2ServerConnection { streams, driver })
     }
@@ -471,13 +598,15 @@ impl H2ServerConnection {
 
 async fn drive_server(
     mut connection: h2::server::Connection<BoxStream, Bytes>, path: String, mode: H2Mode,
-    sessions: Arc<XhttpSessionTable>, streams: mpsc::Sender<Result<BoxStream, H2Error>>,
+    sessions: Arc<XhttpSessionTable>, packets: Arc<XhttpPacketTable>,
+    streams: mpsc::Sender<Result<BoxStream, H2Error>>,
 ) {
     let mut reap = tokio::time::interval(Duration::from_secs(5));
     loop {
         let accepted = tokio::select! {
             _ = reap.tick() => {
                 sessions.expire();
+                packets.expire();
                 continue;
             }
             accepted = connection.accept() => accepted,
@@ -497,8 +626,59 @@ async fn drive_server(
         match accept_request(request, &mut respond, &path, &mode) {
             Ok(mut parts) => {
                 let session = parts.session.take();
+                let packet = parts.packet.take();
                 let stream = finish_stream(parts, KeepAlive::None);
-                if let Some((session, role)) = session {
+                if let Some(packet) = packet {
+                    match packet {
+                        PacketRequest::Download(session) => {
+                            match packets.insert_download(&session, stream) {
+                                Ok(Some(stream)) => {
+                                    if streams.send(Ok(stream)).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Ok(None) => {}
+                                Err(_) => {
+                                    if streams.send(Err(H2Error::Protocol)).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        PacketRequest::Upload(session, sequence) => {
+                            let packets = Arc::clone(&packets);
+                            let streams = streams.clone();
+                            tokio::spawn(async move {
+                                let mut stream = stream;
+                                let mut data = Vec::new();
+                                let mut buffer = [0_u8; 16 * 1024];
+                                let mut failed = false;
+                                loop {
+                                    match stream.read(&mut buffer).await {
+                                        Ok(0) => break,
+                                        Ok(length) => {
+                                            if data.len() + length > xhttp::MAX_POST_BYTES {
+                                                failed = true;
+                                                break;
+                                            }
+                                            data.extend_from_slice(&buffer[..length]);
+                                        }
+                                        Err(_) => {
+                                            failed = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                let _ = stream.shutdown().await;
+                                if failed
+                                    || packets.insert_upload(&session, sequence, data).is_err()
+                                {
+                                    let _ = streams.send(Err(H2Error::Protocol)).await;
+                                }
+                            });
+                        }
+                    }
+                } else if let Some((session, role)) = session {
                     match sessions.insert(&session, role, stream) {
                         Ok(Some(stream)) => {
                             if streams.send(Ok(stream)).await.is_err() {
@@ -798,6 +978,12 @@ struct RequestParts {
     recv: RecvStream,
     kind: StreamKind,
     session: Option<(String, XhttpSessionRole)>,
+    packet: Option<PacketRequest>,
+}
+
+enum PacketRequest {
+    Download(String),
+    Upload(String, u64),
 }
 
 fn accept_request(
@@ -805,6 +991,7 @@ fn accept_request(
     mode: &H2Mode,
 ) -> Result<RequestParts, H2Error> {
     let mut session = None;
+    let mut packet = None;
     let kind = match mode {
         H2Mode::Tunnel => {
             let valid = matches!(*request.method(), Method::POST | Method::PUT)
@@ -832,6 +1019,19 @@ fn accept_request(
                 return reject(respond);
             }
             StreamKind::Grpc
+        }
+        H2Mode::Xhttp(options) if options.mode() == XhttpMode::PacketUp => {
+            if options.matches_path(request.uri().path()) {
+                return reject(respond);
+            }
+            if let Ok(id) = xhttp::validate_packet_download(&request, options) {
+                packet = Some(PacketRequest::Download(id));
+            } else if let Ok((id, sequence)) = xhttp::validate_packet_upload(&request, options) {
+                packet = Some(PacketRequest::Upload(id, sequence));
+            } else {
+                return reject(respond);
+            }
+            StreamKind::Xhttp
         }
         H2Mode::Xhttp(options) => {
             if options.mode() == XhttpMode::StreamUp && !options.matches_path(request.uri().path())
@@ -873,6 +1073,7 @@ fn accept_request(
         recv,
         kind,
         session,
+        packet,
     })
 }
 
@@ -943,6 +1144,7 @@ mod tests {
             path: path.into(),
             mode: H2Mode::Tunnel,
             sessions: None,
+            packets: None,
         })
     }
 
@@ -960,6 +1162,7 @@ mod tests {
             path: "/".into(),
             mode: H2Mode::Grpc(GrpcOptions::new(service).expect("service")),
             sessions: None,
+            packets: None,
         })
     }
 
@@ -979,6 +1182,7 @@ mod tests {
             path: options.path().to_owned(),
             mode: H2Mode::Xhttp(options),
             sessions: None,
+            packets: None,
         })
     }
 
@@ -998,6 +1202,27 @@ mod tests {
             path: options.path().to_owned(),
             mode: H2Mode::Xhttp(options),
             sessions: Some(Arc::new(XhttpSessionTable::new())),
+            packets: None,
+        })
+    }
+
+    fn xhttp_packet_client(path: &str) -> H2Client {
+        let options = XhttpOptions::with_mode(path, XhttpMode::PacketUp).expect("xhttp options");
+        H2Client::new(H2ClientOptions {
+            host: "localhost".into(),
+            path: options.path().to_owned(),
+            tls: false,
+            mode: H2Mode::Xhttp(options),
+        })
+    }
+
+    fn xhttp_packet_server(path: &str) -> H2Server {
+        let options = XhttpOptions::with_mode(path, XhttpMode::PacketUp).expect("xhttp options");
+        H2Server::new(H2ServerOptions {
+            path: options.path().to_owned(),
+            mode: H2Mode::Xhttp(options),
+            sessions: None,
+            packets: Some(Arc::new(XhttpPacketTable::new())),
         })
     }
 
@@ -1153,6 +1378,37 @@ mod tests {
         stream.read_exact(&mut buffer).await.expect("read");
         assert_eq!(&buffer, b"ping");
         stream.shutdown().await.expect("shutdown");
+        task.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn xhttp_packet_up_echoes() {
+        let (client_io, server_io) = duplex(1024 * 1024);
+        let task = tokio::spawn(async move {
+            let mut connection = xhttp_packet_server("/xhttp")
+                .accept_connection(Box::new(server_io))
+                .await
+                .expect("accept connection");
+            let mut stream = connection
+                .accept_stream()
+                .await
+                .expect("connection")
+                .expect("stream");
+            let mut buffer = [0_u8; 4];
+            stream.read_exact(&mut buffer).await.expect("read");
+            stream.write_all(&buffer).await.expect("write");
+            stream.shutdown().await.expect("shutdown");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        });
+
+        let mut stream = xhttp_packet_client("/xhttp")
+            .connect(Box::new(client_io))
+            .await
+            .expect("connect");
+        stream.write_all(b"ping").await.expect("write");
+        let mut buffer = [0_u8; 4];
+        stream.read_exact(&mut buffer).await.expect("read");
+        assert_eq!(&buffer, b"ping");
         task.await.expect("server task");
     }
 

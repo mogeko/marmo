@@ -41,7 +41,9 @@ pub use tls::{
     AcceptedTls, ClientAuth, TlsClient, TlsClientOptions, TlsError, TlsServer, TlsServerOptions,
 };
 pub use ws::{WsClient, WsClientOptions, WsConnection, WsError, WsServer, WsServerOptions};
-pub use xhttp::{XhttpError, XhttpMode, XhttpOptions, XhttpSessionRole, XhttpSessionTable};
+pub use xhttp::{
+    XhttpError, XhttpMode, XhttpOptions, XhttpPacketTable, XhttpSessionRole, XhttpSessionTable,
+};
 
 /// Duplex, ordered bytes with half-close support.
 ///

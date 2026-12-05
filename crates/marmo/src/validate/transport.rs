@@ -92,6 +92,7 @@ pub(super) fn validate_transport_shape(
                     let mode = match transport.mode.unwrap_or(XhttpMode::StreamOne) {
                         XhttpMode::StreamOne => marmo_transport::xhttp::XhttpMode::StreamOne,
                         XhttpMode::StreamUp => marmo_transport::xhttp::XhttpMode::StreamUp,
+                        XhttpMode::PacketUp => marmo_transport::xhttp::XhttpMode::PacketUp,
                     };
                     marmo_transport::xhttp::XhttpOptions::with_mode(transport.path.clone(), mode)
                         .map(|_| ())

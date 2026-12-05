@@ -6,7 +6,7 @@
 //! normalization, padding, session IDs, the bounded session table, and the
 //! fixed response headers; transport adapters own request lifecycles.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::pin::Pin;
 use std::sync::Mutex;
 use std::task::{Context, Poll};
@@ -16,6 +16,7 @@ use http::header::{self, HeaderMap, HeaderValue};
 use http::{Method, Request, Uri};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, ReadHalf, WriteHalf};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::BoxStream;
@@ -32,8 +33,16 @@ pub const MAX_PATH: usize = 255;
 pub const MAX_SESSION_ID: usize = 64;
 /// Maximum unfinished sessions in one table.
 pub const MAX_SESSIONS: usize = 128;
+/// Maximum body of one packet-up POST.
+pub const MAX_POST_BYTES: usize = 1_000_000;
+/// Maximum buffered packet-up POSTs.
+pub const MAX_BUFFERED_POSTS: usize = 30;
+/// Maximum buffered packet-up bytes per session.
+pub const MAX_BUFFERED_BYTES: usize = 8 * 1024 * 1024;
 /// Lifetime of an unpaired session.
 pub const SESSION_TTL: Duration = Duration::from_secs(30);
+/// Buffer for one packet-up direction.
+const PACKET_BUFFER: usize = 16 * 1024;
 /// Request padding query key.
 pub const PADDING_KEY: &str = "x_padding";
 /// Request content type used as the XHTTP disguise.
@@ -49,6 +58,8 @@ pub enum XhttpMode {
     StreamOne,
     /// One upload POST and one download GET, paired by session ID.
     StreamUp,
+    /// Sequential upload POSTs and one download GET.
+    PacketUp,
 }
 
 /// Which half of a stream-up session a request carries.
@@ -162,6 +173,18 @@ impl XhttpOptions {
         format!("{}{session}", self.path)
     }
 
+    /// Parses `/base/{session}/{sequence}` into its parts.
+    #[must_use]
+    pub fn packet_parts<'a>(&self, path: &'a str) -> Option<(&'a str, u64)> {
+        let rest = path.strip_prefix(&self.path)?;
+        let (session, sequence) = rest.split_once('/')?;
+        if session.contains('/') || !valid_session_id(session) {
+            return None;
+        }
+        let sequence = canonical_sequence(sequence)?;
+        Some((session, sequence))
+    }
+
     pub(crate) fn path_and_query(&self) -> String {
         self.path_and_query_for(&self.path)
     }
@@ -264,6 +287,45 @@ pub(crate) fn validate_stream_up_request<B>(
         _ => return Err(XhttpError::InvalidRequest),
     };
     Ok((session.to_owned(), role))
+}
+
+/// Validates a packet-up download GET.
+pub(crate) fn validate_packet_download<B>(
+    request: &Request<B>, options: &XhttpOptions,
+) -> Result<String, XhttpError> {
+    if *request.method() != Method::GET {
+        return Err(XhttpError::InvalidRequest);
+    }
+    let session = options
+        .session_id(request.uri().path())
+        .ok_or(XhttpError::InvalidSession)?;
+    validate_request_padding(request.headers(), request.uri())?;
+    Ok(session.to_owned())
+}
+
+/// Validates a packet-up upload POST and returns its session and sequence.
+pub(crate) fn validate_packet_upload<B>(
+    request: &Request<B>, options: &XhttpOptions,
+) -> Result<(String, u64), XhttpError> {
+    if *request.method() != Method::POST {
+        return Err(XhttpError::InvalidRequest);
+    }
+    let (session, sequence) = options
+        .packet_parts(request.uri().path())
+        .ok_or(XhttpError::InvalidSession)?;
+    validate_request_padding(request.headers(), request.uri())?;
+    Ok((session.to_owned(), sequence))
+}
+
+fn canonical_sequence(sequence: &str) -> Option<u64> {
+    if sequence.is_empty()
+        || sequence.len() > 20
+        || (sequence.len() > 1 && sequence.starts_with('0'))
+        || !sequence.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    sequence.parse().ok()
 }
 
 pub(crate) fn generate_session_id() -> Result<String, XhttpError> {
@@ -472,6 +534,49 @@ struct XhttpSessionStream {
     write: WriteHalf<BoxStream>,
     task: JoinHandle<()>,
 }
+
+pub(crate) fn packet_client(
+    download: BoxStream, write: tokio::io::DuplexStream, task: JoinHandle<()>,
+) -> BoxStream {
+    let (read, _) = tokio::io::split(download);
+    Box::new(XhttpPacketClientStream { read, write, task })
+}
+
+struct XhttpPacketClientStream {
+    read: ReadHalf<BoxStream>,
+    write: tokio::io::DuplexStream,
+    task: JoinHandle<()>,
+}
+
+impl Drop for XhttpPacketClientStream {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl AsyncRead for XhttpPacketClientStream {
+    fn poll_read(
+        self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().read).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for XhttpPacketClientStream {
+    fn poll_write(
+        self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.get_mut().write).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().write).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().write).poll_shutdown(cx)
+    }
+}
 impl Drop for XhttpSessionStream {
     fn drop(&mut self) {
         self.task.abort();
@@ -500,6 +605,184 @@ impl AsyncWrite for XhttpSessionStream {
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.get_mut().write).poll_shutdown(cx)
     }
+}
+
+/// A bounded table of packet-up sessions.
+pub struct XhttpPacketTable {
+    sessions: Mutex<HashMap<String, PacketPending>>,
+}
+
+struct PacketPending {
+    expected: u64,
+    pending: BTreeMap<u64, Vec<u8>>,
+    buffered_bytes: usize,
+    paired: bool,
+    created: Instant,
+    data: Option<mpsc::Sender<Vec<u8>>>,
+}
+
+impl std::fmt::Debug for XhttpPacketTable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("XhttpPacketTable").finish_non_exhaustive()
+    }
+}
+
+impl Default for XhttpPacketTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl XhttpPacketTable {
+    /// Builds an empty table.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            sessions: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Inserts a download half and returns the paired stream when possible.
+    pub(crate) fn insert_download(
+        &self, session: &str, download: BoxStream,
+    ) -> Result<Option<BoxStream>, XhttpError> {
+        if !valid_session_id(session) {
+            return Err(XhttpError::InvalidSession);
+        }
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !sessions.contains_key(session) {
+            if sessions.len() >= MAX_SESSIONS {
+                return Err(XhttpError::SessionTableFull);
+            }
+            sessions.insert(
+                session.to_owned(),
+                PacketPending {
+                    expected: 0,
+                    pending: BTreeMap::new(),
+                    buffered_bytes: 0,
+                    paired: false,
+                    created: Instant::now(),
+                    data: None,
+                },
+            );
+        }
+        let pending = sessions.get_mut(session).expect("session exists");
+        if pending.paired {
+            return Err(XhttpError::DuplicateSession);
+        }
+        pending.paired = true;
+        let (tx, rx) = mpsc::channel(2);
+        pending.data = Some(tx);
+        let mut initial = Vec::new();
+        while let Some(data) = pending.pending.remove(&pending.expected) {
+            initial.push(data);
+            pending.expected += 1;
+        }
+        pending.buffered_bytes = 0;
+        Ok(Some(packet_stream(download, initial, rx)))
+    }
+
+    /// Inserts one bounded upload POST.
+    pub(crate) fn insert_upload(
+        &self, session: &str, sequence: u64, data: Vec<u8>,
+    ) -> Result<(), XhttpError> {
+        if !valid_session_id(session) {
+            return Err(XhttpError::InvalidSession);
+        }
+        if data.len() > MAX_POST_BYTES {
+            return Err(XhttpError::InvalidRequest);
+        }
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !sessions.contains_key(session) {
+            if sessions.len() >= MAX_SESSIONS {
+                return Err(XhttpError::SessionTableFull);
+            }
+            sessions.insert(
+                session.to_owned(),
+                PacketPending {
+                    expected: 0,
+                    pending: BTreeMap::new(),
+                    buffered_bytes: 0,
+                    paired: false,
+                    created: Instant::now(),
+                    data: None,
+                },
+            );
+        }
+        let pending = sessions.get_mut(session).expect("session exists");
+        if sequence < pending.expected || pending.pending.contains_key(&sequence) {
+            return Err(XhttpError::DuplicateSession);
+        }
+        if sequence > pending.expected {
+            if pending.pending.len() >= MAX_BUFFERED_POSTS
+                || pending.buffered_bytes + data.len() > MAX_BUFFERED_BYTES
+            {
+                return Err(XhttpError::SessionTableFull);
+            }
+            pending.buffered_bytes += data.len();
+            pending.pending.insert(sequence, data);
+            return Ok(());
+        }
+        if let Some(tx) = pending.data.as_ref() {
+            tx.try_send(data)
+                .map_err(|_| XhttpError::SessionTableFull)?;
+            pending.expected += 1;
+            while let Some(data) = pending.pending.remove(&pending.expected) {
+                tx.try_send(data)
+                    .map_err(|_| XhttpError::SessionTableFull)?;
+                pending.expected += 1;
+            }
+        } else {
+            if pending.pending.len() >= MAX_BUFFERED_POSTS
+                || pending.buffered_bytes + data.len() > MAX_BUFFERED_BYTES
+            {
+                return Err(XhttpError::SessionTableFull);
+            }
+            pending.buffered_bytes += data.len();
+            pending.pending.insert(sequence, data);
+        }
+        Ok(())
+    }
+
+    /// Removes sessions that have waited longer than [`SESSION_TTL`].
+    pub(crate) fn expire(&self) {
+        let now = Instant::now();
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sessions.retain(|_, pending| {
+            pending.paired || now.duration_since(pending.created) < SESSION_TTL
+        });
+    }
+}
+
+fn packet_stream(
+    download: BoxStream, initial: Vec<Vec<u8>>, mut data: mpsc::Receiver<Vec<u8>>,
+) -> BoxStream {
+    let (read, mut writer) = tokio::io::duplex(PACKET_BUFFER);
+    let (_download_read, write) = tokio::io::split(download);
+    let (read, _) = tokio::io::split(Box::new(read) as BoxStream);
+    let task = tokio::spawn(async move {
+        for chunk in initial {
+            if writer.write_all(&chunk).await.is_err() {
+                return;
+            }
+        }
+        while let Some(chunk) = data.recv().await {
+            if writer.write_all(&chunk).await.is_err() {
+                return;
+            }
+        }
+        let _ = writer.shutdown().await;
+    });
+    Box::new(XhttpSessionStream { read, write, task })
 }
 
 fn validate_padding(value: &str) -> Result<(), XhttpError> {
@@ -606,6 +889,32 @@ mod tests {
                 Box::new(stream)
             }),
             Err(XhttpError::InvalidSession)
+        ));
+    }
+
+    #[tokio::test]
+    async fn packet_table_bounds_sequences_and_bytes() {
+        let options = XhttpOptions::with_mode("/xhttp", XhttpMode::PacketUp).expect("options");
+        assert_eq!(
+            options.packet_parts("/xhttp/session/0"),
+            Some(("session", 0))
+        );
+        assert_eq!(options.packet_parts("/xhttp/session/01"), None);
+        assert_eq!(
+            options.packet_parts("/xhttp/session/18446744073709551616"),
+            None
+        );
+
+        let table = XhttpPacketTable::new();
+        assert!(table.insert_upload("session", 1, vec![1]).is_ok());
+        assert!(table.insert_upload("session", 0, vec![0]).is_ok());
+        assert!(matches!(
+            table.insert_upload("session", 0, vec![0]),
+            Err(XhttpError::DuplicateSession)
+        ));
+        assert!(matches!(
+            table.insert_upload("session", 2, vec![0; MAX_POST_BYTES + 1]),
+            Err(XhttpError::InvalidRequest)
         ));
     }
 

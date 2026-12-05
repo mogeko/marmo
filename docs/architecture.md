@@ -82,8 +82,8 @@ Everything else is post-1.0 work (§19):
 | HTTP CONNECT outbound | — |
 | Shadowsocks 2022 TCP/UDP | — |
 | Trojan inbound/outbound (TLS, TCP/UDP, fallback) | — |
-| VLESS inbound/outbound (TCP/TLS/WS/H2/gRPC/XHTTP, TCP/UoT/XUDP, Mux.Cool) | gRPC multi-mode (P3-13), XHTTP packet-up/XMUX/auto (P3-16..P3-18) |
-| VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2/gRPC/XHTTP) | gRPC multi-mode (P3-13), XHTTP packet-up/XMUX/auto (P3-16..P3-18) |
+| VLESS inbound/outbound (TCP/TLS/WS/H2/gRPC/XHTTP, TCP/UoT/XUDP, Mux.Cool) | gRPC multi-mode (P3-13), XHTTP XMUX/auto (P3-17..P3-18) |
+| VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2/gRPC/XHTTP) | gRPC multi-mode (P3-13), XHTTP XMUX/auto (P3-17..P3-18) |
 | TLS 1.3 client/server, ALPN, mTLS | `http_head` probes, jitter, backoff |
 | QUIC endpoint, stream, and datagram adapters (`quinn`) | TUIC/Hysteria2 follow-ups (P3-7..P3-12) |
 | TUIC v5 inbound/outbound over QUIC | TUIC multi-user and connection pooling (P3-7/P3-8) |
@@ -607,9 +607,11 @@ under ADR-0039 and over QUIC/H3 under ADR-0040. The H3 inbound is UDP-only; its
 outbound keeps one QUIC connection and reconnects after failure. XHTTP
 `stream-up` is implemented over both H2 and H3 under ADR-0041: an upload POST
 and download GET pair by a path session ID, with a bounded per-inbound session
-table, 30-second unpaired TTL, and POST keep-alive padding. `packet-up` (P3-16)
-adds sequential POSTs and bounded reorder buffering; `auto` (P3-18) dispatches
-all three modes and resolves H2/H3 client defaults. XMUX (P3-17) is a follow-up.
+table, 30-second unpaired TTL, and POST keep-alive padding. XHTTP `packet-up`
+is implemented over both transports under ADR-0042: sequential POSTs are
+bounded to 1,000,000 bytes and reordered with a 30-post / 8 MiB per-session
+limit. `auto` (P3-18) remains a follow-up that dispatches all three modes and
+resolves H2/H3 client defaults. XMUX (P3-17) is a follow-up.
 VMess implements
 the AEAD header only; legacy CFB is not planned. Its inbound terminates
 Mux.Cool for TCP and UDP sessions; the outbound uses direct UDP by default and
@@ -943,10 +945,10 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
   TCP, UDP, fragmentation, and config validation. The Hysteria2 codec has a
   fuzz target; reference interop is recorded in `docs/protocols/interop.md`.
 - XHTTP H2 and H3 tests cover stream-one echo, stream-up POST/GET pairing,
-  half-close, concurrent sessions, large payloads, missing/oversized padding,
-  bad request metadata, session duplicates, ALPN selection, and reference
-  interop. H3 carriage is upstream; path, session, and padding boundaries are
-  unit and property tested.
+  packet-up reordering and bounds, half-close, concurrent sessions, large
+  payloads, missing/oversized padding, bad request metadata, session
+  duplicates, ALPN selection, and reference interop. H3 carriage is upstream;
+  path, session, sequence, and padding boundaries are unit and property tested.
 - `proptest` covers config, endpoint, and routing boundaries.
   `cargo-fuzz` covers every `marmo-proto` decoder, including Mux.Cool metadata
   (nightly only); the Mux.Cool frame reader is covered by unit tests rather
@@ -977,9 +979,10 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
   task panics, HTTP/2 and HTTP/3 stream accepted/active/rejected/closed, bytes
   per direction, handshake and relay timeouts, UDP sessions, health
   probes/failures, DNS queries/cache hits/fallbacks/failures, and TUIC and
-  Hysteria2 stream/UDP-session counters. XHTTP stream-up sessions are counted
-  by the H2/H3 stream counters after pairing; unpaired halves are not counted.
-  Rule-hit and dropped-datagram counters are planned with P5-4.
+  Hysteria2 stream/UDP-session counters. XHTTP stream-up and packet-up
+  sessions are counted by the H2/H3 stream counters after pairing; unpaired
+  halves are not counted. Rule-hit and dropped-datagram counters are planned
+  with P5-4.
 - Optional `MetricsSink` for embedders; no Prometheus dependency in the core.
 - The library records no payloads, credentials, SNI, or DNS query names. A
   `MetricsSink` implementation is trusted embedder code and must preserve the
