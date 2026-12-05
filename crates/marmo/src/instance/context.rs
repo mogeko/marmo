@@ -17,7 +17,7 @@ use marmo_transport::h3::{H3ClientOptions, H3ServerOptions};
 use marmo_transport::quic::{QuicClientOptions, QuicCongestion, QuicServerOptions};
 use marmo_transport::tls::{TlsClient, TlsClientOptions, TlsServer, TlsServerOptions};
 use marmo_transport::ws::{WsClient, WsClientOptions, WsServer, WsServerOptions};
-use marmo_transport::xhttp::XhttpOptions;
+use marmo_transport::xhttp::{XhttpMode, XhttpOptions, XhttpSessionTable};
 use marmo_transport::{
     BoxStream, Layer, RelayCounters, RelayError, RelayOptions, relay_with_counters,
 };
@@ -28,7 +28,7 @@ use zeroize::Zeroize;
 use super::error::{BindError, BuildError};
 use crate::config::{
     Bandwidth, CongestionControl, HealthCheck, Hysteria2Congestion, Masquerade, SecretString,
-    Strategy, StreamNetwork, StreamTransport, UdpRelayMode,
+    Strategy, StreamNetwork, StreamTransport, UdpRelayMode, XhttpMode as ConfigXhttpMode,
 };
 use crate::direct::Dialer;
 use crate::limits::RuntimeLimits;
@@ -783,6 +783,7 @@ pub(super) fn server_transport(
                 Some(H2ServerOptions {
                     path: transport.path.clone(),
                     mode: H2Mode::Tunnel,
+                    sessions: None,
                 }),
                 None,
             ))
@@ -799,26 +800,42 @@ pub(super) fn server_transport(
                 Some(H2ServerOptions {
                     path: transport.path.clone(),
                     mode: H2Mode::Grpc(options),
+                    sessions: None,
                 }),
                 None,
             ))
         }
         Some(StreamNetwork::Xhttp) => {
             let transport = transport.expect("xhttp transport");
-            let options = XhttpOptions::new(transport.path.clone()).map_err(|error| {
-                BuildError::InboundOption {
-                    tag: tag.to_owned(),
-                    reason: error.to_string(),
-                }
-            })?;
+            let mode = match transport.mode.unwrap_or(ConfigXhttpMode::StreamOne) {
+                ConfigXhttpMode::StreamOne => XhttpMode::StreamOne,
+                ConfigXhttpMode::StreamUp => XhttpMode::StreamUp,
+            };
+            let options =
+                XhttpOptions::with_mode(transport.path.clone(), mode).map_err(|error| {
+                    BuildError::InboundOption {
+                        tag: tag.to_owned(),
+                        reason: error.to_string(),
+                    }
+                })?;
+            let sessions =
+                (mode == XhttpMode::StreamUp).then(|| Arc::new(XhttpSessionTable::new()));
             if is_h3_alpn(alpn) {
-                return Ok((None, None, Some(H3ServerOptions { xhttp: options })));
+                return Ok((
+                    None,
+                    None,
+                    Some(H3ServerOptions {
+                        xhttp: options,
+                        sessions,
+                    }),
+                ));
             }
             Ok((
                 None,
                 Some(H2ServerOptions {
                     path: options.path().to_owned(),
                     mode: H2Mode::Xhttp(options),
+                    sessions,
                 }),
                 None,
             ))
@@ -875,12 +892,17 @@ pub(super) fn client_transport(
             ))
         }
         StreamNetwork::Xhttp => {
-            let options = XhttpOptions::new(transport.path.clone()).map_err(|error| {
-                BuildError::OutboundOption {
-                    tag: tag.to_owned(),
-                    reason: error.to_string(),
-                }
-            })?;
+            let mode = match transport.mode.unwrap_or(ConfigXhttpMode::StreamOne) {
+                ConfigXhttpMode::StreamOne => XhttpMode::StreamOne,
+                ConfigXhttpMode::StreamUp => XhttpMode::StreamUp,
+            };
+            let options =
+                XhttpOptions::with_mode(transport.path.clone(), mode).map_err(|error| {
+                    BuildError::OutboundOption {
+                        tag: tag.to_owned(),
+                        reason: error.to_string(),
+                    }
+                })?;
             let host = transport_host(transport, tls, server, tag, "xhttp")?;
             if tls.is_some_and(|tls| tls.alpn.as_deref().is_some_and(is_h3_alpn)) {
                 return Ok((

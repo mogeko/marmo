@@ -53,7 +53,7 @@ pub use config::{
     DnsServer, DnsTls, HealthCheck, Hysteria2Congestion, Inbound, InboundTls, Limits,
     MAX_CONFIG_BYTES, Masquerade, MasqueradeKind, Outbound, Process, Route, Rule, SecretString,
     SniffProtocol, Sniffing, Strategy, StreamNetwork, StreamTransport, Tls, UdpRelayMode,
-    VmessSecurity,
+    VmessSecurity, XhttpMode,
 };
 pub use instance::{
     BindError, BoundAddr, BoundInstance, BuildError, Instance, InstanceBuilder, InstanceHandle,

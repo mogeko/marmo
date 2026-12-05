@@ -33,7 +33,7 @@ const OPTION: u8 = OPTION_STREAM | OPTION_MASKING | OPTION_PADDING;
 
 fn vmess_inbound(tls: bool, transport: &str) -> String {
     let tls = if tls {
-        let alpn = if transport == "xhttp-h3" {
+        let alpn = if transport.ends_with("-h3") {
             r#", "alpn": ["h3"]"#
         } else {
             ""
@@ -51,6 +51,9 @@ fn vmess_inbound(tls: bool, transport: &str) -> String {
         "h2" => r#", "transport": { "network": "h2", "path": "/h2" }"#,
         "grpc" => r#", "transport": { "network": "grpc", "service_name": "svc" }"#,
         "xhttp" | "xhttp-h3" => r#", "transport": { "network": "xhttp", "path": "/xhttp" }"#,
+        "xhttp-up" | "xhttp-up-h3" => {
+            r#", "transport": { "network": "xhttp", "mode": "stream-up", "path": "/xhttp" }"#
+        }
         _ => "",
     };
     format!(
@@ -61,7 +64,7 @@ fn vmess_inbound(tls: bool, transport: &str) -> String {
 
 fn vmess_outbound(server: SocketAddr, tls: bool, transport: &str) -> String {
     let tls = if tls {
-        if transport == "xhttp-h3" {
+        if transport.ends_with("-h3") {
             r#", "tls": { "insecure": true, "alpn": ["h3"], "required_alpn": "h3" }"#
         } else {
             r#", "tls": { "insecure": true }"#
@@ -74,6 +77,9 @@ fn vmess_outbound(server: SocketAddr, tls: bool, transport: &str) -> String {
         "h2" => r#", "transport": { "network": "h2", "path": "/h2" }"#,
         "grpc" => r#", "transport": { "network": "grpc", "service_name": "svc" }"#,
         "xhttp" | "xhttp-h3" => r#", "transport": { "network": "xhttp", "path": "/xhttp" }"#,
+        "xhttp-up" | "xhttp-up-h3" => {
+            r#", "transport": { "network": "xhttp", "mode": "stream-up", "path": "/xhttp" }"#
+        }
         _ => "",
     };
     format!(
@@ -170,6 +176,74 @@ async fn relays_through_vmess_xhttp() {
 #[tokio::test]
 async fn relays_through_vmess_xhttp_h3() {
     tcp_round_trip(true, "xhttp-h3", "aes-128-gcm", false).await;
+}
+
+#[tokio::test]
+async fn relays_through_vmess_xhttp_stream_up() {
+    tcp_round_trip(true, "xhttp-up", "aes-128-gcm", false).await;
+}
+
+#[tokio::test]
+async fn relays_through_vmess_xhttp_stream_up_h3() {
+    tcp_round_trip(true, "xhttp-up-h3", "aes-128-gcm", false).await;
+}
+
+async fn xhttp_udp_round_trip(transport: &str) {
+    let (echo, echo_task) = udp_echo().await;
+    let proxy = format!(
+        r#"{{
+          "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
+          "inbounds": [ {} ],
+          "outbounds": [ {{ "tag": "direct", "protocol": "direct" }} ],
+          "route": {{ "final": "direct" }}
+        }}"#,
+        vmess_inbound(true, transport)
+    );
+    let proxy_instance = MarmoInstance::start(&proxy).await;
+    let proxy_address = proxy_instance.address();
+    let front = format!(
+        r#"{{
+          "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
+          "inbounds": [
+            {{ "tag": "socks", "protocol": "socks5", "listen": "127.0.0.1:0" }}
+          ],
+          "outbounds": [ {} ],
+          "route": {{ "final": "vm" }}
+        }}"#,
+        vmess_outbound(proxy_address, true, transport)
+    );
+    let front_instance = MarmoInstance::start(&front).await;
+    let front_address = front_instance.address();
+
+    let (control, relay) = socks5_udp_associate(front_address).await;
+    let datagram = UdpSocket::bind(("127.0.0.1", 0)).await.expect("udp bind");
+    let payload: Vec<u8> = (0..8_000).map(|index| (index % 251) as u8).collect();
+    datagram
+        .send_to(&socks5_udp_packet(echo, &payload), relay)
+        .await
+        .expect("send");
+    let mut reply = vec![0_u8; 65_535];
+    let (length, _) = timeout(Duration::from_secs(5), datagram.recv_from(&mut reply))
+        .await
+        .expect("reply timeout")
+        .expect("recv");
+    assert!(length >= 10 + payload.len());
+    assert_eq!(&reply[10..length], &payload[..]);
+
+    drop(control);
+    front_instance.stop().await;
+    proxy_instance.stop().await;
+    echo_task.shutdown().await;
+}
+
+#[tokio::test]
+async fn relays_through_vmess_xhttp_stream_up_udp() {
+    xhttp_udp_round_trip("xhttp-up").await;
+}
+
+#[tokio::test]
+async fn relays_through_vmess_xhttp_stream_up_h3_udp() {
+    xhttp_udp_round_trip("xhttp-up-h3").await;
 }
 
 #[tokio::test]

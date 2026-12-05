@@ -35,6 +35,7 @@ the program name. Set `MARMO_INTEROP_LOG=1` to forward reference output.
 | INT-7 | VLESS HTTP/2 | V2Ray 5.53 | `tests/interop/v2ray.rs` | Done |
 | INT-8 | XHTTP stream-one | Xray-core | `tests/interop/vless.rs` | Done |
 | INT-9 | XHTTP H3 stream-one | Xray-core | `tests/interop/vless.rs` | Done |
+| INT-10 | XHTTP stream-up (H2/H3) | Xray-core | `tests/interop/vless.rs` | Done |
 
 These are maintenance items for already-implemented protocols. They are not
 roadmap gate items and never run in CI.
@@ -55,13 +56,13 @@ cargo test -p marmo --test interop vless:: -- --ignored --nocapture
 cargo test -p marmo --test interop vmess:: -- --ignored --nocapture
 ```
 
-Harness reruns on 2026-12-03 used sing-box 1.14.7, Hysteria 2.14.0,
+Harness reruns on 2026-12-05 used sing-box 1.14.7, Hysteria 2.14.0,
 shadowsocks-rust 1.25.0, Xray-core 26.11.9, curl 8.7.1, V2Ray 5.53.0, and
 trojan-gfw 1.16.0 on macOS arm64 (trojan-gfw under Rosetta 2). TCP and UDP
 passed in both directions for TUIC (native and quic modes, plus a fragmented
 datagram), Hysteria2 (plus a fragmented datagram), Shadowsocks 2022, Trojan
-(Xray and trojan-gfw), VLESS HTTP/2, and XHTTP `stream-one` over H2 and H3;
-curl passed forward, CONNECT, and SOCKS5 CONNECT.
+(Xray and trojan-gfw), VLESS HTTP/2, and XHTTP `stream-one`/`stream-up` over H2
+and H3; curl passed forward, CONNECT, and SOCKS5 CONNECT.
 
 ## Summary
 
@@ -77,8 +78,10 @@ curl passed forward, CONNECT, and SOCKS5 CONNECT.
 | VLESS | Xray-core | 26.11.9 | both | TLS, TCP/UDP/XUDP/Mux | yes | yes | yes | pass |
 | VLESS | Xray-core | 26.11.9 | both | TLS + XHTTP `stream-one` | yes | yes | no | pass |
 | VLESS | Xray-core | 26.11.9 | both | TLS + XHTTP H3 `stream-one` | yes | yes | no | pass |
+| VLESS | Xray-core | 26.11.9 | both | TLS + XHTTP `stream-up` H2/H3 | yes | yes | no | pass |
 | VMess | Xray-core | 26.11.9 | both | TLS + XHTTP `stream-one` | yes | — | no | pass |
 | VMess | Xray-core | 26.11.9 | both | TLS + XHTTP H3 `stream-one` | yes | — | no | pass |
+| VMess | Xray-core | 26.11.9 | both | TLS + XHTTP `stream-up` H2/H3 | yes | — | no | pass |
 | VLESS | Xray-core | 26.11.9 | both | TLS + WebSocket | yes | yes | opt-in | pass |
 | VLESS | V2Ray | 5.53 | both | HTTP/2 `PUT` | yes | yes | opt-in | pass |
 | VMess | Xray-core | 26.11.9 | both | TCP, TLS + WebSocket | yes | yes | yes | pass |
@@ -251,6 +254,24 @@ ECDSA certificate over loopback and ALPN `h3`:
 The tests are ignored by default:
 `cargo test -p marmo --test interop xhttp_h3 -- --ignored --nocapture`.
 
+## XHTTP stream-up
+
+Checked 2026-12-05 against Xray 26.11.9 on macOS arm64, using the fixture
+ECDSA certificate over loopback and `mode: "stream-up"`:
+
+- Xray VLESS XHTTP stream-up client -> marmo inbound: H2 and H3 TCP/XUDP
+  passed.
+- marmo VLESS XHTTP stream-up outbound -> Xray server: H2 and H3 TCP/XUDP
+  passed.
+- Xray VMess XHTTP stream-up client -> marmo inbound: H2 and H3 TCP passed.
+- marmo VMess XHTTP stream-up outbound -> Xray server: H2 and H3 TCP passed.
+- The marmo inbound bounds unfinished sessions, pairs POST/GET by path session
+  ID, and writes POST keep-alive padding.
+- `packet-up` and XMUX are P3-16/P3-17 and were not tested.
+
+The tests are ignored by default:
+`cargo test -p marmo --test interop stream_up -- --ignored --nocapture`.
+
 ## Mux.Cool
 
 Mux.Cool was checked through both carriers:
@@ -267,8 +288,8 @@ The shared codec is documented in [`vless.md`](vless.md) and
 
 - No live third-party servers are used.
 - HTTP/2 reference interop depends on V2Ray or older Xray builds.
-- TUN is out of scope for this record. XHTTP `stream-up`, `packet-up`, and
-  XMUX are P3-15 through P3-17 and are not covered.
+- TUN is out of scope for this record. XHTTP `packet-up` and XMUX are
+  P3-16/P3-17 and are not covered.
 - gRPC reference interop covers gun mode only; `TunMulti` is P3-13.
 - SOCKS5 half-close through reference clients is not a reliable interop
   signal; reference-to-reference control also loses the reply after a client

@@ -82,8 +82,8 @@ Everything else is post-1.0 work (§19):
 | HTTP CONNECT outbound | — |
 | Shadowsocks 2022 TCP/UDP | — |
 | Trojan inbound/outbound (TLS, TCP/UDP, fallback) | — |
-| VLESS inbound/outbound (TCP/TLS/WS/H2/gRPC/XHTTP, TCP/UoT/XUDP, Mux.Cool) | gRPC multi-mode (P3-13), XHTTP modes/XMUX (P3-15..P3-17) |
-| VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2/gRPC/XHTTP) | gRPC multi-mode (P3-13), XHTTP modes/XMUX (P3-15..P3-17) |
+| VLESS inbound/outbound (TCP/TLS/WS/H2/gRPC/XHTTP, TCP/UoT/XUDP, Mux.Cool) | gRPC multi-mode (P3-13), XHTTP packet-up/XMUX (P3-16..P3-17) |
+| VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2/gRPC/XHTTP) | gRPC multi-mode (P3-13), XHTTP packet-up/XMUX (P3-16..P3-17) |
 | TLS 1.3 client/server, ALPN, mTLS | `http_head` probes, jitter, backoff |
 | QUIC endpoint, stream, and datagram adapters (`quinn`) | TUIC/Hysteria2 follow-ups (P3-7..P3-12) |
 | TUIC v5 inbound/outbound over QUIC | TUIC multi-user and connection pooling (P3-7/P3-8) |
@@ -277,7 +277,9 @@ windows, 256 KiB datagram buffers, and a 64-entry server incoming queue with a
 over these primitives; Hysteria2 does the same. XHTTP `stream-one` is an H2
 mode under ADR-0039 and an H3 mode under ADR-0040; the H3 path is a UDP-only
 QUIC listener and reuses the same QUIC endpoint with one outbound connection
-per H3 node.
+per H3 node. XHTTP `stream-up` adds a bounded per-inbound session table for
+upload/download pairing; H2 and H3 share the table rules but use their own
+request adapters.
 
 TUIC v5 is the first protocol over that endpoint (ADR-0036). A TUIC inbound is
 a UDP-only QUIC listener; `BoundInbound` carries either a TCP listener or a QUIC
@@ -602,8 +604,11 @@ HTTP/2 streams (ADR-0031). gRPC is in-tree framing over the same HTTP/2 manager,
 gun mode only (`POST /{serviceName}/Tun`, protobuf `Hunk` messages), under
 ADR-0038; `TunMulti` is P3-13. XHTTP `stream-one` is implemented over TLS + h2
 under ADR-0039 and over QUIC/H3 under ADR-0040. The H3 inbound is UDP-only; its
-outbound keeps one QUIC connection and reconnects after failure. `stream-up`
-(P3-15), `packet-up` (P3-16), and XMUX (P3-17) are follow-ups. VMess implements
+outbound keeps one QUIC connection and reconnects after failure. XHTTP
+`stream-up` is implemented over both H2 and H3 under ADR-0041: an upload POST
+and download GET pair by a path session ID, with a bounded per-inbound session
+table, 30-second unpaired TTL, and POST keep-alive padding. `packet-up` (P3-16)
+is the remaining XHTTP mode; XMUX (P3-17) is a follow-up. VMess implements
 the AEAD header only; legacy CFB is not planned. Its inbound terminates
 Mux.Cool for TCP and UDP sessions; the outbound uses direct UDP by default and
 `mux: true` for client-side pooling (ADR-0027). VMess uses the same inbound
@@ -935,10 +940,11 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
 - Hysteria2 tests cover HTTP/3 auth success and failure, static masquerade,
   TCP, UDP, fragmentation, and config validation. The Hysteria2 codec has a
   fuzz target; reference interop is recorded in `docs/protocols/interop.md`.
-- XHTTP H2 and H3 tests cover stream-one echo, half-close, concurrent streams,
-  large payloads, missing/oversized padding, bad request metadata, ALPN
-  selection, and reference interop. H3 carriage is upstream; path and padding
-  boundaries are unit and property tested.
+- XHTTP H2 and H3 tests cover stream-one echo, stream-up POST/GET pairing,
+  half-close, concurrent sessions, large payloads, missing/oversized padding,
+  bad request metadata, session duplicates, ALPN selection, and reference
+  interop. H3 carriage is upstream; path, session, and padding boundaries are
+  unit and property tested.
 - `proptest` covers config, endpoint, and routing boundaries.
   `cargo-fuzz` covers every `marmo-proto` decoder, including Mux.Cool metadata
   (nightly only); the Mux.Cool frame reader is covered by unit tests rather
@@ -969,8 +975,9 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
   task panics, HTTP/2 and HTTP/3 stream accepted/active/rejected/closed, bytes
   per direction, handshake and relay timeouts, UDP sessions, health
   probes/failures, DNS queries/cache hits/fallbacks/failures, and TUIC and
-  Hysteria2 stream/UDP-session counters. Rule-hit and dropped-datagram counters
-  are planned with P5-4.
+  Hysteria2 stream/UDP-session counters. XHTTP stream-up sessions are counted
+  by the H2/H3 stream counters after pairing; unpaired halves are not counted.
+  Rule-hit and dropped-datagram counters are planned with P5-4.
 - Optional `MetricsSink` for embedders; no Prometheus dependency in the core.
 - The library records no payloads, credentials, SNI, or DNS query names. A
   `MetricsSink` implementation is trusted embedder code and must preserve the
@@ -1056,7 +1063,7 @@ Open questions:
 
 ## 21. Decision index
 
-Current decisions are ADR-0017 through ADR-0040. Historical decisions from the
+Current decisions are ADR-0017 through ADR-0041. Historical decisions from the
 initial implementation are ADR-0001 through ADR-0016 and remain in
 [`docs/decisions/`](decisions/README.md); their bodies are unchanged.
 
@@ -1086,3 +1093,4 @@ initial implementation are ADR-0001 through ADR-0016 and remain in
 | [0038](decisions/0038-grpc-transport.md) | gRPC transport over HTTP/2 | Accepted |
 | [0039](decisions/0039-xhttp-stream-one.md) | XHTTP stream-one transport over HTTP/2 | Accepted |
 | [0040](decisions/0040-xhttp-h3.md) | XHTTP stream-one over HTTP/3 | Accepted |
+| [0041](decisions/0041-xhttp-stream-up.md) | XHTTP stream-up over HTTP/2 and HTTP/3 | Accepted |

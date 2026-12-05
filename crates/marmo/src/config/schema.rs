@@ -167,12 +167,25 @@ pub enum SniffProtocol {
     Http2,
 }
 
+/// XHTTP stream shape.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum XhttpMode {
+    /// One request carries both directions.
+    #[default]
+    StreamOne,
+    /// One upload POST and one download GET.
+    StreamUp,
+}
+
 /// L7 stream transport carried between the protocol and TLS/TCP.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct StreamTransport {
     /// Transport network.
     pub network: StreamNetwork,
+    /// XHTTP stream mode.
+    pub mode: Option<XhttpMode>,
     /// HTTP path; must start with `/`.
     pub path: String,
     /// HTTP `Host`/`:authority` for outbounds.
@@ -191,6 +204,7 @@ impl Default for StreamTransport {
     fn default() -> Self {
         Self {
             network: StreamNetwork::Tcp,
+            mode: None,
             path: "/".into(),
             host: None,
             service_name: None,
@@ -304,7 +318,7 @@ pub enum StreamNetwork {
     H2,
     /// gRPC messages over HTTP/2 (ADR-0038).
     Grpc,
-    /// XHTTP stream-one over HTTP/2 (ADR-0039).
+    /// XHTTP over HTTP/2 or HTTP/3 (ADR-0039, ADR-0040, ADR-0041).
     Xhttp,
 }
 

@@ -20,7 +20,7 @@ pub use schema::{
     Bandwidth, ClientAuth, CongestionControl, Dns, DnsProtocol, DnsServer, DnsTls, HealthCheck,
     Hysteria2Congestion, InboundTls, Limits, Masquerade, MasqueradeKind, Process, Route, Rule,
     SniffProtocol, Sniffing, Strategy, StreamNetwork, StreamTransport, Tls, UdpRelayMode,
-    VmessSecurity,
+    VmessSecurity, XhttpMode,
 };
 pub use secret::SecretString;
 pub use typed::{Inbound, Outbound};
