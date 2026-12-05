@@ -7,7 +7,8 @@ pub(super) fn validate_transport_shape(
 ) -> Result<(), ConfigError> {
     match transport.network {
         StreamNetwork::Tcp => {
-            if transport.path != "/"
+            if transport.mode.is_some()
+                || transport.path != "/"
                 || transport.host.is_some()
                 || transport.service_name.is_some()
                 || transport.compression
@@ -16,7 +17,7 @@ pub(super) fn validate_transport_shape(
             {
                 return Err(fail(
                     base.to_string(),
-                    "tcp does not take path, host, service_name, compression, \
+                    "tcp does not take mode, path, host, service_name, compression, \
                      subprotocols, or origins",
                 ));
             }
@@ -35,6 +36,9 @@ pub(super) fn validate_transport_shape(
             }
             match transport.network {
                 StreamNetwork::Grpc => {
+                    if transport.mode.is_some() {
+                        return Err(fail(format!("{base}.mode"), "only applies to xhttp"));
+                    }
                     if transport.path != "/" {
                         return Err(fail(
                             format!("{base}.path"),
@@ -56,6 +60,9 @@ pub(super) fn validate_transport_shape(
                         .map_err(|error| fail(format!("{base}.service_name"), error.to_string()))?;
                 }
                 StreamNetwork::H2 => {
+                    if transport.mode.is_some() {
+                        return Err(fail(format!("{base}.mode"), "only applies to xhttp"));
+                    }
                     if transport.service_name.is_some() {
                         return Err(fail(format!("{base}.service_name"), "only applies to grpc"));
                     }
@@ -82,11 +89,18 @@ pub(super) fn validate_transport_shape(
                             "compression, subprotocols, and origins only apply to ws",
                         ));
                     }
-                    marmo_transport::xhttp::XhttpOptions::new(transport.path.clone())
+                    let mode = match transport.mode.unwrap_or(XhttpMode::StreamOne) {
+                        XhttpMode::StreamOne => marmo_transport::xhttp::XhttpMode::StreamOne,
+                        XhttpMode::StreamUp => marmo_transport::xhttp::XhttpMode::StreamUp,
+                    };
+                    marmo_transport::xhttp::XhttpOptions::with_mode(transport.path.clone(), mode)
                         .map(|_| ())
                         .map_err(|error| fail(format!("{base}.path"), error.to_string()))?;
                 }
                 StreamNetwork::Ws => {
+                    if transport.mode.is_some() {
+                        return Err(fail(format!("{base}.mode"), "only applies to xhttp"));
+                    }
                     if transport.service_name.is_some() {
                         return Err(fail(format!("{base}.service_name"), "only applies to grpc"));
                     }

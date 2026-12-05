@@ -1,13 +1,24 @@
-//! XHTTP stream-one request metadata and header handling (ADR-0039).
+//! XHTTP request metadata, session pairing, and header handling.
 //!
-//! `stream-one` carries one proxy byte stream in a POST request body and the
-//! other direction in the response body. This module owns path normalization,
-//! request padding, and the fixed response headers; the HTTP/2 adapter owns
-//! the request and response lifecycle.
+//! `stream-one` carries one proxy stream in a POST request/response pair.
+//! `stream-up` uses one upload POST and one download GET paired by a path
+//! session identifier (ADR-0039, ADR-0041). This module owns path
+//! normalization, padding, session IDs, the bounded session table, and the
+//! fixed response headers; transport adapters own request lifecycles.
+
+use std::collections::HashMap;
+use std::pin::Pin;
+use std::sync::Mutex;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
 use http::header::{self, HeaderMap, HeaderValue};
 use http::{Method, Request, Uri};
 use thiserror::Error;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, ReadHalf, WriteHalf};
+use tokio::task::JoinHandle;
+
+use crate::BoxStream;
 
 /// Smallest response padding generated.
 pub const MIN_PADDING: usize = 100;
@@ -17,6 +28,12 @@ pub const MAX_PADDING: usize = 1000;
 pub const MAX_REQUEST_PADDING: usize = 2048;
 /// Largest configured path and query.
 pub const MAX_PATH: usize = 255;
+/// Largest session identifier accepted.
+pub const MAX_SESSION_ID: usize = 64;
+/// Maximum unfinished sessions in one table.
+pub const MAX_SESSIONS: usize = 128;
+/// Lifetime of an unpaired session.
+pub const SESSION_TTL: Duration = Duration::from_secs(30);
 /// Request padding query key.
 pub const PADDING_KEY: &str = "x_padding";
 /// Request content type used as the XHTTP disguise.
@@ -24,19 +41,44 @@ pub const CONTENT_TYPE: &str = "application/grpc";
 /// Downstream response content type.
 pub const RESPONSE_CONTENT_TYPE: &str = "text/event-stream";
 
-/// XHTTP stream-one path metadata.
+/// XHTTP stream shape.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum XhttpMode {
+    /// One request carries both directions.
+    #[default]
+    StreamOne,
+    /// One upload POST and one download GET, paired by session ID.
+    StreamUp,
+}
+
+/// Which half of a stream-up session a request carries.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum XhttpSessionRole {
+    /// Upload POST body.
+    Upload,
+    /// Download GET response body.
+    Download,
+}
+
+/// XHTTP path metadata.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct XhttpOptions {
     path: String,
     query: Option<String>,
+    mode: XhttpMode,
 }
 
 impl XhttpOptions {
-    /// Builds options from a configured path, which may include a query.
+    /// Builds stream-one options from a configured path.
     ///
-    /// The path is normalized to end with `/` for `stream-one`. A query is
-    /// preserved on the client and ignored when matching on the server.
+    /// The path is normalized to end with `/`. A query is preserved on the
+    /// client and ignored when matching on the server.
     pub fn new(path: impl Into<String>) -> Result<Self, XhttpError> {
+        Self::with_mode(path, XhttpMode::StreamOne)
+    }
+
+    /// Builds options with an explicit stream mode.
+    pub fn with_mode(path: impl Into<String>, mode: XhttpMode) -> Result<Self, XhttpError> {
         let raw = path.into();
         if raw.is_empty() {
             return Err(XhttpError::InvalidPath("must not be empty"));
@@ -70,6 +112,7 @@ impl XhttpOptions {
         Ok(Self {
             path: normalized,
             query: query.map(str::to_owned),
+            mode,
         })
     }
 
@@ -85,7 +128,13 @@ impl XhttpOptions {
         self.query.as_deref()
     }
 
-    /// Whether a request path matches the configured path.
+    /// Returns the configured stream mode.
+    #[must_use]
+    pub fn mode(&self) -> XhttpMode {
+        self.mode
+    }
+
+    /// Whether a request path matches the configured base path.
     ///
     /// The server accepts the normalized path and the same path without its
     /// trailing slash.
@@ -98,15 +147,38 @@ impl XhttpOptions {
         !without_slash.is_empty() && path == without_slash
     }
 
+    /// Returns the session ID when `path` is exactly `base + session`.
+    #[must_use]
+    pub fn session_id<'a>(&self, path: &'a str) -> Option<&'a str> {
+        let session = path.strip_prefix(&self.path)?;
+        if session.is_empty() || session.contains('/') || !valid_session_id(session) {
+            return None;
+        }
+        Some(session)
+    }
+
+    /// Returns a path for one session ID.
+    pub(crate) fn session_path(&self, session: &str) -> String {
+        format!("{}{session}", self.path)
+    }
+
     pub(crate) fn path_and_query(&self) -> String {
+        self.path_and_query_for(&self.path)
+    }
+
+    pub(crate) fn path_and_query_for(&self, path: &str) -> String {
         match self.query.as_deref() {
-            Some(query) if !query.is_empty() => format!("{}?{query}", self.path),
-            _ => self.path.clone(),
+            Some(query) if !query.is_empty() => format!("{path}?{query}"),
+            _ => path.to_owned(),
         }
     }
 
     pub(crate) fn request_uri(&self, scheme: &str, authority: &str) -> String {
         format!("{scheme}://{authority}{}", self.path_and_query())
+    }
+
+    pub(crate) fn request_uri_for(&self, scheme: &str, authority: &str, path: &str) -> String {
+        format!("{scheme}://{authority}{}", self.path_and_query_for(path))
     }
 
     pub(crate) fn referer_uri(&self, scheme: &str, authority: &str, padding: &str) -> String {
@@ -136,6 +208,18 @@ pub enum XhttpError {
     /// The random source is unavailable.
     #[error("random source unavailable")]
     Random,
+    /// A stream-up request has no valid session ID.
+    #[error("invalid XHTTP session ID")]
+    InvalidSession,
+    /// A stream-up request has the wrong method or content type.
+    #[error("invalid XHTTP stream-up request")]
+    InvalidRequest,
+    /// A session already has this half.
+    #[error("duplicate XHTTP session")]
+    DuplicateSession,
+    /// The bounded session table is full.
+    #[error("XHTTP session table is full")]
+    SessionTableFull,
 }
 
 pub(crate) fn is_content_type(value: &str) -> bool {
@@ -154,6 +238,51 @@ pub(crate) fn validate_request<B>(request: &Request<B>, options: &XhttpOptions) 
         && options.matches_path(request.uri().path())
         && content_type
         && validate_request_padding(request.headers(), request.uri()).is_ok()
+}
+
+/// Validates a stream-up request and returns its session ID and role.
+pub(crate) fn validate_stream_up_request<B>(
+    request: &Request<B>, options: &XhttpOptions,
+) -> Result<(String, XhttpSessionRole), XhttpError> {
+    let session = options
+        .session_id(request.uri().path())
+        .ok_or(XhttpError::InvalidSession)?;
+    validate_request_padding(request.headers(), request.uri())?;
+    let role = match *request.method() {
+        Method::POST => {
+            let content_type = request
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(is_content_type);
+            if !content_type {
+                return Err(XhttpError::InvalidRequest);
+            }
+            XhttpSessionRole::Upload
+        }
+        Method::GET => XhttpSessionRole::Download,
+        _ => return Err(XhttpError::InvalidRequest),
+    };
+    Ok((session.to_owned(), role))
+}
+
+pub(crate) fn generate_session_id() -> Result<String, XhttpError> {
+    let mut random = [0_u8; 16];
+    getrandom::fill(&mut random).map_err(|_| XhttpError::Random)?;
+    let mut out = String::with_capacity(32);
+    for byte in random {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    Ok(out)
+}
+
+pub(crate) fn valid_session_id(session: &str) -> bool {
+    !session.is_empty()
+        && session.len() <= MAX_SESSION_ID
+        && session
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~'))
 }
 
 pub(crate) fn padding() -> Result<String, XhttpError> {
@@ -200,6 +329,177 @@ pub(crate) fn response_headers(padding: &str) -> Result<HeaderMap, XhttpError> {
         HeaderValue::from_str(padding).map_err(|_| XhttpError::Header)?,
     );
     Ok(headers)
+}
+
+/// A bounded table of half-open stream-up sessions.
+pub struct XhttpSessionTable {
+    sessions: Mutex<HashMap<String, PendingSession>>,
+}
+
+struct PendingSession {
+    upload: Option<BoxStream>,
+    download: Option<BoxStream>,
+    created: Instant,
+}
+
+impl std::fmt::Debug for XhttpSessionTable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("XhttpSessionTable").finish_non_exhaustive()
+    }
+}
+
+impl Default for XhttpSessionTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl XhttpSessionTable {
+    /// Builds an empty table.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            sessions: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Inserts one half and returns the paired stream when both halves exist.
+    pub(crate) fn insert(
+        &self, session: &str, role: XhttpSessionRole, stream: BoxStream,
+    ) -> Result<Option<BoxStream>, XhttpError> {
+        if !valid_session_id(session) {
+            return Err(XhttpError::InvalidSession);
+        }
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(pending) = sessions.get_mut(session) {
+            let half = match role {
+                XhttpSessionRole::Upload => &mut pending.upload,
+                XhttpSessionRole::Download => &mut pending.download,
+            };
+            if half.is_some() {
+                return Err(XhttpError::DuplicateSession);
+            }
+            *half = Some(stream);
+            if pending.upload.is_none() || pending.download.is_none() {
+                return Ok(None);
+            }
+            let pending = sessions.remove(session).expect("session exists");
+            let upload = pending.upload.expect("upload half");
+            let download = pending.download.expect("download half");
+            return Ok(Some(pair_server(upload, download)));
+        }
+        if sessions.len() >= MAX_SESSIONS {
+            return Err(XhttpError::SessionTableFull);
+        }
+        let (upload, download) = match role {
+            XhttpSessionRole::Upload => (Some(stream), None),
+            XhttpSessionRole::Download => (None, Some(stream)),
+        };
+        sessions.insert(
+            session.to_owned(),
+            PendingSession {
+                upload,
+                download,
+                created: Instant::now(),
+            },
+        );
+        Ok(None)
+    }
+
+    /// Removes sessions that have waited longer than [`SESSION_TTL`].
+    pub(crate) fn expire(&self) {
+        let now = Instant::now();
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sessions.retain(|_, pending| now.duration_since(pending.created) < SESSION_TTL);
+    }
+}
+
+pub(crate) fn pair_server(upload: BoxStream, download: BoxStream) -> BoxStream {
+    let (read, upload_write) = tokio::io::split(upload);
+    let (_download_read, write) = tokio::io::split(download);
+    let task = tokio::spawn(keepalive(upload_write));
+    Box::new(XhttpSessionStream { read, write, task })
+}
+
+pub(crate) fn pair_client(upload: BoxStream, download: BoxStream) -> BoxStream {
+    let (upload_read, write) = tokio::io::split(upload);
+    let (read, _download_write) = tokio::io::split(download);
+    let task = tokio::spawn(drain(upload_read));
+    Box::new(XhttpSessionStream { read, write, task })
+}
+
+async fn drain(mut reader: ReadHalf<BoxStream>) {
+    let mut buffer = [0_u8; 1024];
+    while let Ok(read) = reader.read(&mut buffer).await {
+        if read == 0 {
+            break;
+        }
+    }
+}
+
+async fn keepalive(mut writer: WriteHalf<BoxStream>) {
+    loop {
+        let interval = keepalive_interval();
+        tokio::time::sleep(Duration::from_secs(interval)).await;
+        let Ok(padding) = padding() else {
+            break;
+        };
+        if writer.write_all(padding.as_bytes()).await.is_err() {
+            break;
+        }
+        if writer.flush().await.is_err() {
+            break;
+        }
+    }
+}
+
+fn keepalive_interval() -> u64 {
+    let mut random = [0_u8; 1];
+    if getrandom::fill(&mut random).is_err() {
+        return 20;
+    }
+    20 + u64::from(random[0] % 61)
+}
+
+struct XhttpSessionStream {
+    read: ReadHalf<BoxStream>,
+    write: WriteHalf<BoxStream>,
+    task: JoinHandle<()>,
+}
+impl Drop for XhttpSessionStream {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl AsyncRead for XhttpSessionStream {
+    fn poll_read(
+        self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().read).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for XhttpSessionStream {
+    fn poll_write(
+        self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.get_mut().write).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().write).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().write).poll_shutdown(cx)
+    }
 }
 
 fn validate_padding(value: &str) -> Result<(), XhttpError> {
@@ -269,6 +569,44 @@ mod tests {
         assert!(is_content_type("Application/GRPC+proto"));
         assert!(is_content_type("application/grpc; charset=utf-8"));
         assert!(!is_content_type("text/plain"));
+    }
+
+    #[test]
+    fn stream_up_session_paths_are_bounded() {
+        let options = XhttpOptions::with_mode("/xhttp", XhttpMode::StreamUp).expect("options");
+        assert_eq!(options.session_path("abc"), "/xhttp/abc");
+        assert_eq!(options.session_id("/xhttp/abc"), Some("abc"));
+        assert_eq!(options.session_id("/xhttp/a/b"), None);
+        assert_eq!(options.session_id("/xhttp/"), None);
+        let long = "x".repeat(MAX_SESSION_ID + 1);
+        assert_eq!(options.session_id(&format!("/xhttp/{long}")), None);
+    }
+
+    #[tokio::test]
+    async fn session_table_pairs_and_rejects_duplicates() {
+        let table = XhttpSessionTable::new();
+        let (first, _) = tokio::io::duplex(64);
+        assert!(matches!(
+            table.insert("abc", XhttpSessionRole::Upload, Box::new(first)),
+            Ok(None)
+        ));
+        let (duplicate, _) = tokio::io::duplex(64);
+        assert!(matches!(
+            table.insert("abc", XhttpSessionRole::Upload, Box::new(duplicate)),
+            Err(XhttpError::DuplicateSession)
+        ));
+        let (download, _) = tokio::io::duplex(64);
+        assert!(matches!(
+            table.insert("abc", XhttpSessionRole::Download, Box::new(download)),
+            Ok(Some(_))
+        ));
+        assert!(matches!(
+            table.insert("invalid/id", XhttpSessionRole::Upload, {
+                let (stream, _) = tokio::io::duplex(64);
+                Box::new(stream)
+            }),
+            Err(XhttpError::InvalidSession)
+        ));
     }
 
     #[test]

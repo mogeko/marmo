@@ -636,6 +636,57 @@ fn validates_xhttp_h3_transport() {
 }
 
 #[test]
+fn validates_xhttp_stream_up_mode() {
+    let outbound = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com","alpn":["h2"],"required_alpn":"h2"},
+            "transport":{"network":"xhttp","mode":"stream-up","path":"/xhttp"}
+        }]}"#;
+    assert!(parse(outbound).is_ok());
+
+    let h3 = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com","alpn":["h3"],"required_alpn":"h3"},
+            "transport":{"network":"xhttp","mode":"stream-up","path":"/xhttp"}
+        }]}"#;
+    assert!(parse(h3).is_ok());
+
+    let inbound = r#"{"inbounds":[{
+            "tag":"vl","protocol":"vless","listen":"127.0.0.1:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"},
+            "transport":{"network":"xhttp","mode":"stream-up","path":"/xhttp"}
+        }]}"#;
+    assert!(parse(inbound).is_ok());
+
+    let mode_on_h2 = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com"},
+            "transport":{"network":"h2","mode":"stream-up","path":"/h2"}
+        }]}"#;
+    assert_path(error(mode_on_h2), "outbounds[0].transport.mode");
+
+    let mode_on_tcp = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com"},
+            "transport":{"network":"tcp","mode":"stream-up"}
+        }]}"#;
+    assert_path(error(mode_on_tcp), "outbounds[0].transport");
+
+    let auto = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com"},
+            "transport":{"network":"xhttp","mode":"auto"}
+        }]}"#;
+    assert_json_path(error(auto), "outbounds[0].transport.mode");
+}
+
+#[test]
 fn rejects_reserved_outbound_tags() {
     assert_path(
         error(r#"{"outbounds":[{"tag":"reject","protocol":"direct"}]}"#),

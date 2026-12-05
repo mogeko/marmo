@@ -16,7 +16,7 @@ use std::net::SocketAddr;
 use crate::config::{
     ClientAuth, ConfigError, Dns as ConfigDns, DnsProtocol, DnsServer, Limits as ConfigLimits,
     Process as ConfigProcess, RawConfig, RawInbound, RawInboundProtocol, RawOutbound,
-    RawOutboundProtocol, Route, Rule, Sniffing, StreamNetwork, StreamTransport, Tls,
+    RawOutboundProtocol, Route, Rule, Sniffing, StreamNetwork, StreamTransport, Tls, XhttpMode,
 };
 
 mod dns;

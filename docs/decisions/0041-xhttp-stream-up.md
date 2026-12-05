@@ -254,3 +254,11 @@ Follow-up:
 - [ ] Pair by physical connection instead of session ID.
 - [ ] Support `auto` or packet-up in P3-15.
 - [ ] Reject the transport.
+
+## Amendment (2026-12-06): session metrics
+
+Implementation counts a paired stream-up session through the existing H2/H3
+stream counters. Separate XHTTP session counters were not added because the
+session table lives in `marmo-transport` and has no metrics dependency. Unpaired
+halves and table timeouts are not exposed as separate counters. Revisit this
+with P3-16 if session-level rejection and timeout metrics are required.
