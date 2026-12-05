@@ -170,7 +170,7 @@ with `mux`.
   heartbeat, h2c, gRPC compression, custom metadata, or HTTP/2 WebSocket
   options. gRPC supports gun mode only; `multiMode`/`TunMulti` is P3-13. XHTTP
   supports `stream-one` and `stream-up` over H2 and H3; `packet-up` is P3-16,
-  and XMUX is P3-17.
+  `auto` is P3-18, and XMUX is P3-17.
 - HTTP/2 outbound pooling is fixed at four connections, 16 streams per
   connection, and 64 streams in flight. There is no idle-close timer; a
   connection error fails every stream on that connection, and the next dial
@@ -191,8 +191,8 @@ releases removed their HTTP/2 transport in favour of XHTTP, so XHTTP is the
 compatibility transport for current Xray peers. P3-6 implements `stream-one`
 over TLS + HTTP/2 under ADR-0039; P3-14 implements `stream-one` over QUIC/H3
 under ADR-0040. `stream-up` is P3-15 under ADR-0041 and `packet-up`
-is P3-16, both over H2 and H3; XMUX is P3-17. None of the follow-ups is a
-Phase 3 gate item.
+is P3-16, both over H2 and H3; `auto` is P3-18 and XMUX is P3-17. None of the
+follow-ups is a Phase 3 gate item.
 
 Implemented scope:
 

@@ -82,8 +82,8 @@ Everything else is post-1.0 work (§19):
 | HTTP CONNECT outbound | — |
 | Shadowsocks 2022 TCP/UDP | — |
 | Trojan inbound/outbound (TLS, TCP/UDP, fallback) | — |
-| VLESS inbound/outbound (TCP/TLS/WS/H2/gRPC/XHTTP, TCP/UoT/XUDP, Mux.Cool) | gRPC multi-mode (P3-13), XHTTP packet-up/XMUX (P3-16..P3-17) |
-| VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2/gRPC/XHTTP) | gRPC multi-mode (P3-13), XHTTP packet-up/XMUX (P3-16..P3-17) |
+| VLESS inbound/outbound (TCP/TLS/WS/H2/gRPC/XHTTP, TCP/UoT/XUDP, Mux.Cool) | gRPC multi-mode (P3-13), XHTTP packet-up/XMUX/auto (P3-16..P3-18) |
+| VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2/gRPC/XHTTP) | gRPC multi-mode (P3-13), XHTTP packet-up/XMUX/auto (P3-16..P3-18) |
 | TLS 1.3 client/server, ALPN, mTLS | `http_head` probes, jitter, backoff |
 | QUIC endpoint, stream, and datagram adapters (`quinn`) | TUIC/Hysteria2 follow-ups (P3-7..P3-12) |
 | TUIC v5 inbound/outbound over QUIC | TUIC multi-user and connection pooling (P3-7/P3-8) |
@@ -608,7 +608,9 @@ outbound keeps one QUIC connection and reconnects after failure. XHTTP
 `stream-up` is implemented over both H2 and H3 under ADR-0041: an upload POST
 and download GET pair by a path session ID, with a bounded per-inbound session
 table, 30-second unpaired TTL, and POST keep-alive padding. `packet-up` (P3-16)
-is the remaining XHTTP mode; XMUX (P3-17) is a follow-up. VMess implements
+adds sequential POSTs and bounded reorder buffering; `auto` (P3-18) dispatches
+all three modes and resolves H2/H3 client defaults. XMUX (P3-17) is a follow-up.
+VMess implements
 the AEAD header only; legacy CFB is not planned. Its inbound terminates
 Mux.Cool for TCP and UDP sessions; the outbound uses direct UDP by default and
 `mux: true` for client-side pooling (ADR-0027). VMess uses the same inbound
@@ -1028,7 +1030,7 @@ The current release line is `0.0.4`. The dependency-ordered work list is in
 | --- | --- |
 | QUIC, TUIC, Hysteria2 | `quinn` |
 | gRPC transport | `h2` (in-tree framing, gun mode; P3-13 multi-mode) |
-| XHTTP transport | `h2`; `quinn` H3; XMUX (P3-17) |
+| XHTTP transport | `h2`; `quinn` H3; XMUX (P3-17); auto (P3-18) |
 | Rule sets, GEOIP/GEOSITE | injected `DomainSet`/`IpSet` |
 | Process rules | injected `ProcessResolver` |
 | `http_head` health checks, jitter, backoff | `tokio::time` |
@@ -1063,7 +1065,7 @@ Open questions:
 
 ## 21. Decision index
 
-Current decisions are ADR-0017 through ADR-0041. Historical decisions from the
+Current decisions are ADR-0017 through ADR-0042. Historical decisions from the
 initial implementation are ADR-0001 through ADR-0016 and remain in
 [`docs/decisions/`](decisions/README.md); their bodies are unchanged.
 
@@ -1094,3 +1096,4 @@ initial implementation are ADR-0001 through ADR-0016 and remain in
 | [0039](decisions/0039-xhttp-stream-one.md) | XHTTP stream-one transport over HTTP/2 | Accepted |
 | [0040](decisions/0040-xhttp-h3.md) | XHTTP stream-one over HTTP/3 | Accepted |
 | [0041](decisions/0041-xhttp-stream-up.md) | XHTTP stream-up over HTTP/2 and HTTP/3 | Accepted |
+| [0042](decisions/0042-xhttp-packet-up.md) | XHTTP packet-up over HTTP/2 and HTTP/3 | Proposed |

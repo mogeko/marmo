@@ -262,3 +262,8 @@ stream counters. Separate XHTTP session counters were not added because the
 session table lives in `marmo-transport` and has no metrics dependency. Unpaired
 halves and table timeouts are not exposed as separate counters. Revisit this
 with P3-16 if session-level rejection and timeout metrics are required.
+
+## Amendment (2026-12-06): auto mode scope
+
+`auto` is tracked separately as P3-18, after packet-up (P3-16). The P3-15
+decision and its explicit `stream-one`/`stream-up` modes are unchanged.
