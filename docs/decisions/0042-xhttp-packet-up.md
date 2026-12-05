@@ -1,6 +1,6 @@
 # ADR-0042: XHTTP packet-up over HTTP/2 and HTTP/3
 
-- Status: Proposed
+- Status: Accepted (2026-12-06)
 - Date: 2026-12-06
 - Deciders: @mogeko
 - Related: ADR-0004, ADR-0009, ADR-0016, ADR-0031, ADR-0035, ADR-0039, ADR-0040, ADR-0041
@@ -255,7 +255,7 @@ Follow-up:
 
 ## Approval
 
-- [ ] Accept the recommendation (packet-up over H2 and H3; separate bounded
+- [x] Accept the recommendation (packet-up over H2 and H3; separate bounded
       packet table; 1,000,000-byte POSTs; 30 posts / 8 MiB; no auto).
 - [ ] Reuse the stream-up table with an upload queue.
 - [ ] Implement H2 only and defer H3.

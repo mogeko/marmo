@@ -1096,4 +1096,4 @@ initial implementation are ADR-0001 through ADR-0016 and remain in
 | [0039](decisions/0039-xhttp-stream-one.md) | XHTTP stream-one transport over HTTP/2 | Accepted |
 | [0040](decisions/0040-xhttp-h3.md) | XHTTP stream-one over HTTP/3 | Accepted |
 | [0041](decisions/0041-xhttp-stream-up.md) | XHTTP stream-up over HTTP/2 and HTTP/3 | Accepted |
-| [0042](decisions/0042-xhttp-packet-up.md) | XHTTP packet-up over HTTP/2 and HTTP/3 | Proposed |
+| [0042](decisions/0042-xhttp-packet-up.md) | XHTTP packet-up over HTTP/2 and HTTP/3 | Accepted |
