@@ -457,6 +457,17 @@ fn xray_stream_up(config: String) -> String {
     config.replace(r#""mode": "stream-one""#, r#""mode": "stream-up""#)
 }
 
+fn marmo_packet_up(config: String) -> String {
+    config.replace(
+        r#""network": "xhttp""#,
+        r#""network": "xhttp", "mode": "packet-up""#,
+    )
+}
+
+fn xray_packet_up(config: String) -> String {
+    config.replace(r#""mode": "stream-one""#, r#""mode": "packet-up""#)
+}
+
 #[test]
 #[ignore = "requires a local xray binary"]
 fn vless_grpc_interop_with_xray_client() {
@@ -690,6 +701,111 @@ fn vless_xhttp_stream_up_h3_outbound_interop_with_xray() {
         let server = SocketAddr::from(([127, 0, 0, 1], port));
         let instance =
             MarmoInstance::start(&marmo_stream_up(marmo_xhttp_h3_outbound(server))).await;
+        let proxy = instance.address();
+        tcp_through_socks(proxy, tcp_echo).await;
+        udp_through_socks(proxy, udp_echo).await;
+        instance.stop().await;
+        drop(xray);
+        tcp_task.shutdown().await;
+        udp_task.shutdown().await;
+    });
+}
+
+#[test]
+#[ignore = "requires a local xray binary"]
+fn vless_xhttp_packet_up_interop_with_xray_client() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (tcp_echo, tcp_task) = tcp_echo().await;
+        let (udp_echo, udp_task) = udp_echo().await;
+        let instance = MarmoInstance::start(&marmo_packet_up(marmo_xhttp_inbound())).await;
+        let inbound = instance.address();
+        let socks_port = free_port();
+        let xray = start_xray(
+            &xray_packet_up(xray_xhttp_client(socks_port, inbound)),
+            socks_port,
+        )
+        .await;
+        let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
+        tcp_through_socks(socks, tcp_echo).await;
+        udp_through_socks(socks, udp_echo).await;
+        instance.stop().await;
+        drop(xray);
+        tcp_task.shutdown().await;
+        udp_task.shutdown().await;
+    });
+}
+
+#[test]
+#[ignore = "requires a local xray binary"]
+fn vless_xhttp_packet_up_outbound_interop_with_xray() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (tcp_echo, tcp_task) = tcp_echo().await;
+        let (udp_echo, udp_task) = udp_echo().await;
+        let port = free_port();
+        let xray = start_xray(&xray_packet_up(xray_vless_xhttp_server(port)), port).await;
+        let server = SocketAddr::from(([127, 0, 0, 1], port));
+        let instance = MarmoInstance::start(&marmo_packet_up(marmo_xhttp_outbound(server))).await;
+        let proxy = instance.address();
+        tcp_through_socks(proxy, tcp_echo).await;
+        udp_through_socks(proxy, udp_echo).await;
+        instance.stop().await;
+        drop(xray);
+        tcp_task.shutdown().await;
+        udp_task.shutdown().await;
+    });
+}
+
+#[test]
+#[ignore = "requires a local xray binary"]
+fn vless_xhttp_packet_up_h3_interop_with_xray_client() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (tcp_echo, tcp_task) = tcp_echo().await;
+        let (udp_echo, udp_task) = udp_echo().await;
+        let instance = MarmoInstance::start(&marmo_packet_up(marmo_xhttp_h3_inbound())).await;
+        let inbound = instance.address();
+        let socks_port = free_port();
+        let xray = start_xray(
+            &xray_packet_up(xray_xhttp_h3_client(socks_port, inbound)),
+            socks_port,
+        )
+        .await;
+        let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
+        tcp_through_socks(socks, tcp_echo).await;
+        udp_through_socks(socks, udp_echo).await;
+        instance.stop().await;
+        drop(xray);
+        tcp_task.shutdown().await;
+        udp_task.shutdown().await;
+    });
+}
+
+#[test]
+#[ignore = "requires a local xray binary"]
+fn vless_xhttp_packet_up_h3_outbound_interop_with_xray() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (tcp_echo, tcp_task) = tcp_echo().await;
+        let (udp_echo, udp_task) = udp_echo().await;
+        let port = free_port();
+        let xray = start_xray_h3(&xray_packet_up(xray_vless_xhttp_h3_server(port))).await;
+        let server = SocketAddr::from(([127, 0, 0, 1], port));
+        let instance =
+            MarmoInstance::start(&marmo_packet_up(marmo_xhttp_h3_outbound(server))).await;
         let proxy = instance.address();
         tcp_through_socks(proxy, tcp_echo).await;
         udp_through_socks(proxy, udp_echo).await;
@@ -1153,6 +1269,100 @@ fn vmess_xhttp_stream_up_h3_outbound_interop_with_xray() {
         let server = SocketAddr::from(([127, 0, 0, 1], port));
         let instance =
             MarmoInstance::start(&marmo_stream_up(vmess_marmo_xhttp_h3_outbound(server))).await;
+        let proxy = instance.address();
+        tcp_through_socks(proxy, tcp_echo).await;
+        instance.stop().await;
+        drop(xray);
+        tcp_task.shutdown().await;
+    });
+}
+
+#[test]
+#[ignore = "requires a local xray binary"]
+fn vmess_xhttp_packet_up_interop_with_xray_client() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (tcp_echo, tcp_task) = tcp_echo().await;
+        let instance = MarmoInstance::start(&marmo_packet_up(vmess_marmo_xhttp_inbound())).await;
+        let inbound = instance.address();
+        let socks_port = free_port();
+        let xray = start_xray(
+            &xray_packet_up(xray_vmess_xhttp_client(socks_port, inbound)),
+            socks_port,
+        )
+        .await;
+        let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
+        tcp_through_socks(socks, tcp_echo).await;
+        instance.stop().await;
+        drop(xray);
+        tcp_task.shutdown().await;
+    });
+}
+
+#[test]
+#[ignore = "requires a local xray binary"]
+fn vmess_xhttp_packet_up_outbound_interop_with_xray() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (tcp_echo, tcp_task) = tcp_echo().await;
+        let port = free_port();
+        let xray = start_xray(&xray_packet_up(xray_vmess_xhttp_server(port)), port).await;
+        let server = SocketAddr::from(([127, 0, 0, 1], port));
+        let instance =
+            MarmoInstance::start(&marmo_packet_up(vmess_marmo_xhttp_outbound(server))).await;
+        let proxy = instance.address();
+        tcp_through_socks(proxy, tcp_echo).await;
+        instance.stop().await;
+        drop(xray);
+        tcp_task.shutdown().await;
+    });
+}
+
+#[test]
+#[ignore = "requires a local xray binary"]
+fn vmess_xhttp_packet_up_h3_interop_with_xray_client() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (tcp_echo, tcp_task) = tcp_echo().await;
+        let instance = MarmoInstance::start(&marmo_packet_up(vmess_marmo_xhttp_h3_inbound())).await;
+        let inbound = instance.address();
+        let socks_port = free_port();
+        let xray = start_xray(
+            &xray_packet_up(xray_vmess_xhttp_h3_client(socks_port, inbound)),
+            socks_port,
+        )
+        .await;
+        let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
+        tcp_through_socks(socks, tcp_echo).await;
+        instance.stop().await;
+        drop(xray);
+        tcp_task.shutdown().await;
+    });
+}
+
+#[test]
+#[ignore = "requires a local xray binary"]
+fn vmess_xhttp_packet_up_h3_outbound_interop_with_xray() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (tcp_echo, tcp_task) = tcp_echo().await;
+        let port = free_port();
+        let xray = start_xray_h3(&xray_packet_up(xray_vmess_xhttp_h3_server(port))).await;
+        let server = SocketAddr::from(([127, 0, 0, 1], port));
+        let instance =
+            MarmoInstance::start(&marmo_packet_up(vmess_marmo_xhttp_h3_outbound(server))).await;
         let proxy = instance.address();
         tcp_through_socks(proxy, tcp_echo).await;
         instance.stop().await;
