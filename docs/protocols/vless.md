@@ -190,7 +190,7 @@ XHTTP (formerly SplitHTTP) is Xray's HTTP-carried transport. Current Xray
 releases removed their HTTP/2 transport in favour of XHTTP, so XHTTP is the
 compatibility transport for current Xray peers. P3-6 implements `stream-one`
 over TLS + HTTP/2 under ADR-0039; P3-14 implements `stream-one` over QUIC/H3
-under ADR-0040. `stream-up` is P3-15 under ADR-0041 (Proposed) and `packet-up`
+under ADR-0040. `stream-up` is P3-15 under ADR-0041 and `packet-up`
 is P3-16, both over H2 and H3; XMUX is P3-17. None of the follow-ups is a
 Phase 3 gate item.
 

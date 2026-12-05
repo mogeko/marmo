@@ -1,6 +1,6 @@
 # ADR-0041: XHTTP stream-up over HTTP/2 and HTTP/3
 
-- Status: Proposed
+- Status: Accepted (2026-12-06)
 - Date: 2026-12-06
 - Deciders: @mogeko
 - Related: ADR-0004, ADR-0009, ADR-0016, ADR-0031, ADR-0035, ADR-0039, ADR-0040
@@ -248,7 +248,7 @@ Follow-up:
 
 ## Approval
 
-- [ ] Accept the recommendation (stream-up over H2 and H3; session table;
+- [x] Accept the recommendation (stream-up over H2 and H3; session table;
       mode field; keep-alive defaults; P3-16 reuses the session model).
 - [ ] Implement H2 only and defer H3 to a separate item.
 - [ ] Pair by physical connection instead of session ID.

@@ -603,7 +603,7 @@ gun mode only (`POST /{serviceName}/Tun`, protobuf `Hunk` messages), under
 ADR-0038; `TunMulti` is P3-13. XHTTP `stream-one` is implemented over TLS + h2
 under ADR-0039 and over QUIC/H3 under ADR-0040. The H3 inbound is UDP-only; its
 outbound keeps one QUIC connection and reconnects after failure. `stream-up`
-(P3-15, ADR-0041 Proposed) and `packet-up` (P3-16) are cross-transport modes
+(P3-15, ADR-0041) and `packet-up` (P3-16) are cross-transport modes
 over both H2 and H3; XMUX (P3-17) is a follow-up. VMess implements
 the AEAD header only; legacy CFB is not planned. Its inbound terminates
 Mux.Cool for TCP and UDP sessions; the outbound uses direct UDP by default and
@@ -1087,4 +1087,4 @@ initial implementation are ADR-0001 through ADR-0016 and remain in
 | [0038](decisions/0038-grpc-transport.md) | gRPC transport over HTTP/2 | Accepted |
 | [0039](decisions/0039-xhttp-stream-one.md) | XHTTP stream-one transport over HTTP/2 | Accepted |
 | [0040](decisions/0040-xhttp-h3.md) | XHTTP stream-one over HTTP/3 | Accepted |
-| [0041](decisions/0041-xhttp-stream-up.md) | XHTTP stream-up over HTTP/2 and HTTP/3 | Proposed |
+| [0041](decisions/0041-xhttp-stream-up.md) | XHTTP stream-up over HTTP/2 and HTTP/3 | Accepted |
