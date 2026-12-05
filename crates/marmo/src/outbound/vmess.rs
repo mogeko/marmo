@@ -10,6 +10,7 @@ use marmo_proto::vmess::{
     encode_request, request_progress, response_keys,
 };
 use marmo_transport::h2::{H2ClientConnection, H2ClientOptions};
+use marmo_transport::h3::H3ClientOptions;
 use marmo_transport::{BoxFuture, BoxStream, Layer};
 use tokio::io::{AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::runtime::Handle;
@@ -18,8 +19,10 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use crate::direct::Dialer;
+use crate::instance::OutboundTlsConfig;
 use crate::outbound::Connected;
 use crate::outbound::h2::{H2Dialer, H2Pool, pool_config};
+use crate::outbound::h3::H3Runtime;
 use crate::outbound::mux::{MuxDialer, MuxPool};
 use crate::outbound::stream_pool::StreamDialer;
 use crate::vmess::{ChunkReader, ChunkStream, ChunkWriter, now_unix, random};
@@ -32,6 +35,9 @@ pub(crate) struct VmessOutbound {
     pub(crate) mux: bool,
     pub(crate) layers: Vec<Arc<dyn Layer>>,
     pub(crate) h2: Option<H2ClientOptions>,
+    pub(crate) h3: Option<H3ClientOptions>,
+    pub(crate) h3_tls: Option<Arc<OutboundTlsConfig>>,
+    pub(crate) h3_runtime: OnceLock<Arc<H3Runtime>>,
     pub(crate) h2_pool: OnceLock<Arc<H2Pool>>,
     pub(crate) pool: OnceLock<Arc<MuxPool>>,
     pub(crate) dialer: Dialer,
@@ -119,6 +125,25 @@ impl crate::outbound::Outbound for VmessOutbound {
 
     fn start(&self, runtime: &Handle, token: &CancellationToken) -> Vec<JoinHandle<()>> {
         let mut tasks = Vec::new();
+        if let Some(options) = self.h3.as_ref()
+            && self.h3_runtime.get().is_none()
+        {
+            if let Some(tls) = self.h3_tls.as_deref()
+                && let Ok(runtime) = H3Runtime::new(
+                    token.clone(),
+                    self.server.clone(),
+                    options.clone(),
+                    tls,
+                    self.dialer.clone(),
+                )
+            {
+                tasks.push(Arc::clone(&runtime).supervisor());
+                let _ = self.h3_runtime.set(runtime);
+            }
+            if self.h3_runtime.get().is_none() {
+                return tasks;
+            }
+        }
         if let Some(options) = self.h2.as_ref()
             && self.h2_pool.get().is_none()
         {
@@ -163,8 +188,27 @@ impl VmessOutbound {
         })
     }
 
+    fn h3_runtime(&self) -> io::Result<Option<&Arc<H3Runtime>>> {
+        if self.h3.is_none() {
+            return Ok(None);
+        }
+        self.h3_runtime.get().map(Some).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotConnected,
+                "VMess HTTP/3 connection is not started",
+            )
+        })
+    }
+
     async fn open_base(&self) -> io::Result<(BoxStream, Option<std::net::SocketAddr>)> {
-        dial_base(&self.dialer, &self.server, &self.layers, self.h2_pool()?).await
+        dial_base(
+            &self.dialer,
+            &self.server,
+            &self.layers,
+            self.h2_pool()?,
+            self.h3_runtime()?,
+        )
+        .await
     }
 }
 
@@ -187,7 +231,7 @@ impl MuxDialer for VmessDialer {
                 None
             };
             let (mut stream, _) =
-                dial_base(&self.dialer, &self.server, &self.layers, h2_pool).await?;
+                dial_base(&self.dialer, &self.server, &self.layers, h2_pool, None).await?;
             let target = Endpoint::from_domain(MUX_DOMAIN, MUX_PORT)
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "mux target"))?;
             let request = write_request(
@@ -261,7 +305,11 @@ fn not_started() -> io::Error {
 
 async fn dial_base(
     dialer: &Dialer, server: &Endpoint, layers: &[Arc<dyn Layer>], h2_pool: Option<&Arc<H2Pool>>,
+    h3_runtime: Option<&Arc<H3Runtime>>,
 ) -> io::Result<(BoxStream, Option<std::net::SocketAddr>)> {
+    if let Some(runtime) = h3_runtime {
+        return Ok((runtime.open().await?, None));
+    }
     if let Some(pool) = h2_pool {
         return Ok((pool.open().await?, None));
     }

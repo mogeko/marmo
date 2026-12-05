@@ -593,6 +593,49 @@ fn validates_xhttp_transport() {
 }
 
 #[test]
+fn validates_xhttp_h3_transport() {
+    let outbound = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com","alpn":["h3"],"required_alpn":"h3"},
+            "transport":{"network":"xhttp","path":"/xhttp"}
+        }]}"#;
+    assert!(parse(outbound).is_ok());
+
+    let inbound = r#"{"inbounds":[{
+            "tag":"vl","protocol":"vless","listen":"127.0.0.1:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----","alpn":["h3"]},
+            "transport":{"network":"xhttp","path":"/xhttp"}
+        }]}"#;
+    assert!(parse(inbound).is_ok());
+
+    let missing_required = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com","alpn":["h3"]},
+            "transport":{"network":"xhttp"}
+        }]}"#;
+    assert_path(error(missing_required), "outbounds[0].tls.required_alpn");
+
+    let mixed = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com","alpn":["h2","h3"],"required_alpn":"h3"},
+            "transport":{"network":"xhttp"}
+        }]}"#;
+    assert_path(error(mixed), "outbounds[0].tls.alpn");
+
+    let inbound_mixed = r#"{"inbounds":[{
+            "tag":"vl","protocol":"vless","listen":"127.0.0.1:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----","alpn":["h2","h3"]},
+            "transport":{"network":"xhttp"}
+        }]}"#;
+    assert_path(error(inbound_mixed), "inbounds[0].tls.alpn");
+}
+
+#[test]
 fn rejects_reserved_outbound_tags() {
     assert_path(
         error(r#"{"outbounds":[{"tag":"reject","protocol":"direct"}]}"#),

@@ -341,7 +341,9 @@ async fn serve_tcp_inbound(
                             .await;
                         }
                         InboundKind::Tuic { .. } | InboundKind::Hysteria2 { .. } => {}
-                        InboundKind::Vless { uuid, layers, h2 } => {
+                        InboundKind::Vless {
+                            uuid, layers, h2, ..
+                        } => {
                             if let Some(options) = h2 {
                                 inbound::vless::serve_h2(
                                     stream,
@@ -372,6 +374,7 @@ async fn serve_tcp_inbound(
                             replay,
                             layers,
                             h2,
+                            ..
                         } => {
                             if let Some(options) = h2 {
                                 inbound::vmess::serve_h2(
@@ -489,6 +492,40 @@ async fn serve_quic_inbound(
                                             udp,
                                             masquerade,
                                             brutal_rate,
+                                            connection_token,
+                                        )
+                                        .await;
+                                    }
+                                    InboundKind::Vless {
+                                        uuid,
+                                        h3: Some(options),
+                                        ..
+                                    } => {
+                                        inbound::vless::serve_h3(
+                                            connection,
+                                            task_context,
+                                            task_tag,
+                                            uuid,
+                                            options,
+                                            sniffing,
+                                            connection_token,
+                                        )
+                                        .await;
+                                    }
+                                    InboundKind::Vmess {
+                                        cmd_key,
+                                        replay,
+                                        h3: Some(options),
+                                        ..
+                                    } => {
+                                        inbound::vmess::serve_h3(
+                                            connection,
+                                            task_context,
+                                            task_tag,
+                                            cmd_key,
+                                            replay,
+                                            options,
+                                            sniffing,
                                             connection_token,
                                         )
                                         .await;

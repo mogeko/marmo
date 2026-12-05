@@ -5,8 +5,8 @@
 //! request padding, and the fixed response headers; the HTTP/2 adapter owns
 //! the request and response lifecycle.
 
-use http::Uri;
 use http::header::{self, HeaderMap, HeaderValue};
+use http::{Method, Request, Uri};
 use thiserror::Error;
 
 /// Smallest response padding generated.
@@ -142,6 +142,18 @@ pub(crate) fn is_content_type(value: &str) -> bool {
     let value = value.split(';').next().unwrap_or("").trim();
     value.len() >= CONTENT_TYPE.len()
         && value.as_bytes()[..CONTENT_TYPE.len()].eq_ignore_ascii_case(CONTENT_TYPE.as_bytes())
+}
+
+pub(crate) fn validate_request<B>(request: &Request<B>, options: &XhttpOptions) -> bool {
+    let content_type = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(is_content_type);
+    *request.method() == Method::POST
+        && options.matches_path(request.uri().path())
+        && content_type
+        && validate_request_padding(request.headers(), request.uri()).is_ok()
 }
 
 pub(crate) fn padding() -> Result<String, XhttpError> {

@@ -105,6 +105,10 @@ pub(super) fn validate_transport_shape(
     Ok(())
 }
 
+pub(super) fn is_h3_alpn(alpn: &[String]) -> bool {
+    alpn.len() == 1 && alpn[0] == "h3"
+}
+
 pub(super) fn validate_subprotocols(protocols: &[String], base: &str) -> Result<(), ConfigError> {
     if protocols.len() > 16 {
         return Err(fail(format!("{base}.subprotocols"), "too many values"));

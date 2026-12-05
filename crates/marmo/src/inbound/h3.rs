@@ -1,0 +1,109 @@
+//! Shared HTTP/3 inbound stream acceptor for XHTTP (ADR-0040).
+//!
+//! One accepted QUIC connection carries up to the QUIC stream limit of H3
+//! request streams. TLS is terminated by the QUIC endpoint; each stream gets
+//! its own handshake deadline, stream permit, and protocol handler.
+
+use std::sync::Arc;
+
+use marmo_net::Endpoint;
+use marmo_transport::BoxFuture;
+use marmo_transport::h3::{H3Error, H3Server, H3ServerOptions};
+use marmo_transport::quic::QuicConnection;
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+
+use crate::deadline::Deadline;
+use crate::instance::Context;
+use crate::metrics::{MetricEvent, Metrics};
+
+/// One protocol handler for an accepted HTTP/3 stream.
+pub(crate) type StreamHandler = dyn Fn(marmo_transport::BoxStream, Endpoint, Deadline, CancellationToken) -> BoxFuture<'static, ()>
+    + Send
+    + Sync;
+
+/// Serves every XHTTP stream on one HTTP/3 connection.
+pub(crate) async fn serve(
+    connection: QuicConnection, options: H3ServerOptions, context: Arc<Context>, source: Endpoint,
+    handler: Arc<StreamHandler>, token: CancellationToken,
+) {
+    let deadline = Deadline::after(
+        context.limits.handshake_timeout,
+        Arc::clone(&context.metrics),
+    );
+    let server = H3Server::new(options);
+    let prepared = tokio::select! {
+        _ = token.cancelled() => return,
+        result = deadline.run(server.accept_connection(connection)) => result,
+    };
+    let Ok(Ok(mut connection)) = prepared else {
+        return;
+    };
+
+    let connection_token = token.child_token();
+    let mut tasks = JoinSet::new();
+    loop {
+        while let Some(result) = tasks.try_join_next() {
+            if let Err(error) = result
+                && !error.is_cancelled()
+            {
+                context.metrics.record(MetricEvent::TaskPanicked);
+            }
+        }
+        let next = tokio::select! {
+            _ = token.cancelled() => break,
+            Some(result) = tasks.join_next(), if !tasks.is_empty() => {
+                if let Err(error) = result
+                    && !error.is_cancelled()
+                {
+                    context.metrics.record(MetricEvent::TaskPanicked);
+                }
+                continue;
+            }
+            next = connection.accept_stream() => next,
+        };
+        let Some(result) = next else {
+            break;
+        };
+        let stream = match result {
+            Ok(stream) => stream,
+            Err(H3Error::Protocol) => continue,
+            Err(_) => break,
+        };
+        let Some(permit) = context.supervisor.try_acquire_stream() else {
+            context.metrics.record(MetricEvent::H3StreamRejected);
+            drop(stream);
+            continue;
+        };
+        context.metrics.record(MetricEvent::H3StreamAccepted);
+        let stream_deadline = Deadline::after(
+            context.limits.handshake_timeout,
+            Arc::clone(&context.metrics),
+        );
+        let guard = StreamGuard(Arc::clone(&context.metrics));
+        let handler = Arc::clone(&handler);
+        let task_context = Arc::clone(&context);
+        let source = source.clone();
+        let stream_token = connection_token.child_token();
+        let _ = tasks.spawn_on(
+            async move {
+                let _permit = permit;
+                let _guard = guard;
+                handler(stream, source, stream_deadline, stream_token).await;
+            },
+            &task_context.runtime,
+        );
+    }
+
+    connection_token.cancel();
+    while tasks.join_next().await.is_some() {}
+}
+
+/// Records a closed HTTP/3 stream even if its handler future is aborted.
+struct StreamGuard(Arc<Metrics>);
+
+impl Drop for StreamGuard {
+    fn drop(&mut self) {
+        self.0.record(MetricEvent::H3StreamClosed);
+    }
+}

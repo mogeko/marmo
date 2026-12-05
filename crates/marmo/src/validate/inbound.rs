@@ -1,6 +1,6 @@
 //! Inbound protocol and transport validation.
 
-use super::transport::{validate_alpn, validate_transport_shape};
+use super::transport::{is_h3_alpn, validate_alpn, validate_transport_shape};
 use super::*;
 
 pub(super) fn validate_inbounds(inbounds: &[RawInbound]) -> Result<(), ConfigError> {
@@ -469,13 +469,33 @@ pub(super) fn validate_inbound_transport(
         )
     })?;
     match transport.network {
-        StreamNetwork::H2 | StreamNetwork::Grpc | StreamNetwork::Xhttp => {
+        StreamNetwork::H2 | StreamNetwork::Grpc => {
             if let Some(alpn) = tls.alpn.as_deref()
                 && !contains(alpn, "h2")
             {
                 return Err(fail(
                     format!("inbounds[{index}].tls.alpn"),
-                    "must contain 'h2' for the h2/grpc/xhttp transport",
+                    "must contain 'h2' for the h2/grpc transport",
+                ));
+            }
+        }
+        StreamNetwork::Xhttp => {
+            if let Some(alpn) = tls.alpn.as_deref()
+                && alpn.iter().any(|protocol| protocol == "h3")
+                && !is_h3_alpn(alpn)
+            {
+                return Err(fail(
+                    format!("inbounds[{index}].tls.alpn"),
+                    "h3 must be the only ALPN protocol for xhttp",
+                ));
+            }
+            if let Some(alpn) = tls.alpn.as_deref()
+                && !alpn.iter().any(|protocol| protocol == "h3")
+                && !contains(alpn, "h2")
+            {
+                return Err(fail(
+                    format!("inbounds[{index}].tls.alpn"),
+                    "must contain 'h2' for the xhttp transport",
                 ));
             }
         }
