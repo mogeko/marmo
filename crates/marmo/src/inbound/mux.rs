@@ -154,7 +154,7 @@ impl State {
                 .await;
             return true;
         }
-        let Some(permit) = self.context.supervisor.try_acquire_mux() else {
+        let Some(permit) = self.context.supervisor.try_acquire_session() else {
             let _ = self
                 .writer
                 .lock()
@@ -195,7 +195,7 @@ impl State {
             },
         );
         if !frame.data.is_empty() {
-            let Some(memory) = self.context.supervisor.try_acquire_mux_memory() else {
+            let Some(memory) = self.context.supervisor.try_acquire_session_memory() else {
                 let _ = self
                     .writer
                     .lock()
@@ -225,7 +225,7 @@ impl State {
         if frame.data.is_empty() {
             return true;
         }
-        let Some(memory) = self.context.supervisor.try_acquire_mux_memory() else {
+        let Some(memory) = self.context.supervisor.try_acquire_session_memory() else {
             if let Some(session) = self.sessions.remove(&id) {
                 session.cancel.cancel();
                 session.abort.abort();

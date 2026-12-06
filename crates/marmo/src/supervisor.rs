@@ -5,17 +5,16 @@ use std::sync::Arc;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
-/// One Mux.Cool frame is at most 64 KiB; 1,024 permits cap queued mux frames
-/// at roughly 64 MiB per instance.
-const MUX_MEMORY_PERMITS: usize = 1_024;
+/// One session frame is at most 64 KiB; 1,024 permits cap queued session
+/// frames at roughly 64 MiB per instance.
+const SESSION_MEMORY_PERMITS: usize = 1_024;
 
-/// Owns the cancellation token and the connection permits for one listener.
+/// Owns the cancellation token and the admission budgets for one listener.
 pub(crate) struct Supervisor {
     token: CancellationToken,
     permits: Arc<Semaphore>,
-    streams: Arc<Semaphore>,
-    mux_sessions: Arc<Semaphore>,
-    mux_memory: Arc<Semaphore>,
+    sessions: Arc<Semaphore>,
+    session_memory: Arc<Semaphore>,
 }
 
 impl Supervisor {
@@ -24,15 +23,13 @@ impl Supervisor {
         Self {
             token: CancellationToken::new(),
             permits: Arc::new(Semaphore::new(permits)),
-            // HTTP/2 streams have their own budget so one accepted TCP
-            // connection cannot consume the connection limit from its streams.
-            streams: Arc::new(Semaphore::new(permits)),
-            // Mux.Cool logical sessions are also bounded separately from the
-            // physical connection budget.
-            mux_sessions: Arc::new(Semaphore::new(permits)),
-            // Aggregate in-flight Mux frame memory, independent of the
+            // Logical sessions have their own budget so one accepted physical
+            // connection cannot consume the connection limit from its
+            // sessions. Every carrier uses the same budget.
+            sessions: Arc::new(Semaphore::new(permits)),
+            // Aggregate in-flight session memory, independent of the
             // per-session queue bound.
-            mux_memory: Arc::new(Semaphore::new(MUX_MEMORY_PERMITS)),
+            session_memory: Arc::new(Semaphore::new(SESSION_MEMORY_PERMITS)),
         }
     }
 
@@ -49,19 +46,14 @@ impl Supervisor {
         self.permits.clone().try_acquire_owned().ok()
     }
 
-    /// Returns `None` when the instance is at its HTTP/2 stream limit.
-    pub(crate) fn try_acquire_stream(&self) -> Option<OwnedSemaphorePermit> {
-        self.streams.clone().try_acquire_owned().ok()
+    /// Returns `None` when the instance is at its logical session limit.
+    pub(crate) fn try_acquire_session(&self) -> Option<OwnedSemaphorePermit> {
+        self.sessions.clone().try_acquire_owned().ok()
     }
 
-    /// Returns `None` when the instance is at its Mux.Cool session limit.
-    pub(crate) fn try_acquire_mux(&self) -> Option<OwnedSemaphorePermit> {
-        self.mux_sessions.clone().try_acquire_owned().ok()
-    }
-
-    /// Returns `None` when the instance Mux frame memory budget is full.
-    pub(crate) fn try_acquire_mux_memory(&self) -> Option<OwnedSemaphorePermit> {
-        self.mux_memory.clone().try_acquire_owned().ok()
+    /// Returns `None` when the instance session memory budget is full.
+    pub(crate) fn try_acquire_session_memory(&self) -> Option<OwnedSemaphorePermit> {
+        self.session_memory.clone().try_acquire_owned().ok()
     }
 }
 
@@ -72,13 +64,13 @@ mod tests {
     #[test]
     fn budgets_are_separate_and_bounded() {
         let supervisor = Supervisor::new(2);
-        let first = supervisor.try_acquire_mux().expect("first mux session");
-        let second = supervisor.try_acquire_mux().expect("second mux session");
-        assert!(supervisor.try_acquire_mux().is_none());
-        assert!(supervisor.try_acquire_stream().is_some());
+        let first = supervisor.try_acquire_session().expect("first session");
+        let second = supervisor.try_acquire_session().expect("second session");
+        assert!(supervisor.try_acquire_session().is_none());
         assert!(supervisor.try_acquire().is_some());
+        assert!(supervisor.try_acquire_session_memory().is_some());
         drop(first);
         drop(second);
-        assert!(supervisor.try_acquire_mux().is_some());
+        assert!(supervisor.try_acquire_session().is_some());
     }
 }
