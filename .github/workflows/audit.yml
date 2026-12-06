@@ -17,6 +17,9 @@ on:
       - Cargo.lock
       - Cargo.toml
   workflow_dispatch:
+  schedule:
+    # Runs at 03:17 UTC every Monday
+    - cron: "17 3 * * 1"
 
 permissions:
   contents: read
