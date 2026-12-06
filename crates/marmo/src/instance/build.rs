@@ -497,6 +497,7 @@ impl InstanceBuilder {
                     congestion_control,
                     udp_relay_mode,
                     heartbeat_s,
+                    mux,
                     ..
                 } => OutboundConfig::Tuic {
                     server: server.clone(),
@@ -507,6 +508,7 @@ impl InstanceBuilder {
                     udp_relay_mode: *udp_relay_mode,
                     heartbeat: (*heartbeat_s != 0)
                         .then(|| Duration::from_secs(u64::from(*heartbeat_s))),
+                    mux: *mux,
                 },
                 ConfigOutbound::Hysteria2 {
                     server,

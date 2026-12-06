@@ -356,6 +356,7 @@ impl<C: SessionConnection> SessionPool<C> {
                 let closed = slot.closed.load(Ordering::Acquire) || slot.connection.is_closed();
                 if closed {
                     slot.closed.store(true, Ordering::Release);
+                    slot.connection.close();
                     removed = true;
                 }
                 !closed

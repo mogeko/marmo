@@ -488,6 +488,8 @@ pub enum Outbound {
         udp_relay_mode: UdpRelayMode,
         /// Heartbeat interval in seconds; `0` disables it.
         heartbeat_s: u16,
+        /// Connection pooling.
+        mux: Mux,
     },
     /// Hysteria2 over QUIC.
     Hysteria2 {
@@ -625,6 +627,7 @@ impl Outbound {
                 congestion_control: raw.congestion_control.unwrap_or_default(),
                 udp_relay_mode: raw.udp_relay_mode.unwrap_or_default(),
                 heartbeat_s: raw.heartbeat_s.unwrap_or(10),
+                mux: crate::validate::resolve_quic_mux(raw.mux, index)?,
             }),
             RawOutboundProtocol::Vless => Ok(Self::Vless {
                 tag: raw.tag.clone(),
@@ -722,6 +725,7 @@ impl Outbound {
                 congestion_control,
                 udp_relay_mode,
                 heartbeat_s,
+                mux,
             } => {
                 let mut raw = Self::server_raw(tag, RawOutboundProtocol::Tuic, server);
                 raw.uuid = Some(uuid.to_string());
@@ -730,6 +734,7 @@ impl Outbound {
                 raw.congestion_control = Some(*congestion_control);
                 raw.udp_relay_mode = Some(*udp_relay_mode);
                 raw.heartbeat_s = Some(*heartbeat_s);
+                raw.mux = Some(*mux);
                 raw
             }
             Self::Vless {

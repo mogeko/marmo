@@ -456,6 +456,7 @@ pub(crate) enum OutboundConfig {
         congestion: QuicCongestion,
         udp_relay_mode: UdpRelayMode,
         heartbeat: Option<Duration>,
+        mux: Mux,
     },
     Hysteria2 {
         server: Endpoint,
@@ -604,6 +605,7 @@ impl OutboundSpec {
                 congestion,
                 udp_relay_mode,
                 heartbeat,
+                mux,
             } => Arc::new(outbound::tuic::TuicOutbound {
                 server,
                 uuid,
@@ -612,8 +614,9 @@ impl OutboundSpec {
                 congestion,
                 udp_relay_mode,
                 heartbeat,
+                mux,
                 dialer: dialer.clone(),
-                runtime: OnceLock::new(),
+                pool: OnceLock::new(),
             }),
             OutboundConfig::Hysteria2 {
                 server,
