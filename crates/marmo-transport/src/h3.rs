@@ -1024,6 +1024,7 @@ mod tests {
         )
         .expect("server");
         let address = server.local_addr().expect("address");
+        let (done_tx, done_rx) = oneshot::channel();
         let server_task = tokio::spawn(async move {
             let connection = server.accept().await.expect("accept");
             let mut h3 = H3Server::new(H3ServerOptions {
@@ -1043,7 +1044,7 @@ mod tests {
             stream.read_exact(&mut buffer).await.expect("read");
             stream.write_all(&buffer).await.expect("write");
             stream.shutdown().await.expect("shutdown");
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let _ = done_rx.await;
         });
 
         let client = QuicClientEndpoint::bind(
@@ -1074,6 +1075,7 @@ mod tests {
         let mut buffer = [0_u8; 4];
         stream.read_exact(&mut buffer).await.expect("read");
         assert_eq!(&buffer, b"ping");
+        let _ = done_tx.send(());
         server_task.await.expect("server task");
     }
 
@@ -1171,6 +1173,7 @@ mod tests {
         )
         .expect("server");
         let address = server.local_addr().expect("address");
+        let (ready_tx, ready_rx) = oneshot::channel();
         let server_task = tokio::spawn(async move {
             let connection = server.accept().await.expect("accept");
             let proxy = connection.clone();
@@ -1185,6 +1188,7 @@ mod tests {
             })
             .await
             .expect("http3");
+            let _ = ready_tx.send(());
             let mut stream = proxy.accept_bi().await.expect("proxy stream");
             let mut buffer = [0_u8; 4];
             stream.read_exact(&mut buffer).await.expect("read");
@@ -1219,12 +1223,14 @@ mod tests {
             .await
             .expect("request");
         assert_eq!(response.status().as_u16(), 233);
+        ready_rx.await.expect("server ready");
 
         let mut stream = connection.open_bi().await.expect("proxy stream");
         stream.write_all(b"ping").await.expect("write");
         let mut buffer = [0_u8; 4];
         stream.read_exact(&mut buffer).await.expect("read");
         assert_eq!(&buffer, b"ping");
+        stream.shutdown().await.expect("shutdown");
         drop(stream);
         drop(h3_guard);
         drop(connection);

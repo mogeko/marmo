@@ -922,7 +922,9 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
 - `tokio::io::duplex` replaces sockets for codec and relay tests;
   `tokio::time::pause()` makes timeout and half-close tests deterministic.
 - Integration tests bind loopback port 0 and exercise real sockets through
-  tokio. No live third-party servers in CI.
+  tokio. No live third-party servers in CI. The instance handle reports when
+  its accept loops are running, and QUIC reference processes are probed with a
+  bounded handshake; tests do not use fixed startup sleeps.
 - DNS integration tests are feature-gated (`--features dns`) and use local UDP,
   DoT, and DoH fixtures; they never contact a public resolver.
 - Protocol tests use synthetic vectors, golden wire images in

@@ -48,11 +48,9 @@ impl MarmoInstance {
         Self::start_with(json, |builder| builder).await
     }
 
-    /// Starts a UDP-only instance and gives its accept loop a short head start.
+    /// Starts a UDP-only instance and waits for its accept loop to start.
     pub async fn start_udp(json: &str) -> Self {
-        let instance = Self::start(json).await;
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        instance
+        Self::start(json).await
     }
 
     /// Like [`Self::start`], with a builder adjustment for injected providers.
@@ -73,6 +71,10 @@ impl MarmoInstance {
             .collect();
         let handle = bound.handle();
         let task = TestTask::spawn("marmo serve", bound.serve());
+        let ready = timeout(Duration::from_secs(5), handle.wait_ready())
+            .await
+            .expect("instance readiness timeout");
+        assert!(ready, "instance stopped before becoming ready");
         Self {
             addrs,
             handle,

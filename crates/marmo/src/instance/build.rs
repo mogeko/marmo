@@ -45,6 +45,7 @@ impl Instance {
             dns,
             outbounds,
             inbounds,
+            ready,
         } = self;
 
         let dialer = Dialer::new(dns);
@@ -205,6 +206,7 @@ impl Instance {
             dialer,
             outbounds: kinds,
             inbounds: bound,
+            ready,
         })
     }
 }
@@ -641,6 +643,7 @@ impl InstanceBuilder {
             dns,
             outbounds,
             inbounds,
+            ready: tokio::sync::watch::channel(false).0,
         })
     }
 }

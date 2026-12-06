@@ -1384,6 +1384,7 @@ mod tests {
     #[tokio::test]
     async fn xhttp_packet_up_echoes() {
         let (client_io, server_io) = duplex(1024 * 1024);
+        let (done_tx, done_rx) = oneshot::channel();
         let task = tokio::spawn(async move {
             let mut connection = xhttp_packet_server("/xhttp")
                 .accept_connection(Box::new(server_io))
@@ -1398,7 +1399,7 @@ mod tests {
             stream.read_exact(&mut buffer).await.expect("read");
             stream.write_all(&buffer).await.expect("write");
             stream.shutdown().await.expect("shutdown");
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            let _ = done_rx.await;
         });
 
         let mut stream = xhttp_packet_client("/xhttp")
@@ -1409,6 +1410,7 @@ mod tests {
         let mut buffer = [0_u8; 4];
         stream.read_exact(&mut buffer).await.expect("read");
         assert_eq!(&buffer, b"ping");
+        let _ = done_tx.send(());
         task.await.expect("server task");
     }
 

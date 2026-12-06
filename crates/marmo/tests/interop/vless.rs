@@ -30,7 +30,7 @@ async fn start_xray(config: &str, port: u16) -> ReferenceProcess {
 }
 
 #[allow(clippy::zombie_processes)]
-async fn start_xray_h3(config: &str) -> ReferenceProcess {
+async fn start_xray_h3(config: &str, port: u16) -> ReferenceProcess {
     let reference = ReferenceProcess::spawn(
         "xray",
         &binary("xray", "MARMO_XRAY_BIN"),
@@ -38,7 +38,7 @@ async fn start_xray_h3(config: &str) -> ReferenceProcess {
         config,
         "json",
     );
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    wait_for_quic(SocketAddr::from(([127, 0, 0, 1], port)), &["h3".to_owned()]).await;
     reference
 }
 
@@ -593,7 +593,7 @@ fn vless_xhttp_h3_outbound_interop_with_xray() {
         let (tcp_echo, tcp_task) = tcp_echo().await;
         let (udp_echo, udp_task) = udp_echo().await;
         let port = free_port();
-        let xray = start_xray_h3(&xray_vless_xhttp_h3_server(port)).await;
+        let xray = start_xray_h3(&xray_vless_xhttp_h3_server(port), port).await;
         let server = SocketAddr::from(([127, 0, 0, 1], port));
         let instance = MarmoInstance::start(&marmo_xhttp_h3_outbound(server)).await;
         let proxy = instance.address();
@@ -697,7 +697,7 @@ fn vless_xhttp_stream_up_h3_outbound_interop_with_xray() {
         let (tcp_echo, tcp_task) = tcp_echo().await;
         let (udp_echo, udp_task) = udp_echo().await;
         let port = free_port();
-        let xray = start_xray_h3(&xray_stream_up(xray_vless_xhttp_h3_server(port))).await;
+        let xray = start_xray_h3(&xray_stream_up(xray_vless_xhttp_h3_server(port)), port).await;
         let server = SocketAddr::from(([127, 0, 0, 1], port));
         let instance =
             MarmoInstance::start(&marmo_stream_up(marmo_xhttp_h3_outbound(server))).await;
@@ -802,7 +802,7 @@ fn vless_xhttp_packet_up_h3_outbound_interop_with_xray() {
         let (tcp_echo, tcp_task) = tcp_echo().await;
         let (udp_echo, udp_task) = udp_echo().await;
         let port = free_port();
-        let xray = start_xray_h3(&xray_packet_up(xray_vless_xhttp_h3_server(port))).await;
+        let xray = start_xray_h3(&xray_packet_up(xray_vless_xhttp_h3_server(port)), port).await;
         let server = SocketAddr::from(([127, 0, 0, 1], port));
         let instance =
             MarmoInstance::start(&marmo_packet_up(marmo_xhttp_h3_outbound(server))).await;
@@ -1172,7 +1172,7 @@ fn vmess_xhttp_h3_outbound_interop_with_xray() {
     runtime.block_on(async {
         let (tcp_echo, tcp_task) = tcp_echo().await;
         let port = free_port();
-        let xray = start_xray_h3(&xray_vmess_xhttp_h3_server(port)).await;
+        let xray = start_xray_h3(&xray_vmess_xhttp_h3_server(port), port).await;
         let server = SocketAddr::from(([127, 0, 0, 1], port));
         let instance = MarmoInstance::start(&vmess_marmo_xhttp_h3_outbound(server)).await;
         let proxy = instance.address();
@@ -1265,7 +1265,7 @@ fn vmess_xhttp_stream_up_h3_outbound_interop_with_xray() {
     runtime.block_on(async {
         let (tcp_echo, tcp_task) = tcp_echo().await;
         let port = free_port();
-        let xray = start_xray_h3(&xray_stream_up(xray_vmess_xhttp_h3_server(port))).await;
+        let xray = start_xray_h3(&xray_stream_up(xray_vmess_xhttp_h3_server(port)), port).await;
         let server = SocketAddr::from(([127, 0, 0, 1], port));
         let instance =
             MarmoInstance::start(&marmo_stream_up(vmess_marmo_xhttp_h3_outbound(server))).await;
@@ -1359,7 +1359,7 @@ fn vmess_xhttp_packet_up_h3_outbound_interop_with_xray() {
     runtime.block_on(async {
         let (tcp_echo, tcp_task) = tcp_echo().await;
         let port = free_port();
-        let xray = start_xray_h3(&xray_packet_up(xray_vmess_xhttp_h3_server(port))).await;
+        let xray = start_xray_h3(&xray_packet_up(xray_vmess_xhttp_h3_server(port)), port).await;
         let server = SocketAddr::from(([127, 0, 0, 1], port));
         let instance =
             MarmoInstance::start(&marmo_packet_up(vmess_marmo_xhttp_h3_outbound(server))).await;
