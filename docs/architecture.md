@@ -517,7 +517,7 @@ panics, and never allocates based on an unvalidated length.
 `limits.max_connections` is enforced by `try_acquire_owned` before the
 handshake, so an overloaded instance rejects instead of queueing. The shared
 `sessions` budget bounds logical sessions across HTTP/2 and H3 streams,
-Mux.Cool sessions, paired XHTTP sessions, and TUIC/Hysteria2 streams and
+Mux.Cool sessions, XHTTP request streams, and TUIC/Hysteria2 streams and
 associations; `session_memory` bounds queued frames and datagrams. Idle and
 half-close deadlines are per-connection timers, not a shared scan.
 
@@ -1004,9 +1004,9 @@ crate-private. `tower` compatibility is not promised.
   `Config` is built and exposed as `RuntimeLimits` with `Duration` values. UDP
   session caps remain per-inbound fixed bounds. Logical sessions use one
   in-memory budget of the same size as `max_connections` across HTTP/2 and H3
-  streams, Mux.Cool sessions, paired XHTTP sessions, and TUIC/Hysteria2
-  streams and associations (ADR-0043); the pool's fixed bounds are not
-  configurable.
+  streams, Mux.Cool sessions, XHTTP request streams (a stream-up pair consumes
+  two), and TUIC/Hysteria2 streams and associations (ADR-0043); the pool's
+  fixed bounds are not configurable.
 - A top-level `dns` object is optional. It is accepted only when the `dns`
   Cargo feature is enabled; without it the same document fails validation with
   a clear feature error. Upstream addresses are literal IP endpoints, and the
