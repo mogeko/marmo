@@ -22,16 +22,17 @@ proxy protocols, rule-based routing, and latency-aware outbound selection.
   native QUIC datagram UDP, and quic-mode stream UDP, with a bounded
   four-connection pool when `mux.mode` is `auto` or `transport` (ADR-0036,
   ADR-0046).
-  Hysteria2 supports HTTP/3 authentication, TCP, and QUIC-datagram UDP, with
-  static-string masquerade and a bounded Brutal-compatible controller
-  (ADR-0037).
+  Hysteria2 supports HTTP/3 authentication, TCP, and QUIC-datagram UDP, with a
+  bounded four-connection pool when `mux.mode` is `auto` or `transport`,
+  static-string masquerade, and a bounded Brutal-compatible controller
+  (ADR-0037, ADR-0046).
 - Routing: exact/suffix/keyword domains, IP CIDR, port and port ranges,
   network, and inbound tags; large domain/IP sets and process identity are
   supplied by the embedder through injected providers.
 - Limits: global connection cap plus handshake, idle, and half-close timeouts.
-- Metrics: connection, HTTP/2/TUIC/Hysteria2 stream, byte, timeout,
-  UDP-session, association, health-probe, and DNS counters with an optional
-  `MetricsSink`.
+- Metrics: connection, HTTP/2/TUIC/Hysteria2 stream, pooled-connection, byte,
+  timeout, UDP-session, association, health-probe, and DNS counters with an
+  optional `MetricsSink`.
 - Optional DNS (`dns` feature): a bounded TTL cache, UDP/TCP/DoT/DoH upstreams,
   explicit fallback, and an injectable `DnsResolver` override.
 - Strict JSON configuration, schema version 3. TLS credentials are inline PEM.

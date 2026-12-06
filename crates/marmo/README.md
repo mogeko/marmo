@@ -28,15 +28,16 @@ declares API stability.
   ADR-0044). TUIC supports TCP, native QUIC datagram UDP, and quic-mode
   stream UDP, with a bounded four-connection pool when `mux.mode` is `auto` or
   `transport` (ADR-0036, ADR-0046). Hysteria2 supports HTTP/3 authentication,
-  TCP, UDP,
-  static-string masquerade, and a bounded Brutal-compatible controller
-  (ADR-0037).
+  TCP, UDP, a bounded four-connection pool when `mux.mode` is `auto` or
+  `transport`, static-string masquerade, and a bounded Brutal-compatible
+  controller (ADR-0037, ADR-0046).
 - **Routing:** exact, suffix, keyword, and injected domain sets; IP CIDR and
   injected IP sets; destination port and port ranges; network; inbound tag;
   and injected process identity.
 - **Limits:** global connection cap plus handshake, idle, and half-close
   timeouts.
-- **Metrics:** connection, HTTP/2/TUIC/Hysteria2 stream, byte, timeout,
+- **Metrics:** connection, HTTP/2/TUIC/Hysteria2 stream, pooled-connection,
+  byte, timeout,
   UDP-session, health-probe, and DNS counters with an optional `MetricsSink`.
 - **DNS (`dns` feature, off by default):** a bounded TTL cache, UDP/TCP/DoT/DoH
   upstreams, explicit fallback, and an injectable resolver.
