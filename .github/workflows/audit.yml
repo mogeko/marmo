@@ -1,21 +1,21 @@
-name: Dependencies
+name: Dependencies Audit
 
 on:
   pull_request:
     paths:
+      - .github/workflows/audit.yml
+      - "crates/*/Cargo.toml"
       - .deny.toml
       - Cargo.lock
       - Cargo.toml
-      - "crates/*/Cargo.toml"
-      - .github/workflows/audit.yml
   push:
     branches: [master]
     paths:
+      - .github/workflows/audit.yml
+      - "crates/*/Cargo.toml"
       - .deny.toml
       - Cargo.lock
       - Cargo.toml
-      - "crates/*/Cargo.toml"
-      - .github/workflows/audit.yml
   workflow_dispatch:
 
 permissions:
