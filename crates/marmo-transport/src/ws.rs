@@ -530,9 +530,59 @@ mod tests {
 
     #[tokio::test]
     async fn backpressure_does_not_duplicate_stream_bytes() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
         use std::time::Duration;
 
+        use tokio::sync::Notify;
+
+        /// Reports the first write the transport refuses after it is armed,
+        /// which is exactly the moment backpressure is active.
+        struct SignalOnPending<S> {
+            inner: S,
+            armed: Arc<AtomicBool>,
+            blocked: Arc<Notify>,
+        }
+
+        impl<S: AsyncRead + Unpin> AsyncRead for SignalOnPending<S> {
+            fn poll_read(
+                self: Pin<&mut Self>, cx: &mut TaskContext<'_>, buf: &mut ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+            }
+        }
+
+        impl<S: AsyncWrite + Unpin> AsyncWrite for SignalOnPending<S> {
+            fn poll_write(
+                self: Pin<&mut Self>, cx: &mut TaskContext<'_>, buf: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                let me = self.get_mut();
+                let poll = Pin::new(&mut me.inner).poll_write(cx, buf);
+                if poll.is_pending() && me.armed.load(Ordering::Acquire) {
+                    me.blocked.notify_one();
+                }
+                poll
+            }
+
+            fn poll_flush(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+                Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+            }
+
+            fn poll_shutdown(
+                self: Pin<&mut Self>, cx: &mut TaskContext<'_>,
+            ) -> Poll<io::Result<()>> {
+                Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+            }
+        }
+
         let (client_io, server_io) = duplex(1024);
+        let armed = Arc::new(AtomicBool::new(false));
+        let blocked = Arc::new(Notify::new());
+        let client_io = SignalOnPending {
+            inner: client_io,
+            armed: Arc::clone(&armed),
+            blocked: Arc::clone(&blocked),
+        };
         let (go_tx, go_rx) = tokio::sync::oneshot::channel();
         let server_task = tokio::spawn(async move {
             let connection = server("/ws", &[], false)
@@ -558,15 +608,20 @@ mod tests {
             .await
             .expect("connect");
         let mut stream = connection.stream;
+        // Ignore any handshake-time refusal; only payload writes count.
+        armed.store(true, Ordering::Release);
         let payload = vec![0x5a_u8; 256 * 1024];
         let expected = payload.len();
         let writer = tokio::spawn(async move {
             stream.write_all(&payload).await.expect("write");
             stream.shutdown().await.expect("shutdown");
         });
-        // Let the writer fill the small duplex pipe and hit backpressure
-        // before the server starts draining it.
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Wait until the writer has actually been refused by the small duplex
+        // pipe, then let the server drain it. This is the retry path that used
+        // to re-encode the pending frame.
+        tokio::time::timeout(Duration::from_secs(5), blocked.notified())
+            .await
+            .expect("writer never reached backpressure");
         go_tx.send(()).expect("signal");
         tokio::time::timeout(Duration::from_secs(5), writer)
             .await
