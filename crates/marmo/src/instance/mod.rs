@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use marmo_net::Network;
 use tokio::runtime::Handle;
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::Config;
@@ -45,6 +46,7 @@ pub struct Instance {
     dns: Option<Arc<DnsRuntime>>,
     outbounds: Vec<OutboundSpec>,
     inbounds: Vec<InboundSpec>,
+    ready: watch::Sender<bool>,
 }
 
 impl Instance {
@@ -70,6 +72,7 @@ impl Instance {
         InstanceHandle {
             token: self.supervisor.token(),
             metrics: Arc::clone(&self.metrics),
+            ready: self.ready.subscribe(),
         }
     }
 
@@ -117,6 +120,7 @@ pub struct BoundInstance {
     dialer: Dialer,
     outbounds: Vec<Arc<dyn Outbound>>,
     inbounds: Vec<BoundInbound>,
+    ready: watch::Sender<bool>,
 }
 
 /// A cloneable shutdown handle.
@@ -124,6 +128,7 @@ pub struct BoundInstance {
 pub struct InstanceHandle {
     token: CancellationToken,
     metrics: Arc<Metrics>,
+    ready: watch::Receiver<bool>,
 }
 
 impl InstanceHandle {
@@ -136,6 +141,23 @@ impl InstanceHandle {
     #[must_use]
     pub fn is_shutdown(&self) -> bool {
         self.token.is_cancelled()
+    }
+
+    /// Waits until the bound instance has started its accept loops.
+    ///
+    /// Returns `true` when serving has started, or `false` when serving ended
+    /// before reaching the ready state.
+    pub async fn wait_ready(&self) -> bool {
+        let mut ready = self.ready.clone();
+        if *ready.borrow() {
+            return true;
+        }
+        while ready.changed().await.is_ok() {
+            if *ready.borrow() {
+                return true;
+            }
+        }
+        false
     }
 
     /// Returns a point-in-time copy of the instance counters.

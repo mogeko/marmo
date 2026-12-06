@@ -6,6 +6,9 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::time::timeout_at;
+
+use marmo_transport::quic::{QuicClientEndpoint, QuicClientOptions};
 
 use super::reference::binary;
 use super::task::TestTask;
@@ -25,6 +28,40 @@ pub async fn wait_for_tcp(address: SocketAddr) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("reference did not listen on {address}");
+}
+
+/// Waits until a QUIC reference completes a loopback handshake.
+pub async fn wait_for_quic(address: SocketAddr, alpn: &[String]) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut last_error = None;
+    while tokio::time::Instant::now() < deadline {
+        let endpoint = QuicClientEndpoint::bind(
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            QuicClientOptions {
+                server_name: "localhost",
+                alpn,
+                insecure: true,
+                client_certificate: None,
+                client_private_key: None,
+                idle_timeout: None,
+                handshake_timeout: None,
+                congestion: None,
+                brutal_rate: None,
+            },
+        )
+        .expect("ready endpoint");
+        match timeout_at(deadline, endpoint.connect(address)).await {
+            Ok(Ok(connection)) => {
+                connection.close(0, b"ready");
+                endpoint.close();
+                return;
+            }
+            Ok(Err(error)) => last_error = Some(error.to_string()),
+            Err(_) => last_error = Some("handshake timeout".into()),
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("reference did not answer QUIC on {address}: {last_error:?}");
 }
 
 /// A loopback TCP echo server.

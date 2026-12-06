@@ -54,6 +54,9 @@ fn vmess_inbound(tls: bool, transport: &str) -> String {
         "xhttp-up" | "xhttp-up-h3" => {
             r#", "transport": { "network": "xhttp", "mode": "stream-up", "path": "/xhttp" }"#
         }
+        "xhttp-packet" | "xhttp-packet-h3" => {
+            r#", "transport": { "network": "xhttp", "mode": "packet-up", "path": "/xhttp" }"#
+        }
         _ => "",
     };
     format!(
@@ -79,6 +82,9 @@ fn vmess_outbound(server: SocketAddr, tls: bool, transport: &str) -> String {
         "xhttp" | "xhttp-h3" => r#", "transport": { "network": "xhttp", "path": "/xhttp" }"#,
         "xhttp-up" | "xhttp-up-h3" => {
             r#", "transport": { "network": "xhttp", "mode": "stream-up", "path": "/xhttp" }"#
+        }
+        "xhttp-packet" | "xhttp-packet-h3" => {
+            r#", "transport": { "network": "xhttp", "mode": "packet-up", "path": "/xhttp" }"#
         }
         _ => "",
     };
@@ -188,6 +194,16 @@ async fn relays_through_vmess_xhttp_stream_up_h3() {
     tcp_round_trip(true, "xhttp-up-h3", "aes-128-gcm", false).await;
 }
 
+#[tokio::test]
+async fn relays_through_vmess_xhttp_packet_up() {
+    tcp_round_trip(true, "xhttp-packet", "aes-128-gcm", false).await;
+}
+
+#[tokio::test]
+async fn relays_through_vmess_xhttp_packet_up_h3() {
+    tcp_round_trip(true, "xhttp-packet-h3", "aes-128-gcm", false).await;
+}
+
 async fn xhttp_udp_round_trip(transport: &str) {
     let (echo, echo_task) = udp_echo().await;
     let proxy = format!(
@@ -244,6 +260,16 @@ async fn relays_through_vmess_xhttp_stream_up_udp() {
 #[tokio::test]
 async fn relays_through_vmess_xhttp_stream_up_h3_udp() {
     xhttp_udp_round_trip("xhttp-up-h3").await;
+}
+
+#[tokio::test]
+async fn relays_through_vmess_xhttp_packet_up_udp() {
+    xhttp_udp_round_trip("xhttp-packet").await;
+}
+
+#[tokio::test]
+async fn relays_through_vmess_xhttp_packet_up_h3_udp() {
+    xhttp_udp_round_trip("xhttp-packet-h3").await;
 }
 
 #[tokio::test]

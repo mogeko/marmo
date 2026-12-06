@@ -276,12 +276,7 @@ async fn capture_xray_request() {
         .spawn()
         .expect("spawn xray");
     let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
-    for _ in 0..100 {
-        if TcpStream::connect(socks).await.is_ok() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    wait_for_tcp(socks).await;
 
     let capture = tokio::spawn(async move {
         let (mut stream, _) = mock.accept().await.expect("accept");
@@ -371,7 +366,7 @@ fn capture_request_from_xray() {
 // Instance-level interop: marmo outbound against Xray, Xray against marmo.
 // ---------------------------------------------------------------------------
 
-async fn start_xray_config(text: &str, port: u16, probe: bool) -> Xray {
+async fn start_xray_config(text: &str, port: u16) -> Xray {
     let process = ReferenceProcess::spawn(
         "xray",
         &binary("xray", "MARMO_XRAY_BIN"),
@@ -380,11 +375,7 @@ async fn start_xray_config(text: &str, port: u16, probe: bool) -> Xray {
         "json",
     );
     let address = SocketAddr::from(([127, 0, 0, 1], port));
-    if probe {
-        wait_for_tcp(address).await;
-    } else {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+    wait_for_tcp(address).await;
     Xray {
         _process: process,
         address,
@@ -513,8 +504,7 @@ fn instance_interop_with_xray() {
         for (network, path) in [("tcp", ""), ("ws", "/ws")] {
             for mux in [false, true] {
                 let port = free_port();
-                let xray =
-                    start_xray_config(&vmess_server_config(port, network, path), port, true).await;
+                let xray = start_xray_config(&vmess_server_config(port, network, path), port).await;
                 let instance = MarmoInstance::start(&marmo_outbound_config(
                     SocketAddr::from(([127, 0, 0, 1], port)),
                     network,
@@ -535,12 +525,8 @@ fn instance_interop_with_xray() {
             let instance = MarmoInstance::start(&marmo_vmess_inbound_config()).await;
             let inbound = instance.address();
             let socks_port = free_port();
-            let xray = start_xray_config(
-                &xray_client_config(socks_port, inbound, mux),
-                socks_port,
-                true,
-            )
-            .await;
+            let xray =
+                start_xray_config(&xray_client_config(socks_port, inbound, mux), socks_port).await;
             let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
             tcp_through_socks(socks, echo).await;
             udp_through_socks(socks, udp_echo).await;

@@ -176,6 +176,8 @@ pub enum XhttpMode {
     StreamOne,
     /// One upload POST and one download GET.
     StreamUp,
+    /// Sequential upload POSTs and one download GET.
+    PacketUp,
 }
 
 /// L7 stream transport carried between the protocol and TLS/TCP.

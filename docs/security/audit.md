@@ -30,7 +30,7 @@ Adversaries:
 Out of scope: a compromised embedder process, OS/kernel bugs, physical access,
 side-channel and micro-architectural attacks, traffic analysis, and protocols
 not implemented in this revision (Hysteria1, gRPC multi-mode, XHTTP
-packet-up, and XHTTP XMUX).
+auto, and XHTTP XMUX).
 
 ## 2. Implemented controls
 
@@ -44,8 +44,10 @@ packet-up, and XHTTP XMUX).
   `grpc-status` trailers. XHTTP stream-one validates `POST`, the normalized
   path, `application/grpc`, and a bounded `x_padding` value; XHTTP stream-up
   adds path session IDs, a 128-entry per-inbound session table, a 30-second
-  unpaired TTL, and bounded keep-alive padding. Request and response bodies
-  remain streamed over H2 or the QUIC/H3 adapter.
+  unpaired TTL, and bounded keep-alive padding. XHTTP packet-up adds
+  canonical sequence IDs, a 1,000,000-byte POST limit, and 30-post / 8 MiB
+  per-session reorder bounds. Request and response bodies remain streamed over
+  H2 or the QUIC/H3 adapter.
 - **Cancellation.** Every connection owns a child token; spawned tasks are
   owned by a `JoinSet`, a `TaskTracker`, or an explicitly held abort handle. A
   dropped handshake does not leave an authenticated session reachable. Process

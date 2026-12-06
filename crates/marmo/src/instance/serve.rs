@@ -105,6 +105,7 @@ impl BoundInstance {
         InstanceHandle {
             token: self.supervisor.token(),
             metrics: Arc::clone(&self.metrics),
+            ready: self.ready.subscribe(),
         }
     }
 
@@ -147,6 +148,8 @@ impl BoundInstance {
             let context = Arc::clone(&context);
             let _ = tasks.spawn_on(serve_inbound(inbound, context), &runtime);
         }
+        let _ = self.ready.send_replace(true);
+        tokio::task::yield_now().await;
 
         let mut fatal = None;
         while !tasks.is_empty() {

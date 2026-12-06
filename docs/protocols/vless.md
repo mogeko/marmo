@@ -169,8 +169,8 @@ with `mux`.
   `transport` object; there are no arbitrary WS headers, early-data (`?ed=`),
   heartbeat, h2c, gRPC compression, custom metadata, or HTTP/2 WebSocket
   options. gRPC supports gun mode only; `multiMode`/`TunMulti` is P3-13. XHTTP
-  supports `stream-one` and `stream-up` over H2 and H3; `packet-up` is P3-16,
-  and XMUX is P3-17.
+  supports `stream-one`, `stream-up`, and `packet-up` over H2 and H3;
+  `auto` is P3-18, and XMUX is P3-17.
 - HTTP/2 outbound pooling is fixed at four connections, 16 streams per
   connection, and 64 streams in flight. There is no idle-close timer; a
   connection error fails every stream on that connection, and the next dial
@@ -191,26 +191,30 @@ releases removed their HTTP/2 transport in favour of XHTTP, so XHTTP is the
 compatibility transport for current Xray peers. P3-6 implements `stream-one`
 over TLS + HTTP/2 under ADR-0039; P3-14 implements `stream-one` over QUIC/H3
 under ADR-0040. `stream-up` is P3-15 under ADR-0041 and `packet-up`
-is P3-16, both over H2 and H3; XMUX is P3-17. None of the follow-ups is a
-Phase 3 gate item.
+is P3-16 under ADR-0042, both over H2 and H3; `auto` is P3-18 and XMUX is
+P3-17. None of the follow-ups is a Phase 3 gate item.
 
 Implemented scope:
 
 - `transport.network = "xhttp"` with `path` and `host`, over TLS.
 - ALPN `h2` uses the HTTP/2 path; ALPN exactly `["h3"]` uses the UDP-only QUIC
   path. Mixed `h2`/`h3` lists are rejected.
-- `transport.mode` selects `stream-one` (default) or `stream-up`.
+- `transport.mode` selects `stream-one` (default), `stream-up`, or
+  `packet-up`.
 - `stream-one`: one HTTP request/response whose bodies carry the VLESS byte
   stream. `stream-up`: an upload `POST /path/{session}` and download
-  `GET /path/{session}` paired by session ID. An inbound configured for
-  stream-up also accepts stream-one.
+  `GET /path/{session}` paired by session ID. `packet-up`: one download
+  `GET /path/{session}` and sequential upload
+  `POST /path/{session}/{seq}` requests. An inbound configured for stream-up
+  also accepts stream-one; packet-up accepts only packet-up.
 - The server bounds unfinished sessions to 128 per inbound, expires unpaired
   sessions after 30 seconds, and writes POST keep-alive padding every 20–80
-  seconds.
+  seconds. Packet-up buffers at most 30 POSTs and 8 MiB per session and
+  rejects duplicate or oversized sequences.
 - The client sends `content-type: application/grpc` on upload POST and a
   `Referer` with an `x_padding` value; the server validates both and answers
   with the SSE/CORS response headers plus `x-padding`. See ADR-0039,
-  ADR-0040, and ADR-0041 for the exact ranges.
+  ADR-0040, ADR-0041, and ADR-0042 for the exact ranges.
 - `path` is normalized to end with `/`; the server accepts the configured path
   with or without that trailing slash. A query is sent by the client and
   ignored when matching on the server.
@@ -219,7 +223,7 @@ Implemented scope:
 - Do not enable `mux: true`; Xray does not accept Mux.Cool over XHTTP, and
   configuration rejects it.
 - H3 uses one QUIC connection per outbound with reconnect; XMUX and
-  multi-connection pooling are P3-17. Packet-up remains P3-16.
+  multi-connection pooling are P3-17. `auto` is P3-18.
 - No h2c, `downloadSettings`, or custom headers. XMUX is P3-17.
 - Clean-room from the public Xray XHTTP description. Sources: Xray discussion
   4113 (2024-12-05), the Xray XHTTP documentation page, and Xray 26.11.9
