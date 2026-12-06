@@ -25,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::{Mux, MuxMode, SecretString, UdpRelayMode};
 use crate::direct::Dialer;
+use crate::metrics::{MetricEvent, Metrics};
 use crate::mux::pool::{
     Backpressure, Selection, SessionConnection, SessionDialer, SessionPool, SessionPoolConfig,
 };
@@ -57,6 +58,7 @@ pub(crate) struct TuicOutbound {
     pub(crate) heartbeat: Option<std::time::Duration>,
     pub(crate) mux: Mux,
     pub(crate) dialer: Dialer,
+    pub(crate) metrics: Arc<Metrics>,
     pub(crate) pool: OnceLock<Arc<TuicPool>>,
 }
 
@@ -108,6 +110,7 @@ impl Outbound for TuicOutbound {
             password: Arc::clone(&self.password),
             mode: self.udp_relay_mode,
             heartbeat: self.heartbeat,
+            metrics: Arc::clone(&self.metrics),
             runtime: runtime.clone(),
             token: token.child_token(),
         });
@@ -159,6 +162,7 @@ struct TuicDialer {
     password: Arc<SecretString>,
     mode: UdpRelayMode,
     heartbeat: Option<std::time::Duration>,
+    metrics: Arc<Metrics>,
     runtime: Handle,
     token: CancellationToken,
 }
@@ -204,6 +208,7 @@ impl SessionDialer<Arc<TuicConnection>> for TuicDialer {
                 self.mode,
                 self.heartbeat,
                 self.token.child_token(),
+                Arc::clone(&self.metrics),
             ))
         })
     }
@@ -217,14 +222,16 @@ pub(crate) struct TuicConnection {
     commands: mpsc::Sender<u16>,
     next_association: AtomicU16,
     reassemblies: Mutex<HashMap<(u16, u16), Reassembly>>,
+    metrics: Arc<Metrics>,
 }
 
 impl TuicConnection {
     fn new(
         connection: QuicConnection, runtime: Handle, mode: UdpRelayMode,
-        heartbeat: Option<std::time::Duration>, token: CancellationToken,
+        heartbeat: Option<std::time::Duration>, token: CancellationToken, metrics: Arc<Metrics>,
     ) -> Arc<Self> {
         let (commands, receiver) = mpsc::channel(ASSOCIATION_QUEUE);
+        metrics.record(MetricEvent::TuicConnectionOpened);
         let this = Arc::new(Self {
             connection,
             mode,
@@ -233,6 +240,7 @@ impl TuicConnection {
             commands,
             next_association: AtomicU16::new(1),
             reassemblies: Mutex::new(HashMap::new()),
+            metrics,
         });
         let dispatcher = Arc::clone(&this);
         let _dispatcher = runtime.spawn(async move {
@@ -528,6 +536,7 @@ impl Drop for TuicConnection {
     fn drop(&mut self) {
         self.token.cancel();
         self.connection.close(0, b"TUIC connection dropped");
+        self.metrics.record(MetricEvent::TuicConnectionClosed);
     }
 }
 

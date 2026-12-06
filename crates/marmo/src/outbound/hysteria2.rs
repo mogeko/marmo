@@ -25,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::{Bandwidth, Mux, MuxMode, SecretString};
 use crate::direct::Dialer;
 use crate::hysteria2::read_tcp_response;
+use crate::metrics::{MetricEvent, Metrics};
 use crate::mux::pool::{
     Backpressure, Selection, SessionConnection, SessionDialer, SessionPool, SessionPoolConfig,
 };
@@ -45,6 +46,7 @@ pub(crate) struct Hysteria2Outbound {
     pub(crate) bandwidth: Bandwidth,
     pub(crate) mux: Mux,
     pub(crate) dialer: Dialer,
+    pub(crate) metrics: Arc<Metrics>,
     pub(crate) pool: OnceLock<Arc<Hysteria2Pool>>,
 }
 
@@ -100,6 +102,7 @@ impl Outbound for Hysteria2Outbound {
             password: Arc::clone(&self.password),
             bandwidth: self.bandwidth,
             rate,
+            metrics: Arc::clone(&self.metrics),
             runtime: runtime.clone(),
             token: token.child_token(),
         });
@@ -153,6 +156,7 @@ struct Hysteria2Dialer {
     password: Arc<SecretString>,
     bandwidth: Bandwidth,
     rate: Arc<AtomicU64>,
+    metrics: Arc<Metrics>,
     runtime: Handle,
     token: CancellationToken,
 }
@@ -206,6 +210,7 @@ impl SessionDialer<Arc<Hysteria2Connection>> for Hysteria2Dialer {
                 udp,
                 self.runtime.clone(),
                 self.token.child_token(),
+                Arc::clone(&self.metrics),
             ))
         })
     }
@@ -220,13 +225,15 @@ pub(crate) struct Hysteria2Connection {
     next_session: AtomicU32,
     next_packet: AtomicU16,
     reassemblies: Mutex<HashMap<(u32, u16), Reassembly>>,
+    metrics: Arc<Metrics>,
 }
 
 impl Hysteria2Connection {
     fn new(
         connection: QuicConnection, h3: H3ClientGuard, udp: bool, runtime: Handle,
-        token: CancellationToken,
+        token: CancellationToken, metrics: Arc<Metrics>,
     ) -> Arc<Self> {
+        metrics.record(MetricEvent::Hysteria2ConnectionOpened);
         let this = Arc::new(Self {
             connection,
             _h3: h3,
@@ -236,6 +243,7 @@ impl Hysteria2Connection {
             next_session: AtomicU32::new(1),
             next_packet: AtomicU16::new(1),
             reassemblies: Mutex::new(HashMap::new()),
+            metrics,
         });
         let dispatcher = Arc::clone(&this);
         let _dispatcher = runtime.spawn(async move {
@@ -427,6 +435,7 @@ impl Drop for Hysteria2Connection {
     fn drop(&mut self) {
         self.token.cancel();
         self.connection.close(0, b"Hysteria2 connection dropped");
+        self.metrics.record(MetricEvent::Hysteria2ConnectionClosed);
     }
 }
 

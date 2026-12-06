@@ -617,6 +617,7 @@ impl OutboundSpec {
                 heartbeat,
                 mux,
                 dialer: dialer.clone(),
+                metrics: Arc::clone(metrics),
                 pool: OnceLock::new(),
             }),
             OutboundConfig::Hysteria2 {
@@ -634,6 +635,7 @@ impl OutboundSpec {
                 bandwidth,
                 mux,
                 dialer: dialer.clone(),
+                metrics: Arc::clone(metrics),
                 pool: OnceLock::new(),
             }),
             OutboundConfig::Vless {
