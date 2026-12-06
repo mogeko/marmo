@@ -21,10 +21,11 @@ declares API stability.
   and least-latency strategies plus health probes.
 - **Transports:** TCP, TLS 1.3 (`rustls`), WebSocket (`ws-net`), HTTP/2 (`h2`),
   and QUIC (`quinn`). VLESS supports TCP, simple UoT, XUDP, and Mux.Cool; VMess
-  supports TCP, direct UDP, and Mux.Cool. `mux: true` enables client-side
-  pooling for both, over TCP, TLS, WebSocket, and HTTP/2. HTTP/2 connections
-  also carry many streams per connection and are pooled for both protocols
-  (ADR-0031). TUIC supports TCP, native QUIC datagram UDP, and quic-mode
+  supports TCP, direct UDP, and Mux.Cool. The `mux` object enables client-side
+  pooling for both: `mode: "protocol"` selects Mux.Cool and
+  `mode: "transport"` uses the HTTP/2 pool. HTTP/2 connections also carry many
+  streams per connection and are pooled for both protocols (ADR-0031,
+  ADR-0044). TUIC supports TCP, native QUIC datagram UDP, and quic-mode
   stream UDP (ADR-0036). Hysteria2 supports HTTP/3 authentication, TCP, UDP,
   static-string masquerade, and a bounded Brutal-compatible controller
   (ADR-0037).

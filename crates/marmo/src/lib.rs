@@ -51,9 +51,9 @@ mod vmess;
 pub use config::{
     Bandwidth, ClientAuth, Config, ConfigBuilder, ConfigError, CongestionControl, Dns, DnsProtocol,
     DnsServer, DnsTls, HealthCheck, Hysteria2Congestion, Inbound, InboundTls, Limits,
-    MAX_CONFIG_BYTES, Masquerade, MasqueradeKind, Outbound, Process, Route, Rule, SecretString,
-    SniffProtocol, Sniffing, Strategy, StreamNetwork, StreamTransport, Tls, UdpRelayMode,
-    VmessSecurity, XhttpMode,
+    MAX_CONFIG_BYTES, Masquerade, MasqueradeKind, Mux, MuxMode, MuxUdp, Outbound, Process, Route,
+    Rule, SecretString, SniffProtocol, Sniffing, Strategy, StreamNetwork, StreamTransport, Tls,
+    UdpRelayMode, VmessSecurity, XhttpMode,
 };
 pub use instance::{
     BindError, BoundAddr, BoundInstance, BuildError, Instance, InstanceBuilder, InstanceHandle,

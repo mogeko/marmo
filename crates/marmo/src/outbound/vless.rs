@@ -17,6 +17,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
+use crate::config::{Mux, MuxMode, MuxUdp};
 use crate::direct::Dialer;
 use crate::instance::OutboundTlsConfig;
 use crate::mux::cool::{
@@ -32,8 +33,7 @@ use crate::vless::{ClientStream, UotReader, read_response_header, write_udp_fram
 pub(crate) struct VlessOutbound {
     pub(crate) server: Endpoint,
     pub(crate) uuid: Arc<Uuid>,
-    pub(crate) xudp: bool,
-    pub(crate) mux: bool,
+    pub(crate) mux: Mux,
     pub(crate) layers: Vec<Arc<dyn Layer>>,
     pub(crate) h2: Option<H2ClientOptions>,
     pub(crate) h3: Option<H3ClientOptions>,
@@ -49,7 +49,7 @@ impl crate::outbound::Outbound for VlessOutbound {
         &'a self, target: &'a Endpoint,
     ) -> marmo_transport::BoxFuture<'a, io::Result<crate::outbound::Connected>> {
         Box::pin(async move {
-            if self.mux {
+            if self.mux.mode == MuxMode::Protocol {
                 let Some(pool) = self.pool.get() else {
                     return Err(io::Error::new(
                         io::ErrorKind::NotConnected,
@@ -73,7 +73,7 @@ impl crate::outbound::Outbound for VlessOutbound {
     ) -> marmo_transport::BoxFuture<'a, io::Result<Option<crate::outbound::datagram::BoxDatagram>>>
     {
         Box::pin(async move {
-            if self.mux {
+            if self.mux.udp == MuxUdp::Mux {
                 let Some(pool) = self.pool.get() else {
                     return Err(io::Error::new(
                         io::ErrorKind::NotConnected,
@@ -90,7 +90,7 @@ impl crate::outbound::Outbound for VlessOutbound {
             }
             let h2_pool = self.h2_pool()?;
             let h3_runtime = self.h3_runtime()?;
-            if self.xudp {
+            if self.mux.udp == MuxUdp::Xudp {
                 let client = connect_xudp(
                     &self.dialer,
                     &self.server,
@@ -156,7 +156,7 @@ impl crate::outbound::Outbound for VlessOutbound {
             tasks.push(pool.supervisor());
             let _ = self.h2_pool.set(pool);
         }
-        if self.mux && self.pool.get().is_none() {
+        if self.mux.mode == MuxMode::Protocol && self.pool.get().is_none() {
             let dialer: Arc<dyn MuxDialer> = Arc::new(VlessDialer {
                 server: self.server.clone(),
                 uuid: Arc::clone(&self.uuid),

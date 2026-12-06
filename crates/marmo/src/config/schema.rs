@@ -324,6 +324,46 @@ pub enum StreamNetwork {
     Xhttp,
 }
 
+/// How an outbound reuses physical connections (ADR-0044).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MuxMode {
+    /// No protocol mux. HTTP/2 and gRPC transports still pool their streams.
+    Off,
+    /// Pick the first implemented compatible carrier.
+    #[default]
+    Auto,
+    /// Force Mux.Cool.
+    Protocol,
+    /// Force an HTTP/2 or gRPC carrier.
+    Transport,
+}
+
+/// How one UDP association is carried (ADR-0044).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MuxUdp {
+    /// Pick `mux` with protocol mode and `stream` otherwise.
+    #[default]
+    Auto,
+    /// One fixed-target UDP association per stream.
+    Stream,
+    /// VLESS's single-target Mux.Cool subset.
+    Xudp,
+    /// Full Mux.Cool UDP sessions with per-datagram targets.
+    Mux,
+}
+
+/// Connection reuse and UDP carriage for VLESS and VMess (ADR-0044).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Mux {
+    /// Connection reuse policy.
+    pub mode: MuxMode,
+    /// UDP carriage policy.
+    pub udp: MuxUdp,
+}
+
 /// Inbound TLS termination.
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

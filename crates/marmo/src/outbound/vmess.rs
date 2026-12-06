@@ -18,6 +18,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
+use crate::config::{Mux, MuxMode, MuxUdp};
 use crate::direct::Dialer;
 use crate::instance::OutboundTlsConfig;
 use crate::mux::cool::{
@@ -34,7 +35,7 @@ pub(crate) struct VmessOutbound {
     pub(crate) server: Endpoint,
     pub(crate) cmd_key: Arc<CmdKey>,
     pub(crate) security: Security,
-    pub(crate) mux: bool,
+    pub(crate) mux: Mux,
     pub(crate) layers: Vec<Arc<dyn Layer>>,
     pub(crate) h2: Option<H2ClientOptions>,
     pub(crate) h3: Option<H3ClientOptions>,
@@ -48,7 +49,7 @@ pub(crate) struct VmessOutbound {
 impl crate::outbound::Outbound for VmessOutbound {
     fn connect<'a>(&'a self, target: &'a Endpoint) -> BoxFuture<'a, io::Result<Connected>> {
         Box::pin(async move {
-            if self.mux {
+            if self.mux.mode == MuxMode::Protocol {
                 let Some(pool) = self.pool.get() else {
                     return Err(io::Error::new(
                         io::ErrorKind::NotConnected,
@@ -78,7 +79,7 @@ impl crate::outbound::Outbound for VmessOutbound {
         &'a self, target: &'a Endpoint, _ipv4: bool,
     ) -> BoxFuture<'a, io::Result<Option<crate::outbound::datagram::BoxDatagram>>> {
         Box::pin(async move {
-            if self.mux {
+            if self.mux.udp == MuxUdp::Mux {
                 let Some(pool) = self.pool.get() else {
                     return Err(io::Error::new(
                         io::ErrorKind::NotConnected,
@@ -162,7 +163,7 @@ impl crate::outbound::Outbound for VmessOutbound {
             tasks.push(pool.supervisor());
             let _ = self.h2_pool.set(pool);
         }
-        if self.mux && self.pool.get().is_none() {
+        if self.mux.mode == MuxMode::Protocol && self.pool.get().is_none() {
             let dialer: Arc<dyn MuxDialer> = Arc::new(VmessDialer {
                 server: self.server.clone(),
                 cmd_key: Arc::clone(&self.cmd_key),

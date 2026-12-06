@@ -4,7 +4,9 @@
 //! complete typed configuration can be built without JSON and that the builder
 //! rejects the same invalid documents as `Config::from_json`.
 
-use marmo::{Config, Endpoint, Inbound, Limits, Outbound, Route, Router};
+use marmo::{
+    Config, Endpoint, Inbound, Limits, Mux, MuxMode, MuxUdp, Outbound, Route, Router, Uuid,
+};
 
 #[test]
 fn builds_a_config_programmatically() {
@@ -34,6 +36,34 @@ fn builds_a_config_programmatically() {
     assert_eq!(config.limits().max_connections, 8);
     assert_eq!(config.inbounds()[0].tag(), "socks");
     Router::compile(&config).expect("router");
+}
+
+#[test]
+fn builder_resolves_auto_mux() {
+    let config = Config::builder()
+        .outbound(Outbound::Vless {
+            tag: "vl".into(),
+            server: Endpoint::parse("127.0.0.1:443").expect("server"),
+            uuid: Uuid::parse("00112233-4455-6677-8899-aabbccddeeff").expect("uuid"),
+            tls: None,
+            transport: None,
+            mux: Mux {
+                mode: MuxMode::Auto,
+                udp: MuxUdp::Auto,
+            },
+        })
+        .route(Route {
+            rules: Vec::new(),
+            final_outbound: "vl".into(),
+        })
+        .build()
+        .expect("valid config");
+
+    let Outbound::Vless { mux, .. } = &config.outbounds()[0] else {
+        panic!("expected vless outbound");
+    };
+    assert_eq!(mux.mode, MuxMode::Protocol);
+    assert_eq!(mux.udp, MuxUdp::Mux);
 }
 
 #[test]

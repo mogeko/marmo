@@ -15,9 +15,10 @@ proxy protocols, rule-based routing, and latency-aware outbound selection.
   fallback, and least-latency strategies.
 - Transports: TCP, TLS 1.3 (`rustls`), WebSocket (`ws-net`), HTTP/2 (`h2`), and
   QUIC (`quinn`). VLESS supports TCP, simple UoT, XUDP, and Mux.Cool; VMess
-  supports TCP, direct UDP, and Mux.Cool. `mux: true` enables client-side
-  pooling for both, over TCP, TLS, WebSocket, and HTTP/2. HTTP/2 connections
-  are pooled and carry many streams per connection (ADR-0031). TUIC supports
+  supports TCP, direct UDP, and Mux.Cool. The `mux` object enables client-side
+  pooling for both: `mode: "protocol"` selects Mux.Cool and
+  `mode: "transport"` uses the HTTP/2 pool. HTTP/2 connections are pooled and
+  carry many streams per connection (ADR-0031, ADR-0044). TUIC supports
   TCP, native QUIC datagram UDP, and quic-mode stream UDP (ADR-0036).
   Hysteria2 supports HTTP/3 authentication, TCP, and QUIC-datagram UDP, with
   static-string masquerade and a bounded Brutal-compatible controller

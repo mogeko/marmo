@@ -60,7 +60,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
             let network = common::arg(5).unwrap_or_else(|| "tcp".into());
             let path = common::arg(6).unwrap_or_else(|| "/".into());
             let security = security_name(common::arg(7).as_deref())?;
-            let mux = common::arg(8).as_deref() == Some("mux");
+            let mux = if common::arg(8).as_deref() == Some("mux") {
+                r#", "mux": { "mode": "protocol" }"#
+            } else {
+                ""
+            };
             let insecure =
                 common::arg(9).as_deref() == Some("insecure") || common::is_loopback(&server);
             let transport = transport_json(&network, &path)?;
@@ -72,8 +76,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
             let json = format!(
                 r#"{{ "inbounds": [ {{ "tag": "socks", "protocol": "socks5", "listen": "{listen}" }} ],
                       "outbounds": [ {{ "tag": "vmess", "protocol": "vmess", "server": "{server}",
-                                        "uuid": "{uuid}", "security": "{security}",
-                                        "mux": {mux}{tls}, "transport": {transport} }} ],
+                                        "uuid": "{uuid}", "security": "{security}"{mux}{tls},
+                                        "transport": {transport} }} ],
                       "route": {{ "final": "vmess" }} }}"#
             );
             common::serve(json).await

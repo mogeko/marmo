@@ -49,10 +49,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
             let uuid = common::required(4, "uuid")?;
             let network = common::arg(5).unwrap_or_else(|| "tcp".into());
             let path = common::arg(6).unwrap_or_else(|| "/".into());
-            let (xudp, mux) = match common::arg(7).as_deref() {
-                None | Some("-" | "") => (false, false),
-                Some("xudp") => (true, false),
-                Some("mux") => (false, true),
+            let mux = match common::arg(7).as_deref() {
+                None | Some("-" | "") => r#"{ "mode": "off" }"#,
+                Some("xudp") => r#"{ "mode": "off", "udp": "xudp" }"#,
+                Some("mux") => r#"{ "mode": "protocol" }"#,
                 Some(other) => return Err(format!("unknown client option '{other}'").into()),
             };
             let insecure =
@@ -62,7 +62,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 r#"{{ "inbounds": [ {{ "tag": "socks", "protocol": "socks5", "listen": "{listen}" }} ],
                       "outbounds": [ {{ "tag": "vless", "protocol": "vless", "server": "{server}",
                                         "uuid": "{uuid}", "tls": {{ "insecure": {insecure} }},
-                                        "xudp": {xudp}, "mux": {mux},
+                                        "mux": {mux},
                                         "transport": {transport} }} ],
                       "route": {{ "final": "vless" }} }}"#
             );

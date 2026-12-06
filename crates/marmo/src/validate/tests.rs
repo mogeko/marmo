@@ -101,7 +101,9 @@ fn rejects_invalid_outbound_shapes() {
 #[test]
 fn rejects_unsupported_version() {
     assert_path(error(r#"{"version":1}"#), "version");
-    assert_path(error(r#"{"version":3}"#), "version");
+    assert_path(error(r#"{"version":2}"#), "version");
+    assert_path(error(r#"{"version":4}"#), "version");
+    assert!(parse(r#"{"version":3}"#).is_ok());
 }
 
 #[test]
@@ -368,9 +370,9 @@ fn validates_vmess() {
     let vmess_xudp = r#"{"outbounds":[{
             "tag":"vm","protocol":"vmess","server":"example.com:443",
             "uuid":"00000000-0000-0000-0000-000000000001",
-            "xudp":true
+            "mux":{"udp":"xudp"}
         }]}"#;
-    assert_path(error(vmess_xudp), "outbounds[0]");
+    assert_path(error(vmess_xudp), "outbounds[0].mux.udp");
 
     let h2_without_tls = r#"{"outbounds":[{
             "tag":"vm","protocol":"vmess","server":"example.com:443",
@@ -384,31 +386,63 @@ fn validates_vmess() {
 fn validates_mux_option() {
     let vless = r#"{"outbounds":[{
             "tag":"vl","protocol":"vless","server":"example.com:443",
-            "uuid":"00000000-0000-0000-0000-000000000001","mux":true
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "mux":{"mode":"protocol"}
         }]}"#;
     assert!(parse(vless).is_ok());
 
     let vmess = r#"{"outbounds":[{
             "tag":"vm","protocol":"vmess","server":"example.com:443",
-            "uuid":"00000000-0000-0000-0000-000000000001","mux":true
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "mux":{"mode":"protocol"}
         }]}"#;
     assert!(parse(vmess).is_ok());
 
-    let both = r#"{"outbounds":[{
+    let xudp = r#"{"outbounds":[{
             "tag":"vl","protocol":"vless","server":"example.com:443",
             "uuid":"00000000-0000-0000-0000-000000000001",
-            "mux":true,"xudp":true
+            "mux":{"mode":"off","udp":"xudp"}
         }]}"#;
-    assert_path(error(both), "outbounds[0]");
+    assert!(parse(xudp).is_ok());
+
+    let protocol_xudp = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "mux":{"mode":"protocol","udp":"xudp"}
+        }]}"#;
+    assert_path(error(protocol_xudp), "outbounds[0].mux.udp");
+
+    let off_mux_udp = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "mux":{"mode":"off","udp":"mux"}
+        }]}"#;
+    assert_path(error(off_mux_udp), "outbounds[0].mux.udp");
+
+    let transport_tcp = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "mux":{"mode":"transport"}
+        }]}"#;
+    assert_path(error(transport_tcp), "outbounds[0].mux.mode");
+
+    let xhttp_protocol = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com"},
+            "transport":{"network":"xhttp"},
+            "mux":{"mode":"protocol"}
+        }]}"#;
+    assert_path(error(xhttp_protocol), "outbounds[0].mux.mode");
 
     let trojan = r#"{"outbounds":[{
             "tag":"tr","protocol":"trojan","server":"example.com:443",
-            "password":"secret","tls":{"insecure":true},"mux":true
+            "password":"secret","tls":{"insecure":true},"mux":{"mode":"protocol"}
         }]}"#;
     assert_path(error(trojan), "outbounds[0]");
 
     let direct = r#"{"outbounds":[{
-            "tag":"d","protocol":"direct","mux":true
+            "tag":"d","protocol":"direct","mux":{"mode":"off"}
         }]}"#;
     assert_path(error(direct), "outbounds[0]");
 }
@@ -571,9 +605,9 @@ fn validates_xhttp_transport() {
             "uuid":"00000000-0000-0000-0000-000000000001",
             "tls":{"sni":"example.com"},
             "transport":{"network":"xhttp"},
-            "mux":true
+            "mux":{"mode":"protocol"}
         }]}"#;
-    assert_path(error(mux), "outbounds[0].mux");
+    assert_path(error(mux), "outbounds[0].mux.mode");
 
     let bad_path = r#"{"outbounds":[{
             "tag":"vl","protocol":"vless","server":"example.com:443",

@@ -246,3 +246,11 @@ test config, `README.md`, `crates/marmo/README.md`, and `CHANGELOG.md`.
 - [ ] Accept but keep schema version 2 and change the fields in place: ...
 - [ ] Accept but use `major.minor` (`2.1`) instead of a single revision: ...
 - [ ] Choose an alternative: ...
+
+## Amendment (2026-12-06)
+
+HTTP/2 and gRPC are multiplexed transports, not optional carriers.
+`mode: "off"` disables protocol Mux.Cool but still uses the H2 transport pool,
+because the H2 connection is the transport. `mode: "transport"` makes that
+reuse explicit and is what `auto` resolves to over H2/gRPC. XHTTP and QUIC
+pooling remain P3-17/P3-8.

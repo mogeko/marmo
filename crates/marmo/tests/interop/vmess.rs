@@ -441,12 +441,17 @@ fn marmo_outbound_config(server: SocketAddr, network: &str, path: &str, mux: boo
     } else {
         String::new()
     };
+    let mux = if mux {
+        r#", "mux": { "mode": "protocol" }"#
+    } else {
+        ""
+    };
     format!(
         r#"{{
   "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
   "inbounds": [{{ "tag": "socks", "protocol": "socks5", "listen": "127.0.0.1:0" }}],
   "outbounds": [{{ "tag": "vm", "protocol": "vmess", "server": "{server}",
-    "uuid": "{UUID}", "security": "aes-128-gcm", "mux": {mux}{ws} }}],
+    "uuid": "{UUID}", "security": "aes-128-gcm"{mux}{ws} }}],
   "route": {{ "final": "vm" }}
 }}"#
     )

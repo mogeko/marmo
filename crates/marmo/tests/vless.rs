@@ -38,7 +38,7 @@ fn vless_outbound(server: SocketAddr) -> String {
 fn vless_mux_outbound(server: SocketAddr) -> String {
     format!(
         r#"{{ "tag": "vl", "protocol": "vless", "server": "{server}",
-             "uuid": "{UUID}", "tls": {{ "insecure": true }}, "mux": true }}"#
+             "uuid": "{UUID}", "tls": {{ "insecure": true }}, "mux": {{ "mode": "protocol" }} }}"#
     )
 }
 
@@ -125,7 +125,8 @@ fn vless_grpc_outbound(server: SocketAddr) -> String {
 fn vless_xudp_outbound(server: SocketAddr) -> String {
     format!(
         r#"{{ "tag": "vl", "protocol": "vless", "server": "{server}",
-             "uuid": "{UUID}", "tls": {{ "insecure": true }}, "xudp": true }}"#
+             "uuid": "{UUID}", "tls": {{ "insecure": true }},
+             "mux": {{ "mode": "off", "udp": "xudp" }} }}"#
     )
 }
 
@@ -148,10 +149,10 @@ fn vless_xhttp_outbound(server: SocketAddr) -> String {
     )
 }
 
-fn vless_xhttp_xudp_outbound(server: SocketAddr) -> String {
+fn vless_xhttp_uot_outbound(server: SocketAddr) -> String {
     format!(
         r#"{{ "tag": "vl", "protocol": "vless", "server": "{server}",
-             "uuid": "{UUID}", "tls": {{ "insecure": true }}, "xudp": true,
+             "uuid": "{UUID}", "tls": {{ "insecure": true }}, "mux": {{ "mode": "off", "udp": "stream" }},
              "transport": {{ "network": "xhttp", "path": "/xhttp" }} }}"#
     )
 }
@@ -176,11 +177,11 @@ fn vless_xhttp_h3_outbound(server: SocketAddr) -> String {
     )
 }
 
-fn vless_xhttp_h3_xudp_outbound(server: SocketAddr) -> String {
+fn vless_xhttp_h3_uot_outbound(server: SocketAddr) -> String {
     format!(
         r#"{{ "tag": "vl", "protocol": "vless", "server": "{server}",
              "uuid": "{UUID}", "tls": {{ "insecure": true, "alpn": ["h3"],
-             "required_alpn": "h3" }}, "xudp": true,
+             "required_alpn": "h3" }}, "mux": {{ "mode": "off", "udp": "stream" }},
              "transport": {{ "network": "xhttp", "path": "/xhttp" }} }}"#
     )
 }
@@ -206,10 +207,10 @@ fn vless_xhttp_up_outbound(server: SocketAddr) -> String {
     )
 }
 
-fn vless_xhttp_up_xudp_outbound(server: SocketAddr) -> String {
+fn vless_xhttp_up_uot_outbound(server: SocketAddr) -> String {
     format!(
         r#"{{ "tag": "vl", "protocol": "vless", "server": "{server}",
-             "uuid": "{UUID}", "tls": {{ "insecure": true }}, "xudp": true,
+             "uuid": "{UUID}", "tls": {{ "insecure": true }}, "mux": {{ "mode": "off", "udp": "stream" }},
              "transport": {{ "network": "xhttp", "mode": "stream-up",
                              "path": "/xhttp" }} }}"#
     )
@@ -237,11 +238,11 @@ fn vless_xhttp_up_h3_outbound(server: SocketAddr) -> String {
     )
 }
 
-fn vless_xhttp_up_h3_xudp_outbound(server: SocketAddr) -> String {
+fn vless_xhttp_up_h3_uot_outbound(server: SocketAddr) -> String {
     format!(
         r#"{{ "tag": "vl", "protocol": "vless", "server": "{server}",
              "uuid": "{UUID}", "tls": {{ "insecure": true, "alpn": ["h3"],
-             "required_alpn": "h3" }}, "xudp": true,
+             "required_alpn": "h3" }}, "mux": {{ "mode": "off", "udp": "stream" }},
              "transport": {{ "network": "xhttp", "mode": "stream-up",
                              "path": "/xhttp" }} }}"#
     )
@@ -268,10 +269,10 @@ fn vless_xhttp_packet_outbound(server: SocketAddr) -> String {
     )
 }
 
-fn vless_xhttp_packet_xudp_outbound(server: SocketAddr) -> String {
+fn vless_xhttp_packet_uot_outbound(server: SocketAddr) -> String {
     format!(
         r#"{{ "tag": "vl", "protocol": "vless", "server": "{server}",
-             "uuid": "{UUID}", "tls": {{ "insecure": true }}, "xudp": true,
+             "uuid": "{UUID}", "tls": {{ "insecure": true }}, "mux": {{ "mode": "off", "udp": "stream" }},
              "transport": {{ "network": "xhttp", "mode": "packet-up",
                              "path": "/xhttp" }} }}"#
     )
@@ -299,11 +300,11 @@ fn vless_xhttp_packet_h3_outbound(server: SocketAddr) -> String {
     )
 }
 
-fn vless_xhttp_packet_h3_xudp_outbound(server: SocketAddr) -> String {
+fn vless_xhttp_packet_h3_uot_outbound(server: SocketAddr) -> String {
     format!(
         r#"{{ "tag": "vl", "protocol": "vless", "server": "{server}",
              "uuid": "{UUID}", "tls": {{ "insecure": true, "alpn": ["h3"],
-             "required_alpn": "h3" }}, "xudp": true,
+             "required_alpn": "h3" }}, "mux": {{ "mode": "off", "udp": "stream" }},
              "transport": {{ "network": "xhttp", "mode": "packet-up",
                              "path": "/xhttp" }} }}"#
     )
@@ -736,10 +737,10 @@ async fn relays_vless_uot_over_xhttp() {
 }
 
 #[tokio::test]
-async fn relays_through_vless_xhttp_xudp() {
+async fn relays_through_vless_xhttp_uot() {
     let (echo, echo_task) = udp_echo().await;
     let (front, front_instance, proxy_instance) =
-        ws_chain(vless_xhttp_inbound(), vless_xhttp_xudp_outbound).await;
+        ws_chain(vless_xhttp_inbound(), vless_xhttp_uot_outbound).await;
 
     let (control, relay) = socks5_udp_associate(front).await;
     let datagram = UdpSocket::bind(("127.0.0.1", 0)).await.expect("udp bind");
@@ -820,10 +821,10 @@ async fn relays_vless_uot_over_xhttp_h3() {
 }
 
 #[tokio::test]
-async fn relays_through_vless_xhttp_h3_xudp() {
+async fn relays_through_vless_xhttp_h3_uot() {
     let (echo, echo_task) = udp_echo().await;
     let (front, front_instance, proxy_instance) =
-        ws_chain(vless_xhttp_h3_inbound(), vless_xhttp_h3_xudp_outbound).await;
+        ws_chain(vless_xhttp_h3_inbound(), vless_xhttp_h3_uot_outbound).await;
 
     let (control, relay) = socks5_udp_associate(front).await;
     let datagram = UdpSocket::bind(("127.0.0.1", 0)).await.expect("udp bind");
@@ -904,10 +905,10 @@ async fn relays_vless_uot_over_xhttp_stream_up() {
 }
 
 #[tokio::test]
-async fn relays_through_vless_xhttp_stream_up_xudp() {
+async fn relays_through_vless_xhttp_stream_up_uot() {
     let (echo, echo_task) = udp_echo().await;
     let (front, front_instance, proxy_instance) =
-        ws_chain(vless_xhttp_up_inbound(), vless_xhttp_up_xudp_outbound).await;
+        ws_chain(vless_xhttp_up_inbound(), vless_xhttp_up_uot_outbound).await;
 
     let (control, relay) = socks5_udp_associate(front).await;
     let datagram = UdpSocket::bind(("127.0.0.1", 0)).await.expect("udp bind");
@@ -961,10 +962,10 @@ async fn relays_through_vless_xhttp_stream_up_h3() {
 }
 
 #[tokio::test]
-async fn relays_through_vless_xhttp_stream_up_h3_xudp() {
+async fn relays_through_vless_xhttp_stream_up_h3_uot() {
     let (echo, echo_task) = udp_echo().await;
     let (front, front_instance, proxy_instance) =
-        ws_chain(vless_xhttp_up_h3_inbound(), vless_xhttp_up_h3_xudp_outbound).await;
+        ws_chain(vless_xhttp_up_h3_inbound(), vless_xhttp_up_h3_uot_outbound).await;
 
     let (control, relay) = socks5_udp_associate(front).await;
     let datagram = UdpSocket::bind(("127.0.0.1", 0)).await.expect("udp bind");
@@ -1044,11 +1045,11 @@ async fn relays_vless_uot_over_xhttp_packet_up() {
 }
 
 #[tokio::test]
-async fn relays_through_vless_xhttp_packet_up_xudp() {
+async fn relays_through_vless_xhttp_packet_up_uot() {
     let (echo, echo_task) = udp_echo().await;
     let (front, front_instance, proxy_instance) = ws_chain(
         vless_xhttp_packet_inbound(),
-        vless_xhttp_packet_xudp_outbound,
+        vless_xhttp_packet_uot_outbound,
     )
     .await;
 
@@ -1106,11 +1107,11 @@ async fn relays_through_vless_xhttp_packet_up_h3() {
 }
 
 #[tokio::test]
-async fn relays_through_vless_xhttp_packet_up_h3_xudp() {
+async fn relays_through_vless_xhttp_packet_up_h3_uot() {
     let (echo, echo_task) = udp_echo().await;
     let (front, front_instance, proxy_instance) = ws_chain(
         vless_xhttp_packet_h3_inbound(),
-        vless_xhttp_packet_h3_xudp_outbound,
+        vless_xhttp_packet_h3_uot_outbound,
     )
     .await;
 
@@ -1549,8 +1550,8 @@ async fn relays_through_vless_mux_over_websocket() {
     );
     let proxy_instance = MarmoInstance::start(&proxy).await;
     let proxy_address = proxy_instance.address();
-    let outbound =
-        vless_ws_outbound(proxy_address).replace(r#""uuid": "#, r#""mux": true, "uuid": "#);
+    let outbound = vless_ws_outbound(proxy_address)
+        .replace(r#""uuid": "#, r#""mux": { "mode": "protocol" }, "uuid": "#);
     let front = format!(
         r#"{{
           "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
@@ -1597,8 +1598,8 @@ async fn relays_through_vless_mux_over_http2() {
     );
     let proxy_instance = MarmoInstance::start(&proxy).await;
     let proxy_address = proxy_instance.address();
-    let outbound =
-        vless_h2_outbound(proxy_address).replace(r#""uuid": "#, r#""mux": true, "uuid": "#);
+    let outbound = vless_h2_outbound(proxy_address)
+        .replace(r#""uuid": "#, r#""mux": { "mode": "protocol" }, "uuid": "#);
     let front = format!(
         r#"{{
           "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},

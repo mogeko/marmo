@@ -50,7 +50,7 @@ ADR-0017 onward.
 | [0024](0024-drop-testkit.md) | Drop the unused testkit crate | Accepted (2026-11-21) | four published crates |
 | [0025](0025-vmess-aead.md) | VMess AEAD, UDP, and Mux.Cool | Accepted (2026-11-22); amended (2026-12-06) | AEAD inbound/outbound; Mux.Cool inbound; `shake` for SHAKE128 |
 | [0026](0026-vless-mux.md) | VLESS inbound Mux.Cool | Accepted (2026-11-22) | shared Mux.Cool dispatcher |
-| [0027](0027-client-mux.md) | Client-side Mux.Cool outbound | Accepted (2026-11-22) | shared pool; `mux: true` |
+| [0027](0027-client-mux.md) | Client-side Mux.Cool outbound | Accepted (2026-11-22); config superseded by ADR-0044 | shared pool; `mux.mode = "protocol"` |
 | [0028](0028-rule-sets.md) | Injected rule sets | Accepted (2026-11-22) | `DomainSet`/`IpSet`; no library format |
 | [0029](0029-process-identity.md) | Process identity injection | Accepted (2026-11-22) | injected resolver; no OS lookup in the library |
 | [0030](0030-dns-resolver.md) | DNS cache and DoH/DoT resolver | Accepted (2026-11-22); amended (2026-12-06) | `dns` feature; built-in + injected resolver; MSRV 1.88; hickory 0.26.4 |

@@ -603,14 +603,15 @@ uses HTTP/3 authentication and QUIC datagrams (ADR-0037); Brutal parity,
 Salamander, multi-user authentication, and the injected masquerade provider are
 follow-ups (P3-9..P3-12).
 
-VLESS supports TCP, simple UoT, and XUDP over TCP, TLS, WebSocket, HTTP/2,
-gRPC, and XHTTP, with the strict `transport` object of ADR-0016. Its inbound
-terminates full Mux.Cool for TCP and UDP sessions (ADR-0026); `mux: true` pools
-outbound TCP and UDP sessions over up to four physical connections
-(ADR-0027). The inbound serves every stream on one HTTP/2 connection under a
-separate stream budget; the outbound `H2Pool` keeps up to four connections with
-16 streams each and 64 streams in flight, so `mux: true` nests over pooled
-HTTP/2 streams (ADR-0031). gRPC is in-tree framing over the same HTTP/2 manager,
+VLESS supports TCP, simple UoT over every transport, and XUDP over TCP, TLS,
+WebSocket, HTTP/2, and gRPC (XUDP is rejected over XHTTP), with the strict
+`transport` object of ADR-0016. Its inbound
+terminates full Mux.Cool for TCP and UDP sessions (ADR-0026);
+`mux.mode = "protocol"` pools outbound TCP and UDP sessions over up to four
+physical connections (ADR-0027, ADR-0044). The inbound serves every stream on
+one HTTP/2 connection under a separate stream budget; the outbound `H2Pool`
+keeps up to four connections with 16 streams each and 64 streams in flight, so
+protocol mux can nest over pooled HTTP/2 streams when forced (ADR-0031). gRPC is in-tree framing over the same HTTP/2 manager,
 gun mode only (`POST /{serviceName}/Tun`, protobuf `Hunk` messages), under
 ADR-0038; `TunMulti` is P3-13. XHTTP `stream-one` is implemented over TLS + h2
 under ADR-0039 and over QUIC/H3 under ADR-0040. The H3 inbound is UDP-only; its
@@ -625,8 +626,9 @@ resolves H2/H3 client defaults. XMUX (P3-17) is a follow-up.
 VMess implements
 the AEAD header only; legacy CFB is not planned. Its inbound terminates
 Mux.Cool for TCP and UDP sessions; the outbound uses direct UDP by default and
-`mux: true` for client-side pooling (ADR-0027). VMess uses the same inbound
-stream budget and outbound HTTP/2 pool as VLESS (ADR-0031).
+`mux.mode = "protocol"` for client-side pooling (ADR-0027, ADR-0044). VMess
+uses the same inbound stream budget and outbound HTTP/2 pool as VLESS
+(ADR-0031).
 
 ## 13. Dependencies and transports
 
@@ -876,10 +878,14 @@ crate-private. `tower` compatibility is not promised.
 
 ### 14.4 Configuration and secrets
 
-- Config is strict JSON (`"version": 2`): unknown fields rejected, duplicate
+- Config is strict JSON (`"version": 3`): unknown fields rejected, duplicate
   keys rejected, defaults documented. TLS credentials are inline PEM in the
   configuration (ADR-0023), so a version 1 document with file paths is
   rejected explicitly rather than parsed as DER.
+- Schema revision 3 replaces the outbound `mux` and `xudp` booleans with the
+  `mux` object (`mode`, `udp`) from ADR-0044, accepted on VLESS and VMess. A
+  version 2 document is rejected with a migration hint; an absent `mux` is
+  off with stream-based UDP.
 - Global `limits` (`max_connections`, `handshake_timeout_s`,
   `idle_timeout_s`, `uplink_only_s`, `downlink_only_s`) are validated when the
   `Config` is built and exposed as `RuntimeLimits` with `Duration` values. UDP session caps remain per-inbound fixed bounds. HTTP/2 streams
@@ -1097,7 +1103,7 @@ initial implementation are ADR-0001 through ADR-0016 and remain in
 | [0024](decisions/0024-drop-testkit.md) | Drop the unused testkit crate | Accepted |
 | [0025](decisions/0025-vmess-aead.md) | VMess AEAD, UDP, and Mux.Cool | Accepted |
 | [0026](decisions/0026-vless-mux.md) | VLESS inbound Mux.Cool | Accepted |
-| [0027](decisions/0027-client-mux.md) | Client-side Mux.Cool outbound | Accepted |
+| [0027](decisions/0027-client-mux.md) | Client-side Mux.Cool outbound | Accepted; config superseded by ADR-0044 |
 | [0028](decisions/0028-rule-sets.md) | Injected rule sets | Accepted |
 | [0029](decisions/0029-process-identity.md) | Process identity injection | Accepted |
 | [0030](decisions/0030-dns-resolver.md) | DNS cache and DoH/DoT resolver | Accepted |
@@ -1113,3 +1119,6 @@ initial implementation are ADR-0001 through ADR-0016 and remain in
 | [0040](decisions/0040-xhttp-h3.md) | XHTTP stream-one over HTTP/3 | Accepted |
 | [0041](decisions/0041-xhttp-stream-up.md) | XHTTP stream-up over HTTP/2 and HTTP/3 | Accepted |
 | [0042](decisions/0042-xhttp-packet-up.md) | XHTTP packet-up over HTTP/2 and HTTP/3 | Accepted |
+| [0043](decisions/0043-unified-mux.md) | Connection and session model for multiplexing | Accepted |
+| [0044](decisions/0044-mux-config.md) | Mux and UDP configuration | Accepted |
+| [0045](decisions/0045-schema-versioning.md) | Schema revision policy | Accepted |

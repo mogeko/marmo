@@ -18,9 +18,9 @@ mod typed;
 pub(crate) use raw::{RawConfig, RawInbound, RawInboundProtocol, RawOutbound, RawOutboundProtocol};
 pub use schema::{
     Bandwidth, ClientAuth, CongestionControl, Dns, DnsProtocol, DnsServer, DnsTls, HealthCheck,
-    Hysteria2Congestion, InboundTls, Limits, Masquerade, MasqueradeKind, Process, Route, Rule,
-    SniffProtocol, Sniffing, Strategy, StreamNetwork, StreamTransport, Tls, UdpRelayMode,
-    VmessSecurity, XhttpMode,
+    Hysteria2Congestion, InboundTls, Limits, Masquerade, MasqueradeKind, Mux, MuxMode, MuxUdp,
+    Process, Route, Rule, SniffProtocol, Sniffing, Strategy, StreamNetwork, StreamTransport, Tls,
+    UdpRelayMode, VmessSecurity, XhttpMode,
 };
 pub use secret::SecretString;
 pub use typed::{Inbound, Outbound};
@@ -85,7 +85,7 @@ impl Config {
         ConfigBuilder::new()
     }
 
-    /// Schema version; only `2` is defined today.
+    /// Schema version; only `3` is defined today.
     #[must_use]
     pub fn version(&self) -> u8 {
         self.inner.version
@@ -201,7 +201,7 @@ impl ConfigBuilder {
     /// Validates the assembled configuration.
     pub fn build(self) -> Result<Config, ConfigError> {
         let raw = RawConfig {
-            version: 2,
+            version: 3,
             limits: self.limits.clone(),
             process: self.process.clone(),
             dns: self.dns.clone(),
@@ -211,15 +211,7 @@ impl ConfigBuilder {
         };
         raw.validate()?;
         Ok(Config {
-            inner: ConfigInner {
-                version: 2,
-                limits: self.limits,
-                process: self.process,
-                dns: self.dns,
-                inbounds: self.inbounds,
-                outbounds: self.outbounds,
-                route: self.route,
-            },
+            inner: ConfigInner::from_raw(&raw)?,
         })
     }
 }
@@ -234,7 +226,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             inner: ConfigInner {
-                version: 2,
+                version: 3,
                 limits: Limits::default(),
                 process: Process::default(),
                 dns: None,
@@ -249,7 +241,7 @@ impl Default for Config {
 impl Default for RawConfig {
     fn default() -> Self {
         Self {
-            version: 2,
+            version: 3,
             limits: Limits::default(),
             process: Process::default(),
             dns: None,

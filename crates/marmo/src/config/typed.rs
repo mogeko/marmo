@@ -8,7 +8,8 @@ use super::raw::{RawConfig, RawInbound, RawInboundProtocol, RawOutbound, RawOutb
 use super::secret::SecretString;
 use super::{
     Bandwidth, ConfigError, ConfigInner, CongestionControl, HealthCheck, Hysteria2Congestion,
-    InboundTls, Masquerade, Sniffing, Strategy, StreamTransport, Tls, UdpRelayMode, VmessSecurity,
+    InboundTls, Masquerade, Mux, Sniffing, Strategy, StreamNetwork, StreamTransport, Tls,
+    UdpRelayMode, VmessSecurity,
 };
 
 /// A validated inbound listener.
@@ -514,10 +515,8 @@ pub enum Outbound {
         tls: Option<Tls>,
         /// Optional L7 stream transport.
         transport: Option<StreamTransport>,
-        /// VLESS XUDP framing.
-        xudp: bool,
-        /// Client-side Mux.Cool pooling.
-        mux: bool,
+        /// Connection reuse and UDP carriage.
+        mux: Mux,
     },
     /// VMess AEAD.
     Vmess {
@@ -531,8 +530,8 @@ pub enum Outbound {
         tls: Option<Tls>,
         /// Optional L7 stream transport.
         transport: Option<StreamTransport>,
-        /// Client-side Mux.Cool pooling.
-        mux: bool,
+        /// Connection reuse and UDP carriage.
+        mux: Mux,
         /// Body cipher.
         security: VmessSecurity,
     },
@@ -635,8 +634,14 @@ impl Outbound {
                 )?,
                 tls: raw.tls.clone(),
                 transport: raw.transport.clone(),
-                xudp: raw.xudp,
-                mux: raw.mux,
+                mux: crate::validate::resolve_mux(
+                    raw.mux,
+                    raw.transport
+                        .as_ref()
+                        .map_or(StreamNetwork::Tcp, |transport| transport.network),
+                    true,
+                    index,
+                )?,
             }),
             RawOutboundProtocol::Vmess => Ok(Self::Vmess {
                 tag: raw.tag.clone(),
@@ -647,7 +652,14 @@ impl Outbound {
                 )?,
                 tls: raw.tls.clone(),
                 transport: raw.transport.clone(),
-                mux: raw.mux,
+                mux: crate::validate::resolve_mux(
+                    raw.mux,
+                    raw.transport
+                        .as_ref()
+                        .map_or(StreamNetwork::Tcp, |transport| transport.network),
+                    false,
+                    index,
+                )?,
                 security: raw.security.unwrap_or_default(),
             }),
         }
@@ -725,9 +737,8 @@ impl Outbound {
                 uuid,
                 tls,
                 transport,
-                xudp,
                 mux,
-            } => Self::vless_raw(tag, server, uuid, tls, transport, *xudp, *mux),
+            } => Self::vless_raw(tag, server, uuid, tls, transport, *mux),
             Self::Vmess {
                 tag,
                 server,
@@ -752,26 +763,25 @@ impl Outbound {
 
     fn vless_raw(
         tag: &str, server: &Endpoint, uuid: &Uuid, tls: &Option<Tls>,
-        transport: &Option<StreamTransport>, xudp: bool, mux: bool,
+        transport: &Option<StreamTransport>, mux: Mux,
     ) -> RawOutbound {
         let mut raw = Self::server_raw(tag, RawOutboundProtocol::Vless, server);
         raw.uuid = Some(uuid.to_string());
         raw.tls = tls.clone();
         raw.transport = transport.clone();
-        raw.xudp = xudp;
-        raw.mux = mux;
+        raw.mux = Some(mux);
         raw
     }
 
     fn vmess_raw(
         tag: &str, server: &Endpoint, uuid: &Uuid, tls: &Option<Tls>,
-        transport: &Option<StreamTransport>, mux: bool, security: VmessSecurity,
+        transport: &Option<StreamTransport>, mux: Mux, security: VmessSecurity,
     ) -> RawOutbound {
         let mut raw = Self::server_raw(tag, RawOutboundProtocol::Vmess, server);
         raw.uuid = Some(uuid.to_string());
         raw.tls = tls.clone();
         raw.transport = transport.clone();
-        raw.mux = mux;
+        raw.mux = Some(mux);
         raw.security = Some(security);
         raw
     }
@@ -786,8 +796,7 @@ impl Outbound {
             uuid: None,
             tls: None,
             transport: None,
-            xudp: false,
-            mux: false,
+            mux: None,
             security: None,
             nodes: None,
             strategy: None,

@@ -5,6 +5,13 @@ API stability; APIs and behavior may change between minor releases.
 
 ## Unreleased
 
+- **Breaking:** schema version 3 replaces the outbound `mux` and `xudp`
+  booleans with the `mux` object from ADR-0044. `mux.mode = "protocol"` is the
+  Mux.Cool pool, `mux.mode = "transport"` selects the HTTP/2 pool, and
+  `mux.udp = "xudp"` replaces the old `xudp` flag. Version 2 documents are
+  rejected with a migration hint.
+- Unify outbound pools behind `SessionPool` and inbound admission behind one
+  session budget (ADR-0043).
 - Replace the license deny-list with `cargo deny check licenses` and
   `.deny.toml`, enforcing the ADR-0020 allowlist over the all-features crate
   graph. `cargo-audit` remains the advisory scanner.

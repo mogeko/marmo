@@ -3,7 +3,7 @@ use marmo_net::Network;
 
 const FULL: &str = r#"
     {
-      "version": 2,
+      "version": 3,
       "limits": {
         "max_connections": 16,
         "handshake_timeout_s": 3,
@@ -170,9 +170,47 @@ fn parses_hysteria2_inbound_and_outbound() {
 }
 
 #[test]
+fn resolves_auto_mux() {
+    let tcp = Config::from_json(
+        r#"{"outbounds":[{"tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001","mux":{"mode":"auto"}}]}"#,
+    )
+    .expect("tcp auto");
+    let Outbound::Vless { mux, .. } = &tcp.outbounds()[0] else {
+        panic!("expected vless");
+    };
+    assert_eq!(mux.mode, MuxMode::Protocol);
+    assert_eq!(mux.udp, MuxUdp::Mux);
+
+    let h2 = Config::from_json(
+        r#"{"outbounds":[{"tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001","tls":{"sni":"example.com"},
+            "transport":{"network":"h2"},"mux":{"mode":"auto"}}]}"#,
+    )
+    .expect("h2 auto");
+    let Outbound::Vless { mux, .. } = &h2.outbounds()[0] else {
+        panic!("expected vless");
+    };
+    assert_eq!(mux.mode, MuxMode::Transport);
+    assert_eq!(mux.udp, MuxUdp::Stream);
+
+    let xudp = Config::from_json(
+        r#"{"outbounds":[{"tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "mux":{"mode":"auto","udp":"xudp"}}]}"#,
+    )
+    .expect("xudp auto");
+    let Outbound::Vless { mux, .. } = &xudp.outbounds()[0] else {
+        panic!("expected vless");
+    };
+    assert_eq!(mux.mode, MuxMode::Off);
+    assert_eq!(mux.udp, MuxUdp::Xudp);
+}
+
+#[test]
 fn parses_defaults() {
     let config = Config::from_json("{}").expect("parse");
-    assert_eq!(config.version(), 2);
+    assert_eq!(config.version(), 3);
     assert_eq!(config.limits().max_connections, 1024);
     assert_eq!(config.process(), &Process::default());
     assert!(config.dns().is_none());
@@ -338,7 +376,7 @@ fn rejects_unknown_fields() {
 
 #[test]
 fn rejects_duplicate_fields() {
-    let error = Config::from_json(r#"{"version":2,"version":2}"#).expect_err("duplicate");
+    let error = Config::from_json(r#"{"version":3,"version":3}"#).expect_err("duplicate");
     assert!(matches!(error, ConfigError::Json { .. }));
 }
 
@@ -378,7 +416,7 @@ fn reports_nested_path() {
 #[test]
 fn from_str_matches_from_json() {
     let config: Config = "{}".parse().expect("parse");
-    assert_eq!(config.version(), 2);
+    assert_eq!(config.version(), 3);
 }
 
 #[test]

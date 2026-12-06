@@ -5,8 +5,8 @@ use zeroize::Zeroize;
 
 use super::{
     Bandwidth, ConfigError, CongestionControl, Dns, HealthCheck, Hysteria2Congestion, InboundTls,
-    Limits, MAX_CONFIG_BYTES, Masquerade, Process, Route, Sniffing, Strategy, StreamTransport, Tls,
-    UdpRelayMode, VmessSecurity,
+    Limits, MAX_CONFIG_BYTES, Masquerade, Mux, Process, Route, Sniffing, Strategy, StreamTransport,
+    Tls, UdpRelayMode, VmessSecurity,
 };
 
 /// The strict JSON document.
@@ -17,7 +17,7 @@ use super::{
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct RawConfig {
-    /// Schema version; only `2` is defined today.
+    /// Schema version; only `3` is defined today.
     pub(crate) version: u8,
     /// Global connection and timeout policy.
     pub(crate) limits: Limits,
@@ -150,12 +150,9 @@ pub(crate) struct RawOutbound {
     /// L7 stream transport.
     #[serde(default)]
     pub transport: Option<StreamTransport>,
-    /// VLESS XUDP framing.
+    /// Connection reuse and UDP carriage for VLESS and VMess.
     #[serde(default)]
-    pub xudp: bool,
-    /// Client-side Mux.Cool pooling for VMess and VLESS.
-    #[serde(default)]
-    pub mux: bool,
+    pub mux: Option<Mux>,
     /// VMess body cipher.
     #[serde(default)]
     pub security: Option<VmessSecurity>,
