@@ -1,6 +1,6 @@
 # ADR-0046: QUIC connection pooling
 
-- Status: Proposed
+- Status: Accepted (2026-12-07)
 - Date: 2026-12-07
 - Deciders: @mogeko
 - Related: ADR-0031, ADR-0035, ADR-0036, ADR-0037, ADR-0043, ADR-0044,
@@ -213,7 +213,7 @@ documented fallback.
 
 ## Approval
 
-- [ ] Accept the recommendation (four-connection pool, 64 sessions per
+- [x] Accept the recommendation (four-connection pool, 64 sessions per
       connection, 256 in flight, `Wait`, least-loaded, `mux.mode` extension,
       protocol-specific connection metrics).
 - [ ] Accept with different fixed bounds: connections ___, sessions per
