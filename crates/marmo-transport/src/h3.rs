@@ -1099,6 +1099,7 @@ mod tests {
         )
         .expect("server");
         let address = server.local_addr().expect("address");
+        let (done_tx, done_rx) = oneshot::channel();
         let server_task = tokio::spawn(async move {
             let connection = server.accept().await.expect("accept");
             let mut h3 = H3Server::new(H3ServerOptions {
@@ -1119,6 +1120,10 @@ mod tests {
             assert_eq!(request, b"ping");
             stream.write_all(b"pong").await.expect("write");
             stream.shutdown().await.expect("shutdown");
+            // Keep the H3 state and QUIC connection alive until the client
+            // has read the response; dropping them here closes the
+            // connection before the final DATA frame is observed.
+            let _ = done_rx.await;
         });
 
         let client = QuicClientEndpoint::bind(
@@ -1150,6 +1155,7 @@ mod tests {
         let mut response = Vec::new();
         stream.read_to_end(&mut response).await.expect("read");
         assert_eq!(response, b"pong");
+        let _ = done_tx.send(());
         server_task.await.expect("server task");
     }
 
