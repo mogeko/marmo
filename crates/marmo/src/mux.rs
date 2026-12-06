@@ -4,6 +4,7 @@
 //! streaming reads and serialized writes. The connection plane lives in the
 //! `pool` and `cool` submodules.
 
+pub(crate) mod capability;
 pub(crate) mod cool;
 pub(crate) mod pool;
 

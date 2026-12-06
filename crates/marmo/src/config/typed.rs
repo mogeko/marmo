@@ -11,6 +11,7 @@ use super::{
     InboundTls, Masquerade, Mux, Sniffing, Strategy, StreamNetwork, StreamTransport, Tls,
     UdpRelayMode, VmessSecurity,
 };
+use crate::mux::capability::MuxCapability;
 
 /// A validated inbound listener.
 ///
@@ -639,7 +640,7 @@ impl Outbound {
                     raw.transport
                         .as_ref()
                         .map_or(StreamNetwork::Tcp, |transport| transport.network),
-                    true,
+                    MuxCapability::VLESS,
                     index,
                 )?,
             }),
@@ -657,7 +658,7 @@ impl Outbound {
                     raw.transport
                         .as_ref()
                         .map_or(StreamNetwork::Tcp, |transport| transport.network),
-                    false,
+                    MuxCapability::VMESS,
                     index,
                 )?,
                 security: raw.security.unwrap_or_default(),

@@ -2,6 +2,7 @@
 
 use super::transport::{is_h3_alpn, validate_alpn, validate_transport_shape};
 use super::*;
+use crate::mux::capability::MuxCapability;
 
 pub(super) fn validate_outbounds(outbounds: &[RawOutbound]) -> Result<(), ConfigError> {
     for (index, outbound) in outbounds.iter().enumerate() {
@@ -442,7 +443,12 @@ pub(super) fn validate_vless(outbound: &RawOutbound, index: usize) -> Result<(),
         validate_outbound_tls(tls, &server, index)?;
     }
     validate_outbound_transport(outbound, index)?;
-    resolve_mux(outbound.mux, transport_network(outbound), true, index)?;
+    resolve_mux(
+        outbound.mux,
+        transport_network(outbound),
+        MuxCapability::VLESS,
+        index,
+    )?;
     Ok(())
 }
 
@@ -475,13 +481,18 @@ pub(super) fn validate_vmess(outbound: &RawOutbound, index: usize) -> Result<(),
         validate_outbound_tls(tls, &server, index)?;
     }
     validate_outbound_transport(outbound, index)?;
-    resolve_mux(outbound.mux, transport_network(outbound), false, index)?;
+    resolve_mux(
+        outbound.mux,
+        transport_network(outbound),
+        MuxCapability::VMESS,
+        index,
+    )?;
     Ok(())
 }
 
 /// Resolves the `mux` object to concrete carrier and UDP policies.
 pub(crate) fn resolve_mux(
-    raw: Option<Mux>, network: StreamNetwork, supports_xudp: bool, index: usize,
+    raw: Option<Mux>, network: StreamNetwork, capability: MuxCapability, index: usize,
 ) -> Result<Mux, ConfigError> {
     let path = format!("outbounds[{index}].mux");
     let Some(raw) = raw else {
@@ -493,7 +504,7 @@ pub(crate) fn resolve_mux(
 
     let h2_carrier = matches!(network, StreamNetwork::H2 | StreamNetwork::Grpc);
     if raw.udp == MuxUdp::Xudp {
-        if !supports_xudp {
+        if !capability.xudp {
             return Err(fail(
                 format!("{path}.udp"),
                 "xudp is only supported by vless",
@@ -530,7 +541,7 @@ pub(crate) fn resolve_mux(
                 }
             } else if h2_carrier {
                 MuxMode::Transport
-            } else if network == StreamNetwork::Xhttp {
+            } else if network == StreamNetwork::Xhttp || !capability.protocol {
                 MuxMode::Off
             } else {
                 MuxMode::Protocol
@@ -538,6 +549,12 @@ pub(crate) fn resolve_mux(
         }
     };
 
+    if mode == MuxMode::Protocol && !capability.protocol {
+        return Err(fail(
+            format!("{path}.mode"),
+            "protocol mux is not supported by this protocol",
+        ));
+    }
     if mode == MuxMode::Protocol && network == StreamNetwork::Xhttp {
         return Err(fail(
             format!("{path}.mode"),
