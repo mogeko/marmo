@@ -1,7 +1,7 @@
 # Changelog
 
-All notable changes to marmo are recorded here. The project is pre-1.0; APIs
-and behavior may change between minor releases.
+All notable changes to marmo are recorded here. The project has not declared
+API stability; APIs and behavior may change between minor releases.
 
 ## Unreleased
 

@@ -95,3 +95,10 @@ The public API was refined during G1 review. The builder defaults to
 point. There is no `Instance::run` convenience: the embedder always either is
 inside a runtime or supplies one. The tokio decision itself is unchanged; see
 §14 of `docs/architecture.md`.
+
+## Amendment (2026-12-06)
+
+The phrases "pre-1.0" and "post-1.0" in this record are shorthand for the
+period before and after the first stability commitment. They do not define
+`1.0` as that milestone: its release number is not fixed and may be `0.1.0`,
+`1.0`, or another number. See ADR-0045.

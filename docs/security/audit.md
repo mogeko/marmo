@@ -182,7 +182,7 @@ auto, and XHTTP XMUX).
 ### 3.1 Accepted security-assurance decision (2026-11-25)
 
 - **External independent audit: not required for the current 0.x line.** The
-  cost is accepted as a residual risk. Revisit before a 1.0 production-readiness
+  cost is accepted as a residual risk. Revisit before a production-readiness
   claim, a regulated deployment, or an embedder contract that requires
   independent assurance. Until then, documentation and release notes must say
   "internal audit only, no external audit".

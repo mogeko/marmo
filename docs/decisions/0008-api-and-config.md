@@ -84,3 +84,10 @@ try instance.stop();   // idempotent
 ## Approval
 
 - [x] Accepted 2026-11-18 as recommended.
+
+## Amendment (2026-12-06)
+
+The phrases "pre-1.0" and "post-1.0" in this record are shorthand for the
+period before and after the first stability commitment. They do not define
+`1.0` as that milestone: its release number is not fixed and may be `0.1.0`,
+`1.0`, or another number. See ADR-0045.

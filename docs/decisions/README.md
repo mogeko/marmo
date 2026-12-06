@@ -31,7 +31,7 @@ ADR-0017 onward.
 | [0005](0005-routing-engine.md) | Routing engine | Accepted; rule-set delivery superseded by ADR-0028 | first-match rules |
 | [0006](0006-outbound-selection.md) | Outbound selection | Accepted | five strategies; probes opt-in |
 | [0007](0007-tls-quic-dependencies.md) | TLS, QUIC, crypto dependencies | Historical; superseded by ADR-0018 | initial in-tree policy |
-| [0008](0008-api-and-config.md) | Public API, config, errors | Accepted; re-expressed in Rust | lifecycle facade; strict JSON |
+| [0008](0008-api-and-config.md) | Public API, config, errors | Accepted; re-expressed in Rust; amended (2026-12-06) | lifecycle facade; strict JSON |
 | [0009](0009-licensing-and-interop.md) | Licensing and interop hygiene | License half superseded by ADR-0020 | clean-room rule remains |
 | [0010](0010-tls-module-package.md) | TLS module package | Historical; superseded by ADR-0019 | initial TLS package |
 | [0011](0011-trojan-inbound-fallback.md) | Trojan inbound fallback | Accepted | optional routed fallback |
@@ -40,9 +40,9 @@ ADR-0017 onward.
 | [0014](0014-websocket-package.md) | WebSocket transport package | Historical; superseded by ADR-0019 | initial WS package |
 | [0015](0015-connection-limits-and-timeouts.md) | Connection limits and timeouts | Accepted | global limits and deadlines |
 | [0016](0016-protocol-transport-wiring.md) | Protocol transport wiring | Accepted; H2 method superseded by ADR-0022; H2 one-stream clause superseded by ADR-0031 | VLESS transport object |
-| [0017](0017-language-and-runtime.md) | Language, runtime, and interface model | Accepted | Rust + tokio |
+| [0017](0017-language-and-runtime.md) | Language, runtime, and interface model | Accepted; amended (2026-11-21, 2026-12-06) | Rust + tokio |
 | [0018](0018-dependencies-and-crypto.md) | Dependencies and crypto backend | Accepted; amended (2026-12-06) | `rustls` + `aws-lc-rs`; `cargo-deny` license gate |
-| [0019](0019-workspace-and-packaging.md) | Workspace layout and packaging | Accepted; fifth crate superseded by ADR-0024 | four published crates |
+| [0019](0019-workspace-and-packaging.md) | Workspace layout and packaging | Accepted; fifth crate superseded by ADR-0024; amended (2026-12-06) | four published crates |
 | [0020](0020-license.md) | License change | Accepted; amended (2026-12-06) | MIT OR Apache-2.0; `cargo-deny` allowlist |
 | [0021](0021-websocket-backend.md) | WebSocket backend and permessage-deflate | Accepted; amended (2026-11-25) | `ws-net` + tokio pump; opt-in origin allowlist |
 | [0022](0022-vless-http2-method.md) | VLESS HTTP/2 transport method | Accepted | `PUT` client, no content type |
@@ -55,14 +55,14 @@ ADR-0017 onward.
 | [0029](0029-process-identity.md) | Process identity injection | Accepted (2026-11-22) | injected resolver; no OS lookup in the library |
 | [0030](0030-dns-resolver.md) | DNS cache and DoH/DoT resolver | Accepted (2026-11-22); amended (2026-12-06) | `dns` feature; built-in + injected resolver; MSRV 1.88; hickory 0.26.4 |
 | [0031](0031-root-http2-multiplexing.md) | Root-level HTTP/2 multiplexing and pooling | Accepted (2026-11-23) | root H2 managers; fixed 4/16/64 outbound bounds; inbound stream budget |
-| [0032](0032-validated-config-api.md) | Validated configuration and runtime limits | Accepted (2026-11-24) | opaque `Config`; `ConfigBuilder`; typed schema; `Limits`/`RuntimeLimits` split |
+| [0032](0032-validated-config-api.md) | Validated configuration and runtime limits | Accepted (2026-11-24); amended (2026-12-06) | opaque `Config`; `ConfigBuilder`; typed schema; `Limits`/`RuntimeLimits` split |
 | [0033](0033-datagram-boundary.md) | Datagram boundary for UDP outbounds | Accepted (2026-11-24) | `Datagram`/`BoxDatagram`; `DatagramError::NoReply`; remove `UdpOutbound` |
 | [0034](0034-http1-single-request-policy.md) | HTTP/1 single-request forwarding policy | Accepted (2026-11-24) | one routed head; opaque remainder now; full framing as P4-6 |
 | [0035](0035-quic-endpoint-boundary.md) | QUIC endpoint boundary and `quinn` adapter | Accepted (2026-11-29) | root endpoint + fixed bounds; no config change in P3-2 |
 | [0036](0036-tuic-v5.md) | TUIC v5 inbound and outbound | Accepted (2026-11-29) | v5 only; UDP-only listener; native/quic UDP; full-cone direct |
 | [0037](0037-hysteria2.md) | Hysteria2 inbound and outbound | Accepted (2026-12-01) | HTTP/3 auth; TCP/UDP; static string masquerade; Brutal approximation; P3-9..P3-12 follow-ups |
 | [0038](0038-grpc-transport.md) | gRPC transport over HTTP/2 | Accepted (2026-12-02) | in-tree framing; gun mode; TLS + h2; P3-13 TunMulti follow-up |
-| [0039](0039-xhttp-stream-one.md) | XHTTP stream-one transport over HTTP/2 | Accepted (2026-12-03) | H2 stream-one; TLS + h2; padding; P3-14 h3, P3-15 stream-up, P3-16 packet-up follow-ups |
+| [0039](0039-xhttp-stream-one.md) | XHTTP stream-one transport over HTTP/2 | Accepted (2026-12-03); amended (2026-12-06) | H2 stream-one; TLS + h2; padding; P3-14 h3, P3-15 stream-up, P3-16 packet-up follow-ups |
 | [0040](0040-xhttp-h3.md) | XHTTP stream-one over HTTP/3 | Accepted (2026-12-03) | H3 stream-one; exact `h3` ALPN; UDP-only inbound; single outbound connection; P3-17 XMUX follow-up |
 | [0041](0041-xhttp-stream-up.md) | XHTTP stream-up over HTTP/2 and HTTP/3 | Accepted (2026-12-06) | Two requests per session; path session ID; bounded session table; keep-alive; P3-16 reuses the model |
 | [0042](0042-xhttp-packet-up.md) | XHTTP packet-up over HTTP/2 and HTTP/3 | Accepted (2026-12-06) | Sequential POSTs; bounded reorder buffer; separate packet table; auto is P3-18 |

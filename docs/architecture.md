@@ -73,7 +73,7 @@ handling, and configuration storage.
 ### 4.1 Scope
 
 The current release covers the implemented protocol and transport set.
-Everything else is post-1.0 work (§19):
+Everything else is future work (§19):
 
 | Current | Future |
 | --- | --- |
@@ -136,7 +136,7 @@ Rules:
   embedder owns storage, OS access, and reload (ADR-0028, ADR-0029). DNS
   upstreams are explicit IP endpoints; the resolver never reads `resolv.conf`
   or `hosts` (ADR-0030).
-- **Config is immutable per instance.** Reload is post-1.0: it
+- **Config is immutable per instance.** Reload is future work: it
   builds a new `CompiledConfig` and publishes it through `ArcSwap`, so the data
   plane never locks.
 
@@ -561,12 +561,12 @@ matcher set.
 | `least_latency` | EWMA latency, lowest wins; ties by order |
 
 Selection state is `AtomicU64`/`AtomicU32` per node; node-set replacement, when
-reload lands post-1.0, uses `ArcSwap` and never appears on the connect path. Health checks
+reload lands, uses `ArcSwap` and never appears on the connect path. Health checks
 are opt-in per group: `tcp_connect` to a host:port with interval and timeout,
 driven by a task owned by the instance's `JoinSet`. Results feed a per-node
 EWMA (`alpha = 0.2`); a failed probe sets the node's EWMA to its maximum until
 the next success, and the instance records aggregate failure counters.
-`http_head`, jitter, and exponential backoff are post-1.0. No traffic is
+`http_head`, jitter, and exponential backoff are future work. No traffic is
 generated unless configured.
 
 ## 12. Protocol support matrix
@@ -640,7 +640,7 @@ stream budget and outbound HTTP/2 pool as VLESS (ADR-0031).
 | Secrets | `zeroize` | redacted `Debug` and explicit zeroization for credential-bearing types |
 | Buffers | `bytes` | zero-copy header parsing |
 | Random | `getrandom` | protocol nonces and XHTTP padding; no deterministic fallback |
-| Reload (post-1.0) | `arc-swap` | lock-free config swap |
+| Reload (future) | `arc-swap` | lock-free config swap |
 | Sockets | `tokio` | TCP/UDP sockets; keepalive/buffer tuning is not implemented |
 | IP/CIDR | `std` | hand-written compiled ranges; no `ipnet` dependency |
 | Domain keywords | `aho-corasick` | inline `domain_keyword` automata |
@@ -887,8 +887,8 @@ crate-private. `tower` compatibility is not promised.
   avoid logging raw payloads or credentials.
 - The library installs no global tracing subscriber and no signal handler; the
   embedder owns both.
-- No C ABI in v1. Semver applies to the Rust API; pre-1.0 may break between
-  minor versions.
+- No C ABI in v1. Semver applies to the Rust API; until API stability is
+  declared, breaking changes may occur between minor versions.
 
 There is no CLI, daemon, or `app` layer. `Instance` is the only composition
 root.
@@ -1059,13 +1059,14 @@ The current release line is `0.0.4`. The dependency-ordered work list is in
 | gRPC trailer and half-close mismatch | h2 loopback tests; missing `grpc-status` accepted; reference interop records the observed close behavior |
 | gRPC multi-mode gap | gun mode is the reference default; P3-13 adds `TunMulti` after the P3-5 baseline |
 | DNS dependency churn and MSRV | `hickory-resolver` 0.26.4 is pinned and feature-gated; ADR-0030 records the MSRV bump and review |
-| External audit | accepted risk for the 0.x line; revisit before a 1.0 production-readiness claim or an embedder requirement |
+| External audit | accepted risk for the 0.x line; revisit before a production-readiness claim or an embedder requirement |
 
 Open questions:
 
 - Whether a second runtime is required by an actual embedder (revisit ADR-0017
   only with a named embedder and a budget).
-- Whether to publish crates individually or only `marmo` at 1.0.
+- Whether to publish crates individually or only `marmo` when the project
+  declares API stability.
 - Whether the fixed-rate Brutal approximation is sufficient for Hysteria2 deployments (P3-9).
 
 ## 21. Decision index
