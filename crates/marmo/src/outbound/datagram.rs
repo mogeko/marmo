@@ -14,7 +14,7 @@ use thiserror::Error;
 use tokio::net::UdpSocket;
 
 use crate::direct::Dialer;
-use crate::outbound::mux::MuxDatagram;
+use crate::mux::cool::MuxDatagram;
 use crate::outbound::trojan::TrojanUdpClient;
 use crate::outbound::vless::{VlessUdpClient, VlessXudpClient};
 use crate::outbound::vmess::VmessUdpClient;

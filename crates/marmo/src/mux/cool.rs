@@ -17,14 +17,17 @@ use marmo_proto::mux::{
 };
 use marmo_transport::{BoxFuture, BoxStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
-use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::mux::{Frame, MuxReader, MuxWriter};
+use crate::mux::pool::{
+    Backpressure, SessionConnection, SessionDialer, SessionPool, SessionPoolConfig,
+};
+use crate::mux::{Frame, MuxReader, MuxWriter, invalid};
+use crate::outbound::datagram::BoxDatagram;
 
 /// Physical connections per outbound.
 const MAX_CONNECTIONS: usize = 4;
@@ -99,160 +102,51 @@ struct ConnectionState {
     closed: Arc<AtomicBool>,
 }
 
-/// A bounded pool of mux connections.
-pub(crate) struct MuxPool {
-    runtime: Handle,
-    token: CancellationToken,
+/// The Mux.Cool outbound pool.
+pub(crate) type MuxCoolPool = SessionPool<MuxCoolConnection>;
+
+/// Fixed Mux.Cool pool bounds.
+pub(crate) fn pool_config() -> SessionPoolConfig {
+    SessionPoolConfig {
+        max_connections: MAX_CONNECTIONS,
+        max_streams_per_connection: MAX_SESSIONS,
+        max_in_flight: MAX_CONNECTIONS * MAX_SESSIONS,
+        backpressure: Backpressure::Reject,
+    }
+}
+
+/// Adapts a protocol mux dialer to the session pool.
+pub(crate) struct MuxCoolSessionDialer {
     dialer: Arc<dyn MuxDialer>,
-    connections: tokio::sync::Mutex<Vec<Arc<MuxConnection>>>,
-    tasks: TaskTracker,
+    token: CancellationToken,
 }
 
-impl Drop for MuxPool {
-    fn drop(&mut self) {
-        self.token.cancel();
+impl MuxCoolSessionDialer {
+    pub(crate) fn new(dialer: Arc<dyn MuxDialer>, token: CancellationToken) -> Self {
+        Self { dialer, token }
     }
 }
 
-impl MuxPool {
-    /// Builds a pool; no connection is dialed until the first session.
-    pub(crate) fn new(
-        runtime: Handle, token: CancellationToken, dialer: Arc<dyn MuxDialer>,
-    ) -> Arc<Self> {
-        Arc::new(Self {
-            runtime,
-            token: token.child_token(),
-            dialer,
-            connections: tokio::sync::Mutex::new(Vec::new()),
-            tasks: TaskTracker::new(),
+impl SessionDialer<MuxCoolConnection> for MuxCoolSessionDialer {
+    fn dial(&self) -> BoxFuture<'_, io::Result<MuxCoolConnection>> {
+        Box::pin(async move {
+            let stream = self.dialer.dial().await?;
+            MuxCoolConnection::start(stream, self.token.clone(), self.dialer.handshake_len())
         })
     }
-
-    /// Spawns the supervisor that closes connections and drains tasks on
-    /// shutdown.
-    pub(crate) fn supervisor(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
-        let pool = Arc::clone(self);
-        self.runtime.spawn(async move {
-            pool.token.cancelled().await;
-            let connections = pool.connections.lock().await.clone();
-            for connection in &connections {
-                connection.close();
-            }
-            pool.tasks.close();
-            pool.tasks.wait().await;
-        })
-    }
-
-    /// Opens a TCP session over the pool.
-    pub(crate) async fn open_tcp(&self, target: &Endpoint) -> io::Result<BoxStream> {
-        for _ in 0..2 {
-            if self.token.is_cancelled() {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotConnected,
-                    "mux pool is shut down",
-                ));
-            }
-            let connection = self.connection().await?;
-            match connection.open_tcp(target).await {
-                Ok(stream) => return Ok(stream),
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock
-                            | io::ErrorKind::BrokenPipe
-                            | io::ErrorKind::NotConnected
-                    ) =>
-                {
-                    continue;
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "mux pool is full",
-        ))
-    }
-
-    /// Opens a UDP session over the pool.
-    pub(crate) async fn open_udp(&self, target: &Endpoint) -> io::Result<MuxDatagram> {
-        for _ in 0..2 {
-            if self.token.is_cancelled() {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotConnected,
-                    "mux pool is shut down",
-                ));
-            }
-            let connection = self.connection().await?;
-            match connection.open_udp(target).await {
-                Ok(datagram) => return Ok(datagram),
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock
-                            | io::ErrorKind::BrokenPipe
-                            | io::ErrorKind::NotConnected
-                    ) =>
-                {
-                    continue;
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "mux pool is full",
-        ))
-    }
-
-    async fn connection(&self) -> io::Result<Arc<MuxConnection>> {
-        if self.token.is_cancelled() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotConnected,
-                "mux pool is shut down",
-            ));
-        }
-        let mut connections = self.connections.lock().await;
-        connections.retain(|connection| !connection.is_closed());
-        if let Some(connection) = connections.iter().find(|connection| connection.accepting()) {
-            return Ok(Arc::clone(connection));
-        }
-        if connections.len() >= MAX_CONNECTIONS {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "mux connection limit reached",
-            ));
-        }
-        let stream = tokio::select! {
-            _ = self.token.cancelled() => {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotConnected,
-                    "mux pool is shut down",
-                ));
-            }
-            result = self.dialer.dial() => result?,
-        };
-        let connection = MuxConnection::start(
-            stream,
-            self.token.clone(),
-            self.tasks.clone(),
-            self.dialer.handshake_len(),
-        )?;
-        connections.push(Arc::clone(&connection));
-        Ok(connection)
-    }
 }
 
-struct MuxConnection {
+pub(crate) struct MuxCoolConnection {
     writer: mpsc::Sender<WriteCommand>,
     state: ConnectionState,
     next_id: AtomicU32,
     tracker: TaskTracker,
+    token: CancellationToken,
 }
 
 /// Removes a pre-inserted UDP session if the open future is cancelled.
 struct SessionOpenGuard<'a> {
-    connection: &'a MuxConnection,
+    connection: &'a MuxCoolConnection,
     id: u16,
     armed: bool,
 }
@@ -271,10 +165,8 @@ impl Drop for SessionOpenGuard<'_> {
     }
 }
 
-impl MuxConnection {
-    fn start(
-        stream: BoxStream, parent: CancellationToken, tracker: TaskTracker, handshake: usize,
-    ) -> io::Result<Arc<Self>> {
+impl MuxCoolConnection {
+    fn start(stream: BoxStream, parent: CancellationToken, handshake: usize) -> io::Result<Self> {
         let (read, write) = tokio::io::split(stream);
         let token = parent.child_token();
         let state = ConnectionState {
@@ -284,38 +176,35 @@ impl MuxConnection {
             closed: Arc::new(AtomicBool::new(false)),
         };
         let (writer, writer_rx) = mpsc::channel(QUEUE_WRITES);
+        let tracker = TaskTracker::new();
         tracker.spawn(writer_loop(write, writer_rx, token.clone()));
         tracker.spawn(driver(
             read,
             handshake,
             writer.clone(),
             state.clone(),
-            token,
+            token.clone(),
         ));
-        Ok(Arc::new(Self {
+        Ok(Self {
             writer,
             state,
             next_id: AtomicU32::new(1),
             tracker,
-        }))
+            token,
+        })
     }
 
-    fn is_closed(&self) -> bool {
+    fn closed(&self) -> bool {
         self.state.closed.load(Ordering::Acquire)
     }
 
-    fn accepting(&self) -> bool {
-        !self.is_closed()
-            && self.state.count.load(Ordering::Acquire) < MAX_SESSIONS
-            && self.next_id.load(Ordering::Acquire) <= u32::from(u16::MAX)
-    }
-
-    fn close(&self) {
+    fn shutdown(&self) {
         self.state.closed.store(true, Ordering::Release);
+        self.token.cancel();
     }
 
     fn allocate(&self) -> io::Result<u16> {
-        if self.is_closed() {
+        if self.closed() {
             return Err(io::Error::new(
                 io::ErrorKind::NotConnected,
                 "mux connection is closed",
@@ -420,6 +309,50 @@ impl MuxConnection {
 
     fn remove(&self, id: u16) {
         remove_session(&self.state.sessions, &self.state.count, id);
+    }
+}
+
+impl Drop for MuxCoolConnection {
+    fn drop(&mut self) {
+        self.shutdown();
+        self.tracker.close();
+    }
+}
+
+impl SessionConnection for MuxCoolConnection {
+    fn open_stream<'a>(
+        &'a self, target: Option<&'a Endpoint>,
+    ) -> BoxFuture<'a, io::Result<BoxStream>> {
+        Box::pin(async move {
+            let target = target.ok_or_else(|| invalid("Mux.Cool requires a target"))?;
+            self.open_tcp(target).await
+        })
+    }
+
+    fn open_datagram<'a>(
+        &'a self, target: Option<&'a Endpoint>,
+    ) -> BoxFuture<'a, io::Result<Option<BoxDatagram>>> {
+        Box::pin(async move {
+            let target = target.ok_or_else(|| invalid("Mux.Cool requires a target"))?;
+            let datagram = self.open_udp(target).await?;
+            Ok(Some(Box::new(datagram) as BoxDatagram))
+        })
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed()
+    }
+
+    fn close(&self) {
+        self.shutdown();
+    }
+
+    fn wait_closed(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.shutdown();
+            self.tracker.close();
+            self.tracker.wait().await;
+        })
     }
 }
 
@@ -709,6 +642,7 @@ async fn tcp_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::runtime::Handle;
 
     struct EchoDialer {
         dials: Arc<AtomicUsize>,
@@ -753,13 +687,17 @@ mod tests {
 
     fn pool(
         dials: Arc<AtomicUsize>,
-    ) -> (Arc<MuxPool>, CancellationToken, tokio::task::JoinHandle<()>) {
+    ) -> (
+        Arc<MuxCoolPool>,
+        CancellationToken,
+        tokio::task::JoinHandle<()>,
+    ) {
         let token = CancellationToken::new();
-        let pool = MuxPool::new(
-            Handle::current(),
-            token.clone(),
+        let dialer = Arc::new(MuxCoolSessionDialer::new(
             Arc::new(EchoDialer { dials }),
-        );
+            token.clone(),
+        ));
+        let pool = MuxCoolPool::new(Handle::current(), token.clone(), dialer, pool_config());
         let supervisor = pool.supervisor();
         (pool, token, supervisor)
     }
@@ -771,7 +709,7 @@ mod tests {
         let target = Endpoint::from_domain("example.com", 80).expect("target");
         let mut streams = Vec::new();
         for _ in 0..8 {
-            streams.push(pool.open_tcp(&target).await.expect("open"));
+            streams.push(pool.open_stream(Some(&target)).await.expect("open"));
         }
         for (index, mut stream) in streams.into_iter().enumerate() {
             let payload = format!("hello {index}");
@@ -795,7 +733,7 @@ mod tests {
         let target = Endpoint::from_domain("example.com", 80).expect("target");
         let mut streams = Vec::new();
         for _ in 0..=MAX_SESSIONS {
-            streams.push(pool.open_tcp(&target).await.expect("open"));
+            streams.push(pool.open_stream(Some(&target)).await.expect("open"));
         }
         assert_eq!(dials.load(Ordering::SeqCst), 2);
         drop(streams);
@@ -808,7 +746,11 @@ mod tests {
         let dials = Arc::new(AtomicUsize::new(0));
         let (pool, token, supervisor) = pool(Arc::clone(&dials));
         let target = Endpoint::from_domain("example.com", 53).expect("target");
-        let mut datagram = pool.open_udp(&target).await.expect("open");
+        let mut datagram = pool
+            .open_datagram(Some(&target))
+            .await
+            .expect("open")
+            .expect("datagram");
         datagram.send_to(&target, b"ping").await.expect("send");
         let mut buffer = [0_u8; 16];
         let (length, source) = datagram.recv_from(&mut buffer).await.expect("recv");

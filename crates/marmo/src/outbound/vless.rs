@@ -8,7 +8,7 @@ use marmo_proto::mux::{NETWORK_UDP, STATUS_END, STATUS_KEEP, STATUS_KEEPALIVE, S
 use marmo_proto::vless::{
     COMMAND_TCP, COMMAND_UDP, REQUEST_HEADER_MAX, Uuid, encode_mux_request, encode_request,
 };
-use marmo_transport::h2::{H2ClientConnection, H2ClientOptions};
+use marmo_transport::h2::H2ClientOptions;
 use marmo_transport::h3::H3ClientOptions;
 use marmo_transport::{BoxFuture, BoxStream, Layer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
@@ -19,11 +19,13 @@ use zeroize::Zeroizing;
 
 use crate::direct::Dialer;
 use crate::instance::OutboundTlsConfig;
+use crate::mux::cool::{
+    MuxCoolPool, MuxCoolSessionDialer, MuxDialer, pool_config as mux_pool_config,
+};
+use crate::mux::pool::SessionDialer;
 use crate::mux::{MuxReader, MuxWriter};
-use crate::outbound::h2::{H2Dialer, H2Pool, pool_config};
+use crate::outbound::h2::{H2Connection, H2Dialer, H2Pool, pool_config};
 use crate::outbound::h3::H3Runtime;
-use crate::outbound::mux::{MuxDialer, MuxPool};
-use crate::outbound::stream_pool::StreamDialer;
 use crate::vless::{ClientStream, UotReader, read_response_header, write_udp_frame};
 
 /// A VLESS outbound node.
@@ -38,7 +40,7 @@ pub(crate) struct VlessOutbound {
     pub(crate) h3_tls: Option<Arc<OutboundTlsConfig>>,
     pub(crate) h3_runtime: OnceLock<Arc<H3Runtime>>,
     pub(crate) h2_pool: OnceLock<Arc<H2Pool>>,
-    pub(crate) pool: OnceLock<Arc<MuxPool>>,
+    pub(crate) pool: OnceLock<Arc<MuxCoolPool>>,
     pub(crate) dialer: Dialer,
 }
 
@@ -54,7 +56,7 @@ impl crate::outbound::Outbound for VlessOutbound {
                         "VLESS mux pool is not started",
                     ));
                 };
-                let stream = pool.open_tcp(target).await?;
+                let stream = pool.open_stream(Some(target)).await?;
                 return Ok(crate::outbound::Connected::with_bound(stream, None));
             }
             let (mut stream, bound) = self.open_base().await?;
@@ -78,10 +80,13 @@ impl crate::outbound::Outbound for VlessOutbound {
                         "VLESS mux pool is not started",
                     ));
                 };
-                let datagram = pool.open_udp(target).await?;
-                return Ok(Some(
-                    Box::new(datagram) as crate::outbound::datagram::BoxDatagram
-                ));
+                let Some(datagram) = pool.open_datagram(Some(target)).await? else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "mux carrier has no datagram sessions",
+                    ));
+                };
+                return Ok(Some(datagram));
             }
             let h2_pool = self.h2_pool()?;
             let h3_runtime = self.h3_runtime()?;
@@ -141,7 +146,7 @@ impl crate::outbound::Outbound for VlessOutbound {
         if let Some(options) = self.h2.as_ref()
             && self.h2_pool.get().is_none()
         {
-            let dialer: Arc<dyn StreamDialer<H2ClientConnection>> = Arc::new(H2Dialer {
+            let dialer: Arc<dyn SessionDialer<H2Connection>> = Arc::new(H2Dialer {
                 server: self.server.clone(),
                 options: options.clone(),
                 layers: self.layers.clone(),
@@ -160,7 +165,8 @@ impl crate::outbound::Outbound for VlessOutbound {
                 h2_pool: self.h2_pool.get().cloned(),
                 dialer: self.dialer.clone(),
             });
-            let pool = MuxPool::new(runtime.clone(), token.clone(), dialer);
+            let dialer = Arc::new(MuxCoolSessionDialer::new(dialer, token.clone()));
+            let pool = MuxCoolPool::new(runtime.clone(), token.clone(), dialer, mux_pool_config());
             tasks.push(pool.supervisor());
             let _ = self.pool.set(pool);
         }
@@ -439,7 +445,7 @@ async fn dial_base(
         return Ok((runtime.open().await?, None));
     }
     if let Some(pool) = h2_pool {
-        return Ok((pool.open().await?, None));
+        return Ok((pool.open_stream(None).await?, None));
     }
     open_stream(dialer, server, layers).await
 }
