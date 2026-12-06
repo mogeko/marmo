@@ -91,6 +91,16 @@ exact pacing parity is P3-9.
 | Queued UDP packets | 16 per session |
 | TCP streams | 64 per connection plus the instance budget |
 
+## Outbound pooling
+
+A Hysteria2 outbound uses one `SessionPool<Arc<Hysteria2Connection>>`
+(ADR-0046). `mux.mode = "off"` keeps one authenticated connection; `auto` or
+`transport` allows up to four. Each connection performs HTTP/3 authentication
+and owns its UDP session namespace, H3 guard, and dispatcher. Selection is
+least-loaded; the pool allows 64 sessions per connection and 256 in flight. A
+server that disables UDP returns `Unsupported` without discarding the
+authenticated carrier.
+
 ## Masquerade
 
 P3-4 supports an inline static response:

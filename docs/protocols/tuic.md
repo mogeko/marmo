@@ -131,6 +131,15 @@ not send `Authenticate` is closed after `auth_timeout_s` (default 3 s). A wrong
 token or unknown UUID closes the connection; the client sees the QUIC close
 rather than a protocol error.
 
+## Outbound pooling
+
+A TUIC outbound uses one `SessionPool<Arc<TuicConnection>>` (ADR-0046):
+`mux.mode = "off"` keeps one authenticated connection; `auto` or `transport`
+allows up to four. Each connection authenticates independently and owns its
+own UDP association namespace, heartbeat, and reply dispatcher. Selection is
+least-loaded; the pool allows 64 sessions per connection and 256 in flight.
+`udp_relay_mode` still selects native or quic UDP carriage.
+
 ## Interop
 
 Loopback tests cover TCP, native UDP, quic-mode UDP, fragmentation, full-cone

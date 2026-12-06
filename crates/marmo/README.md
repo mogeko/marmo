@@ -26,7 +26,9 @@ declares API stability.
   `mode: "transport"` uses the HTTP/2 pool. HTTP/2 connections also carry many
   streams per connection and are pooled for both protocols (ADR-0031,
   ADR-0044). TUIC supports TCP, native QUIC datagram UDP, and quic-mode
-  stream UDP (ADR-0036). Hysteria2 supports HTTP/3 authentication, TCP, UDP,
+  stream UDP, with a bounded four-connection pool when `mux.mode` is `auto` or
+  `transport` (ADR-0036, ADR-0046). Hysteria2 supports HTTP/3 authentication,
+  TCP, UDP,
   static-string masquerade, and a bounded Brutal-compatible controller
   (ADR-0037).
 - **Routing:** exact, suffix, keyword, and injected domain sets; IP CIDR and

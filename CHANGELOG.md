@@ -5,6 +5,10 @@ API stability; APIs and behavior may change between minor releases.
 
 ## Unreleased
 
+- Add bounded QUIC connection pooling for TUIC and Hysteria2 outbounds
+  (ADR-0046): `mux.mode = "auto"` or `"transport"` enables up to four
+  authenticated connections per outbound with least-loaded selection,
+  per-connection authentication and UDP namespaces, and connection counters.
 - **Breaking:** schema version 3 replaces the outbound `mux` and `xudp`
   booleans with the `mux` object from ADR-0044. `mux.mode = "protocol"` is the
   Mux.Cool pool, `mux.mode = "transport"` selects the HTTP/2 pool, and
