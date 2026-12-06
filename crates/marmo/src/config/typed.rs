@@ -505,6 +505,8 @@ pub enum Outbound {
         congestion: Hysteria2Congestion,
         /// Bandwidth policy in bytes per second.
         bandwidth: Bandwidth,
+        /// Connection pooling.
+        mux: Mux,
     },
     /// VLESS.
     Vless {
@@ -609,6 +611,7 @@ impl Outbound {
                 })?,
                 congestion: raw.congestion.unwrap_or_default(),
                 bandwidth: raw.bandwidth.unwrap_or_default(),
+                mux: crate::validate::resolve_quic_mux(raw.mux, index)?,
             }),
             RawOutboundProtocol::Tuic => Ok(Self::Tuic {
                 tag: raw.tag.clone(),
@@ -708,12 +711,14 @@ impl Outbound {
                 tls,
                 congestion,
                 bandwidth,
+                mux,
             } => {
                 let mut raw = Self::server_raw(tag, RawOutboundProtocol::Hysteria2, server);
                 raw.password = Some(password.expose().to_owned());
                 raw.tls = Some(tls.clone());
                 raw.congestion = Some(*congestion);
                 raw.bandwidth = Some(*bandwidth);
+                raw.mux = Some(*mux);
                 raw
             }
             Self::Tuic {

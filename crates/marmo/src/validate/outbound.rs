@@ -343,7 +343,6 @@ pub(super) fn validate_hysteria2(outbound: &RawOutbound, index: usize) -> Result
     if outbound.method.is_some()
         || outbound.uuid.is_some()
         || outbound.transport.is_some()
-        || outbound.mux.is_some()
         || outbound.security.is_some()
         || outbound.udp.is_some()
         || outbound.masquerade.is_some()
@@ -354,7 +353,7 @@ pub(super) fn validate_hysteria2(outbound: &RawOutbound, index: usize) -> Result
     {
         return Err(fail(
             format!("outbounds[{index}]"),
-            "hysteria2 does not take method, uuid, transport, mux, security, udp, masquerade, auth_timeout_s, heartbeat_s, congestion_control, or udp_relay_mode",
+            "hysteria2 does not take method, uuid, transport, security, udp, masquerade, auth_timeout_s, heartbeat_s, congestion_control, or udp_relay_mode",
         ));
     }
     let server_text = outbound.server.as_deref().ok_or_else(|| {
@@ -405,6 +404,7 @@ pub(super) fn validate_hysteria2(outbound: &RawOutbound, index: usize) -> Result
             "brutal requires a positive up_bps or down_bps",
         ));
     }
+    resolve_quic_mux(outbound.mux, index)?;
     Ok(())
 }
 

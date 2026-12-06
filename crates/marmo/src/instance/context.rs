@@ -464,6 +464,7 @@ pub(crate) enum OutboundConfig {
         tls: OutboundTlsConfig,
         congestion: QuicCongestion,
         bandwidth: Bandwidth,
+        mux: Mux,
     },
     Vless {
         server: Endpoint,
@@ -624,14 +625,16 @@ impl OutboundSpec {
                 tls,
                 congestion,
                 bandwidth,
+                mux,
             } => Arc::new(outbound::hysteria2::Hysteria2Outbound {
                 server,
                 password,
                 tls,
                 congestion,
                 bandwidth,
+                mux,
                 dialer: dialer.clone(),
-                runtime: OnceLock::new(),
+                pool: OnceLock::new(),
             }),
             OutboundConfig::Vless {
                 server,

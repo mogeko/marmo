@@ -516,6 +516,7 @@ impl InstanceBuilder {
                     tls,
                     congestion,
                     bandwidth,
+                    mux,
                     ..
                 } => OutboundConfig::Hysteria2 {
                     server: server.clone(),
@@ -523,6 +524,7 @@ impl InstanceBuilder {
                     tls: outbound_tls_config(tls, server, tag, Some("h3"), None)?,
                     congestion: hysteria2_congestion(*congestion),
                     bandwidth: *bandwidth,
+                    mux: *mux,
                 },
                 ConfigOutbound::Vless {
                     server,
