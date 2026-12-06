@@ -699,7 +699,9 @@ and interop suite. `Future` means it is not part of the current release.
 gRPC; XHTTP pooling is P3-17 and TUIC/Hysteria2 pooling is P3-8. `protocol`
 and `udp: "xudp"` are rejected over XHTTP. Because HTTP/2 and gRPC are
 multiplexed transports, `off` still uses their pool while `transport` makes
-the reuse explicit.
+the reuse explicit. P3-8 is proposed in
+[ADR-0046](decisions/0046-quic-pooling.md): it extends the same `SessionPool`
+to TUIC and Hysteria2; it is not implemented yet.
 
 The QUIC endpoint, stream, and datagram adapter is implemented and tested
 (ADR-0035). TUIC v5 uses it for TCP, native UDP, and quic-mode UDP (ADR-0036);

@@ -69,6 +69,7 @@ ADR-0017 onward.
 | [0043](0043-unified-mux.md) | Connection and session model for multiplexing | Accepted (2026-12-06) | connection plane; carrier contract; one pool and session budget; architecture rewrite |
 | [0044](0044-mux-config.md) | Mux and UDP configuration | Accepted (2026-12-06) | two-axis `mux` object; `xudp` becomes UDP carriage; no booleans; schema 3 |
 | [0045](0045-schema-versioning.md) | Schema revision policy | Accepted (2026-12-06) | single monotonic revision; 3 now; one accepted revision; freeze at the stability milestone |
+| [0046](0046-quic-pooling.md) | QUIC connection pooling | Proposed | four-connection pool; 64 sessions per connection; least-loaded; `mux.mode` for TUIC/Hysteria2 |
 
 ADR-0001, 0003, 0007, 0010, 0013, and 0014 are superseded. ADR-0009 is
 superseded only in its license half; its clean-room protocol rule remains in

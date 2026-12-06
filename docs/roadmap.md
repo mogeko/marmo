@@ -92,7 +92,7 @@ follow-ups and are not gate items.
 | P3-5 | gRPC transport | Done | P2-4 | H2 framing without `tonic`, `application/grpc`, `Hunk` payloads, trailers, gun mode, VLESS/VMess interop (ADR-0038) | 1–2 d |
 | P3-6 | XHTTP stream-one transport | Done | P2-4 | `transport.network = "xhttp"`, stream-one over TLS + h2, reference interop, bounded bodies (ADR-0039) | 3–4 d |
 | P3-7 | TUIC multi-user inbound | Planned | P3-3 | Bounded user table, duplicate-UUID rejection, per-user secret zeroization, constant-time token checks, multi-user auth tests | 1 d |
-| P3-8 | QUIC connection pooling | Planned | P3-2, P3-3 | Bounded physical connections per outbound, per-connection auth and UDP association namespaces, least-loaded selection, reconnect/failover, pool metrics | 2–3 d |
+| P3-8 | QUIC connection pooling | Planned (ADR-0046 Proposed) | P3-2, P3-3 | Bounded physical connections per outbound, per-connection auth and UDP association namespaces, least-loaded selection, reconnect/failover, pool metrics | 2–3 d |
 | P3-9 | Hysteria2 Brutal pacing parity | Planned | P3-4 | Match quic-go window multiplier, pacer, and loss compensation, or record why the bounded approximation is sufficient | 1–2 d |
 | P3-10 | Hysteria2 Salamander obfuscation | Planned | P3-4 | BLAKE2b-256 key/salt packet wrapper, bounded buffers, reference interop | 1–2 d |
 | P3-11 | Hysteria2 multi-user authentication | Planned | P3-4 | Bounded user table, auth IDs, duplicate rejection, secret zeroization, multi-user tests | 1 d |
