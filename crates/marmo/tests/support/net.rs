@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
-use tokio::time::timeout;
+use tokio::time::timeout_at;
 
 use marmo_transport::quic::{QuicClientEndpoint, QuicClientOptions};
 
@@ -32,8 +32,9 @@ pub async fn wait_for_tcp(address: SocketAddr) {
 
 /// Waits until a QUIC reference completes a loopback handshake.
 pub async fn wait_for_quic(address: SocketAddr, alpn: &[String]) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let mut last_error = None;
-    for _ in 0..100 {
+    while tokio::time::Instant::now() < deadline {
         let endpoint = QuicClientEndpoint::bind(
             SocketAddr::from(([127, 0, 0, 1], 0)),
             QuicClientOptions {
@@ -49,7 +50,7 @@ pub async fn wait_for_quic(address: SocketAddr, alpn: &[String]) {
             },
         )
         .expect("ready endpoint");
-        match timeout(Duration::from_secs(1), endpoint.connect(address)).await {
+        match timeout_at(deadline, endpoint.connect(address)).await {
             Ok(Ok(connection)) => {
                 connection.close(0, b"ready");
                 endpoint.close();
