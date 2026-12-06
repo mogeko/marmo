@@ -67,7 +67,16 @@ pub(crate) enum Backpressure {
     Reject,
 }
 
-/// Fixed pool bounds and backpressure policy.
+/// How the pool chooses a connection for a new session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Selection {
+    /// Rotate through connections. Used by HTTP/2 and Mux.Cool.
+    RoundRobin,
+    /// Prefer the connection with the most free session permits.
+    LeastLoaded,
+}
+
+/// Fixed pool bounds and policy.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SessionPoolConfig {
     /// Physical connections per outbound.
@@ -78,6 +87,8 @@ pub(crate) struct SessionPoolConfig {
     pub(crate) max_in_flight: usize,
     /// Behavior at a limit.
     pub(crate) backpressure: Backpressure,
+    /// Connection selection strategy.
+    pub(crate) selection: Selection,
 }
 
 struct Slot<C> {
@@ -300,17 +311,38 @@ impl<C: SessionConnection> SessionPool<C> {
             return None;
         }
         let start = self.cursor.fetch_add(1, Ordering::Relaxed) % slots.len();
-        for offset in 0..slots.len() {
-            let slot = &slots[(start + offset) % slots.len()];
-            if slot.closed.load(Ordering::Acquire) || slot.connection.is_closed() {
-                slot.closed.store(true, Ordering::Release);
-                continue;
+        match self.config.selection {
+            Selection::RoundRobin => {
+                for offset in 0..slots.len() {
+                    let slot = &slots[(start + offset) % slots.len()];
+                    if slot.closed.load(Ordering::Acquire) || slot.connection.is_closed() {
+                        slot.closed.store(true, Ordering::Release);
+                        continue;
+                    }
+                    if let Ok(permit) = slot.streams.clone().try_acquire_owned() {
+                        return Some((Arc::clone(slot), permit));
+                    }
+                }
+                None
             }
-            if let Ok(permit) = slot.streams.clone().try_acquire_owned() {
-                return Some((Arc::clone(slot), permit));
+            Selection::LeastLoaded => {
+                let mut best = None;
+                for offset in 0..slots.len() {
+                    let slot = &slots[(start + offset) % slots.len()];
+                    if slot.closed.load(Ordering::Acquire) || slot.connection.is_closed() {
+                        slot.closed.store(true, Ordering::Release);
+                        continue;
+                    }
+                    let free = slot.streams.available_permits();
+                    if free > 0 && best.is_none_or(|(best_free, _)| free > best_free) {
+                        best = Some((free, slot));
+                    }
+                }
+                let (_, slot) = best?;
+                let permit = slot.streams.clone().try_acquire_owned().ok()?;
+                Some((Arc::clone(slot), permit))
             }
         }
-        None
     }
 
     fn prune(&self) {
@@ -494,6 +526,7 @@ mod tests {
             max_streams_per_connection: streams,
             max_in_flight: connections * streams,
             backpressure: Backpressure::Wait,
+            selection: Selection::RoundRobin,
         }
     }
 
@@ -506,6 +539,76 @@ mod tests {
             dialer as Arc<dyn SessionDialer<MockConnection>>,
             config,
         )
+    }
+
+    struct CountingConnection {
+        opens: Arc<AtomicUsize>,
+    }
+
+    impl SessionConnection for CountingConnection {
+        fn open_stream<'a>(
+            &'a self, _target: Option<&'a Endpoint>,
+        ) -> BoxFuture<'a, io::Result<BoxStream>> {
+            self.opens.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                let (stream, _peer) = tokio::io::duplex(64);
+                Ok(Box::new(stream) as BoxStream)
+            })
+        }
+    }
+
+    struct CountingDialer {
+        counters: Arc<Mutex<Vec<Arc<AtomicUsize>>>>,
+    }
+
+    impl SessionDialer<CountingConnection> for CountingDialer {
+        fn dial(&self) -> BoxFuture<'_, io::Result<CountingConnection>> {
+            let opens = Arc::new(AtomicUsize::new(0));
+            self.counters
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(Arc::clone(&opens));
+            Box::pin(async move { Ok(CountingConnection { opens }) })
+        }
+    }
+
+    #[tokio::test]
+    async fn least_loaded_prefers_the_connection_with_more_capacity() {
+        let counters = Arc::new(Mutex::new(Vec::new()));
+        let dialer = Arc::new(CountingDialer {
+            counters: Arc::clone(&counters),
+        });
+        let mut cfg = config(2, 3);
+        cfg.selection = Selection::LeastLoaded;
+        let pool = SessionPool::new(
+            Handle::current(),
+            CancellationToken::new(),
+            dialer as Arc<dyn SessionDialer<CountingConnection>>,
+            cfg,
+        );
+
+        let mut streams = Vec::new();
+        for _ in 0..4 {
+            streams.push(pool.open_stream(None).await.expect("open"));
+        }
+        {
+            let counters = counters
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert_eq!(counters.len(), 2);
+            assert_eq!(counters[0].load(Ordering::SeqCst), 3);
+            assert_eq!(counters[1].load(Ordering::SeqCst), 1);
+        }
+
+        // Free one slot on the full connection; the fifth open must prefer the
+        // other connection, which has more free session permits.
+        drop(streams.remove(0));
+        let _fifth = pool.open_stream(None).await.expect("open");
+        let counters = counters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(counters[0].load(Ordering::SeqCst), 3);
+        assert_eq!(counters[1].load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
