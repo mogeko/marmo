@@ -108,9 +108,14 @@ async fn tcp_round_trip(tls: bool, transport: &str, security: &str, mux: bool) {
     let proxy_instance = MarmoInstance::start(&proxy).await;
     let proxy_address = proxy_instance.address();
 
+    let mux = if mux {
+        r#""mux": { "mode": "protocol" }, "#
+    } else {
+        ""
+    };
     let outbound = vmess_outbound(proxy_address, tls, transport).replace(
         r#""uuid": "#,
-        &format!(r#""security": "{security}", "mux": {mux}, "uuid": "#),
+        &format!(r#""security": "{security}", {mux}"uuid": "#),
     );
     let front = format!(
         r#"{{
@@ -444,7 +449,7 @@ async fn relays_through_vmess_udp_mux() {
     let proxy_instance = MarmoInstance::start(&proxy).await;
     let proxy_address = proxy_instance.address();
     let outbound = vmess_outbound(proxy_address, false, "tcp")
-        .replace(r#""uuid": "#, r#""mux": true, "uuid": "#);
+        .replace(r#""uuid": "#, r#""mux": { "mode": "protocol" }, "uuid": "#);
     let front = format!(
         r#"{{
           "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},

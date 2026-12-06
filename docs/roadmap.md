@@ -71,9 +71,11 @@ are complete.
 | P2-12 | Root-level HTTP/2 multiplexing and pooling | Done | P2-4 | Multiple streams per connection, 4/16/64 pool bounds, inbound stream budget, tests (ADR-0031) |
 | P2-13 | Fixture parity for all codecs | Done | P1-5, P2-1..P2-4 | Golden fixtures per codec, Mux fuzz target in the CI smoke, provenance, differential interop records |
 | P2-14 | Client-side Mux.Cool pooling (VMess/VLESS) | Done | P2-1, P2-7 | Pool bounds, TCP/UDP/mixed, Xray interop |
+| P2-15 | Unified connection plane and mux/UDP configuration | Done | P2-12, P2-14 | `SessionPool`; shared session budget; `mux` object; schema revision 3 (ADR-0043, ADR-0044, ADR-0045) |
 
 **Phase 2 gate:** every item is complete. VMess landed under ADR-0025, DNS
-under ADR-0030, and root HTTP/2 multiplexing/pooling under ADR-0031.
+under ADR-0030, root HTTP/2 multiplexing/pooling under ADR-0031, and the
+connection plane and `mux` configuration under ADR-0043/ADR-0044.
 
 ## Phase 3 — QUIC, TUIC, Hysteria2, gRPC, XHTTP
 
@@ -148,14 +150,15 @@ controller trait, or the design needs an ADR before implementation.
 
 **Status: not started.** Windows is already a CI target; this phase is about
 packet-level ingress, platform behavior, HTTP/1 framing hardening, and the
-production-readiness review; an external audit is optional under the current 0.x policy.
+production-readiness review; an external audit is optional under the current
+pre-stability policy.
 
 | ID | Item | Status | Depends on | Exit criteria | Estimate |
 | --- | --- | --- | --- | --- | --- |
 | P4-1 | TUN inbound | Planned | P1-2, P2-9 | Bounded packet queues, Linux/macOS loopback, no stream reshaping | 5–8 d |
 | P4-2 | Transparent proxying (`iptables`/TPROXY) | Planned | P4-1 | Linux-only, documented privileges, routing tests | 3–5 d |
 | P4-3 | Platform hardening | Planned | P2-10, P4-1 | Windows/macOS/Linux behavior documented and tested | 2–3 d |
-| P4-4 | Production-readiness review | Planned | P2, P3, P4-1 | Close critical/high findings; external audit only if required for 1.0 or an embedder | — |
+| P4-4 | Production-readiness review | Planned | P2, P3, P4-1 | Close critical/high findings; external audit only if required for the project's stability commitment or an embedder | — |
 | P4-5 | Production-readiness claim | Planned | P4-4 | Review findings closed; no open critical/high risks | — |
 | P4-6 | HTTP/1 message framing and safe pipelining | Planned | P1-4, ADR-0034 | Content-Length/chunked/trailers, per-request routing, bounding and smuggling tests, fuzz | 2–4 d |
 
@@ -213,9 +216,9 @@ P1 core (net, config, relay, limits)
    congestion parity, obfuscation, multi-user authentication, and an injected
    masquerade provider.
 6. Phase 4 TUN/transparent depends on routing and platform work; production-readiness review
-   is last; an external audit is optional under the current 0.x policy.
+   is last; an external audit is optional under the current pre-stability policy.
 
-## Post-1.0 backlog
+## Future backlog
 
 These are documented capabilities that are not part of the Phase 0-4 exit
 criteria. They are tracked here so they do not disappear from the docs.

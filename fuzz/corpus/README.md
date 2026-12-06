@@ -23,7 +23,9 @@ timestamps, or shared with the golden fixtures under
 | `sniff` | `tls-sni`, `http-host`, `h2-authority` | Spec-derived synthetic prefixes |
 
 None is a capture of real traffic. libFuzzer may write minimised inputs into a
-corpus directory during a run; do not commit those.
+corpus directory during a run. `fuzz/.gitignore` ignores the 40-character
+SHA-1 names it generates; curated seeds use descriptive names and remain
+tracked. Do not commit generated inputs.
 
 The differential interop records live in
 [`../../docs/protocols/interop.md`](../../docs/protocols/interop.md).

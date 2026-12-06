@@ -14,7 +14,7 @@ use marmo_proto::tuic::{
 };
 use marmo_transport::quic::{QuicConnection, QuicRecvStream, QuicStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
@@ -95,7 +95,7 @@ pub(crate) async fn serve_connection(
             _ = token.cancelled() => break,
             stream = connection.accept_bi() => {
                 let Ok(stream) = stream else { break };
-                let Some(permit) = context.supervisor.try_acquire_stream() else {
+                let Some(permit) = context.supervisor.try_acquire_session() else {
                     context.metrics.record(MetricEvent::TuicStreamRejected);
                     continue;
                 };
@@ -356,11 +356,14 @@ async fn read_packet_stream(
     Ok(Some((header, payload)))
 }
 
-type AssociationSender = mpsc::Sender<(Endpoint, Vec<u8>)>;
+struct Association {
+    sender: mpsc::Sender<(Endpoint, Vec<u8>)>,
+    _permit: OwnedSemaphorePermit,
+}
 
 #[derive(Default)]
 struct ConnectionState {
-    associations: Mutex<HashMap<u16, AssociationSender>>,
+    associations: Mutex<HashMap<u16, Association>>,
     reassemblies: Mutex<HashMap<(u16, u16), Reassembly>>,
 }
 
@@ -404,7 +407,9 @@ impl ConnectionState {
                 .associations
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            associations.get(&association).cloned()
+            associations
+                .get(&association)
+                .map(|entry| entry.sender.clone())
         };
         if let Some(sender) = sender {
             let _ = sender.try_send((target, payload));
@@ -438,6 +443,9 @@ impl ConnectionState {
         let Some(datagram) = datagram else {
             return;
         };
+        let Some(permit) = context.supervisor.try_acquire_session() else {
+            return;
+        };
         let (sender, receiver) = mpsc::channel(ASSOCIATION_QUEUE);
         {
             let mut associations = self
@@ -447,7 +455,13 @@ impl ConnectionState {
             if associations.len() >= MAX_ASSOCIATIONS {
                 return;
             }
-            associations.insert(association, sender.clone());
+            associations.insert(
+                association,
+                Association {
+                    sender: sender.clone(),
+                    _permit: permit,
+                },
+            );
         }
         context.metrics.record(MetricEvent::TuicAssociationOpened);
         let connection = connection.clone();

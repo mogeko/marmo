@@ -48,7 +48,7 @@ tag runs the `Release` workflow.
   off by default, and the default workspace suite runs without it. Other
   features are limited to test/bench support.
 - Errors are `thiserror` enums, `#[non_exhaustive]`; `anyhow` stays in examples
-  and tests. Config is schema version 2; TLS credentials are inline PEM
+  and tests. Config is schema version 3; TLS credentials are inline PEM
   (ADR-0023).
 - Every `marmo-proto` decoder has a fuzz target. Wire-format fixtures cover
   the encoder-backed codecs, including the HTTP/1 request and CONNECT response

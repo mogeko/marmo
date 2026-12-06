@@ -71,7 +71,7 @@ pub(crate) async fn serve(
             Err(H2Error::Protocol) => continue,
             Err(_) => break,
         };
-        let Some(permit) = context.supervisor.try_acquire_stream() else {
+        let Some(permit) = context.supervisor.try_acquire_session() else {
             context.metrics.record(MetricEvent::H2StreamRejected);
             drop(stream);
             continue;

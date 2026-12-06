@@ -262,3 +262,10 @@ Follow-up:
 - [ ] Include stream-up or packet-up in P3-6 instead of deferring them.
 - [ ] Use a separate HTTP client or `hyper` instead of the H2 adapter.
 - [ ] Reject the transport.
+
+## Amendment (2026-12-06)
+
+The phrases "pre-1.0" and "post-1.0" in this record are shorthand for the
+period before and after the first stability commitment. They do not define
+`1.0` as that milestone: its release number is not fixed and may be `0.1.0`,
+`1.0`, or another number. See ADR-0045.

@@ -143,7 +143,7 @@ Details and known TLS caveats are in [`trojan.md`](trojan.md).
 - Xray-core 26.11.9:
   - Xray client with mux enabled -> marmo VLESS inbound: TCP and UDP passed over
     TLS with a pinned test certificate;
-  - marmo VLESS outbound with `mux: true` -> Xray VLESS inbound: TCP and UDP
+  - marmo VLESS outbound with `mux.mode = "protocol"` -> Xray VLESS inbound: TCP and UDP
     passed;
   - TCP and UDP/XUDP passed in both directions over TLS, WebSocket, and HTTP/2.
 - V2Ray 5.53: HTTP/2 `PUT` client and server paths passed. V2Ray requires the
@@ -157,7 +157,7 @@ Details are in [`vless.md`](vless.md).
 ## VMess
 
 - Xray-core 26.11.9, both directions:
-  - marmo outbound -> Xray: TCP and WebSocket, with and without `mux: true`;
+  - marmo outbound -> Xray: TCP and WebSocket, with and without `mux.mode = "protocol"`;
   - Xray -> marmo inbound: TCP and UDP, with mux disabled and enabled.
 - The mux-enabled client exercised XUDP session `0`.
 - AES-128-GCM and ChaCha20-Poly1305 body ciphers were exercised by the local
@@ -300,7 +300,7 @@ Mux.Cool was checked through both carriers:
 
 - Xray mux client -> marmo VLESS/VMess inbound: concurrent TCP and UDP sessions
   on one physical stream passed;
-- marmo VLESS/VMess outbound with `mux: true` -> Xray: TCP and UDP sessions
+- marmo VLESS/VMess outbound with `mux.mode = "protocol"` -> Xray: TCP and UDP sessions
   passed, including the XUDP session-`0` path.
 
 The shared codec is documented in [`vless.md`](vless.md) and

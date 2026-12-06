@@ -14,7 +14,8 @@ resolved against a local Xray 26.11.9 peer and is marked "observed" below.
   (`0x01`), None (`0x05`), and Zero (`0x06`) are rejected with typed errors.
 - TCP (`0x01`), direct UDP (`0x02`), and Mux.Cool (`0x03`) request commands. The
   inbound terminates Mux.Cool TCP and UDP sessions; the outbound uses direct
-  UDP by default and `mux: true` for client-side pooling (ADR-0027).
+  UDP by default and `mux.mode = "protocol"` for client-side pooling
+  (ADR-0027, ADR-0044).
 - Transports: TCP, TLS 1.3, WebSocket, HTTP/2, and gRPC through the ADR-0016
   `transport` object. The inbound requires TLS for ws/h2/grpc; plain TCP is
   allowed. One HTTP/2 connection carries many VMess streams: the inbound
@@ -199,10 +200,11 @@ on Keep; replies carry the source address.
 
 - Legacy MD5/CFB, body None/Zero, and the authenticated-length option are not
   implemented.
-- Client-side Mux.Cool pooling is opt-in with `mux: true`; the pool reuses up
-  to four physical connections and 128 sessions per connection. Over HTTP/2
-  each mux physical connection is one pooled HTTP/2 stream; over TCP/WS the
-  outbound otherwise opens one connection per stream or UDP association.
+- Client-side Mux.Cool pooling is opt-in with `mux.mode = "protocol"`; the
+  pool reuses up to four physical connections and 128 sessions per connection.
+  Over HTTP/2 each mux physical connection is one pooled HTTP/2 stream; over
+  TCP/WS the outbound otherwise opens one connection per stream or UDP
+  association.
 - HTTP/2 outbound pooling is fixed at four connections, 16 streams per
   connection, and 64 streams in flight. There is no idle-close timer; a
   connection error fails every stream on that connection, and the next dial
@@ -244,8 +246,8 @@ on Keep; replies carry the source address.
 }
 ```
 
-Add `"mux": true` to the VMess outbound to multiplex TCP and UDP sessions over
-a bounded pool of up to four physical connections.
+Add `"mux": { "mode": "protocol" }` to the VMess outbound to multiplex TCP and
+UDP sessions over a bounded pool of up to four physical connections.
 
 ## Tests
 
@@ -262,7 +264,7 @@ a bounded pool of up to four physical connections.
 - Integration: four SOCKS5 clients through a VMess HTTP/2 outbound share one
   accepted TCP connection at the HTTP/2 peer.
 - Reference interop with Xray 26.11.9: marmo outbound to Xray over TCP and
-  WebSocket (TCP and UDP), with and without `mux: true`; Xray to marmo inbound
+  WebSocket (TCP and UDP), with and without protocol mux; Xray to marmo inbound
   over TCP (TCP and UDP), with mux disabled and enabled. The mux-enabled client
   exercised XUDP session `0`. The ignored harness is
   `crates/marmo/tests/interop/vmess.rs`.

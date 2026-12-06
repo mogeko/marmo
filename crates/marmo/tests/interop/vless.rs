@@ -163,7 +163,7 @@ fn marmo_mux_outbound(server: SocketAddr) -> String {
   "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
   "inbounds": [{{ "tag": "socks", "protocol": "socks5", "listen": "127.0.0.1:0" }}],
   "outbounds": [{{ "tag": "vl", "protocol": "vless", "server": "{server}",
-    "uuid": "{UUID}", "mux": true }}],
+    "uuid": "{UUID}", "mux": {{ "mode": "protocol" }} }}],
   "route": {{ "final": "vl" }}
 }}"#
     )
@@ -199,7 +199,7 @@ fn marmo_xudp_outbound(server: SocketAddr) -> String {
   "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
   "inbounds": [{{ "tag": "socks", "protocol": "socks5", "listen": "127.0.0.1:0" }}],
   "outbounds": [{{ "tag": "vl", "protocol": "vless", "server": "{server}",
-    "uuid": "{UUID}", "xudp": true }}],
+    "uuid": "{UUID}", "mux": {{ "mode": "off", "udp": "xudp" }} }}],
   "route": {{ "final": "vl" }}
 }}"#
     )
@@ -358,7 +358,8 @@ fn marmo_xhttp_outbound(server: SocketAddr) -> String {
   "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
   "inbounds": [{{ "tag": "socks", "protocol": "socks5", "listen": "127.0.0.1:0" }}],
   "outbounds": [{{ "tag": "vl", "protocol": "vless", "server": "{server}",
-    "uuid": "{UUID}", "tls": {{ "insecure": true }}, "xudp": true,
+    "uuid": "{UUID}", "tls": {{ "insecure": true }},
+    "mux": {{ "mode": "off", "udp": "stream" }},
     "transport": {{ "network": "xhttp", "path": "/xhttp" }} }}],
   "route": {{ "final": "vl" }}
 }}"#
@@ -439,7 +440,7 @@ fn marmo_xhttp_h3_outbound(server: SocketAddr) -> String {
   "inbounds": [{{ "tag": "socks", "protocol": "socks5", "listen": "127.0.0.1:0" }}],
   "outbounds": [{{ "tag": "vl", "protocol": "vless", "server": "{server}",
     "uuid": "{UUID}", "tls": {{ "insecure": true, "alpn": ["h3"],
-    "required_alpn": "h3" }}, "xudp": true,
+    "required_alpn": "h3" }}, "mux": {{ "mode": "off", "udp": "stream" }},
     "transport": {{ "network": "xhttp", "path": "/xhttp" }} }}],
   "route": {{ "final": "vl" }}
 }}"#

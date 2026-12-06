@@ -1,22 +1,25 @@
-name: Dependencies
+name: Dependencies Audit
 
 on:
   pull_request:
     paths:
+      - .github/workflows/audit.yml
+      - "crates/*/Cargo.toml"
       - .deny.toml
       - Cargo.lock
       - Cargo.toml
-      - "crates/*/Cargo.toml"
-      - .github/workflows/audit.yml
   push:
     branches: [master]
     paths:
+      - .github/workflows/audit.yml
+      - "crates/*/Cargo.toml"
       - .deny.toml
       - Cargo.lock
       - Cargo.toml
-      - "crates/*/Cargo.toml"
-      - .github/workflows/audit.yml
   workflow_dispatch:
+  schedule:
+    # Runs at 03:17 UTC every Monday
+    - cron: "17 3 * * 1"
 
 permissions:
   contents: read

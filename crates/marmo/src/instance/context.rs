@@ -27,7 +27,7 @@ use zeroize::Zeroize;
 
 use super::error::{BindError, BuildError};
 use crate::config::{
-    Bandwidth, CongestionControl, HealthCheck, Hysteria2Congestion, Masquerade, SecretString,
+    Bandwidth, CongestionControl, HealthCheck, Hysteria2Congestion, Masquerade, Mux, SecretString,
     Strategy, StreamNetwork, StreamTransport, UdpRelayMode, XhttpMode as ConfigXhttpMode,
 };
 use crate::direct::Dialer;
@@ -468,8 +468,7 @@ pub(crate) enum OutboundConfig {
         server: Endpoint,
         uuid: Arc<Uuid>,
         tls: Option<OutboundTlsConfig>,
-        xudp: bool,
-        mux: bool,
+        mux: Mux,
         ws: Option<WsClientOptions>,
         h2: Option<H2ClientOptions>,
         h3: Option<H3ClientOptions>,
@@ -478,7 +477,7 @@ pub(crate) enum OutboundConfig {
         server: Endpoint,
         cmd_key: Arc<CmdKey>,
         security: VmessCipher,
-        mux: bool,
+        mux: Mux,
         tls: Option<OutboundTlsConfig>,
         ws: Option<WsClientOptions>,
         h2: Option<H2ClientOptions>,
@@ -635,7 +634,6 @@ impl OutboundSpec {
                 server,
                 uuid,
                 tls,
-                xudp,
                 mux,
                 ws,
                 h2,
@@ -656,7 +654,6 @@ impl OutboundSpec {
                 Arc::new(outbound::vless::VlessOutbound {
                     server,
                     uuid,
-                    xudp,
                     mux,
                     layers,
                     h2,

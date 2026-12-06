@@ -70,7 +70,7 @@ pub(crate) async fn serve(
             Err(H3Error::Protocol) => continue,
             Err(_) => break,
         };
-        let Some(permit) = context.supervisor.try_acquire_stream() else {
+        let Some(permit) = context.supervisor.try_acquire_session() else {
             context.metrics.record(MetricEvent::H3StreamRejected);
             drop(stream);
             continue;

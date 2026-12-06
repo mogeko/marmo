@@ -1,7 +1,12 @@
 //! Mux.Cool frame IO over a byte stream.
 //!
 //! The frame codec lives in `marmo_proto::mux`; this module adds bounded
-//! streaming reads and serialized writes.
+//! streaming reads and serialized writes. The connection plane lives in the
+//! `pool` and `cool` submodules.
+
+pub(crate) mod capability;
+pub(crate) mod cool;
+pub(crate) mod pool;
 
 use std::io;
 

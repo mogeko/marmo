@@ -197,3 +197,10 @@ Tests and observation:
 - [ ] Choose an alternative: keep the current public DTO and validation path.
 - [ ] Choose a different limits naming scheme: ...
 - [ ] Reject this API change.
+
+## Amendment (2026-12-06)
+
+The phrases "pre-1.0" and "post-1.0" in this record are shorthand for the
+period before and after the first stability commitment. They do not define
+`1.0` as that milestone: its release number is not fixed and may be `0.1.0`,
+`1.0`, or another number. See ADR-0045.

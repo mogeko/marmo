@@ -14,9 +14,10 @@ use std::collections::HashSet;
 use std::net::SocketAddr;
 
 use crate::config::{
-    ClientAuth, ConfigError, Dns as ConfigDns, DnsProtocol, DnsServer, Limits as ConfigLimits,
-    Process as ConfigProcess, RawConfig, RawInbound, RawInboundProtocol, RawOutbound,
-    RawOutboundProtocol, Route, Rule, Sniffing, StreamNetwork, StreamTransport, Tls, XhttpMode,
+    ClientAuth, ConfigError, Dns as ConfigDns, DnsProtocol, DnsServer, Limits as ConfigLimits, Mux,
+    MuxMode, MuxUdp, Process as ConfigProcess, RawConfig, RawInbound, RawInboundProtocol,
+    RawOutbound, RawOutboundProtocol, Route, Rule, Sniffing, StreamNetwork, StreamTransport, Tls,
+    XhttpMode,
 };
 
 mod dns;
@@ -27,6 +28,7 @@ mod transport;
 
 use dns::validate_dns;
 use inbound::validate_inbounds;
+pub(crate) use outbound::resolve_mux;
 use outbound::validate_outbounds;
 use route::validate_route;
 
@@ -36,12 +38,13 @@ impl RawConfig {
     /// Called by `Config::from_json` and `ConfigBuilder::build`; the result is
     /// never exposed as an unvalidated `Config`.
     pub(crate) fn validate(&self) -> Result<(), ConfigError> {
-        if self.version != 2 {
-            let message = if self.version == 1 {
-                "version 1 is not supported by the Rust schema; version 2 carries inline PEM TLS credentials (ADR-0023)"
-                    .to_owned()
-            } else {
-                format!("unsupported version {}", self.version)
+        if self.version != 3 {
+            let message = match self.version {
+                1 => "version 1 is not supported by the Rust schema; version 2 carries inline PEM TLS credentials (ADR-0023)"
+                    .to_owned(),
+                2 => "version 2 is not supported; version 3 replaces the mux/xudp booleans with the mux object (ADR-0044)"
+                    .to_owned(),
+                other => format!("unsupported version {other}"),
             };
             return Err(fail("version", message));
         }
@@ -108,13 +111,12 @@ fn reject_selector_fields(outbound: &RawOutbound, index: usize) -> Result<(), Co
 fn reject_vless_fields(outbound: &RawOutbound, index: usize) -> Result<(), ConfigError> {
     if outbound.uuid.is_some()
         || outbound.tls.is_some()
-        || outbound.xudp
-        || outbound.mux
+        || outbound.mux.is_some()
         || outbound.security.is_some()
     {
         return Err(fail(
             format!("outbounds[{index}]"),
-            "uuid/xudp/mux/security only apply to vless or vmess; tls applies to vless/trojan/vmess",
+            "uuid/mux/security only apply to vless or vmess; tls applies to vless/trojan/vmess",
         ));
     }
     if outbound.transport.is_some() {

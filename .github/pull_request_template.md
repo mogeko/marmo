@@ -27,6 +27,6 @@
 - [ ] `cargo fmt --all --check`
 - [ ] `cargo clippy --workspace --all-targets --locked -- -D warnings`
 - [ ] `cargo test --workspace --locked`
-- [ ] `cargo audit` and a `cargo tree --format '{l}'` license review (dependency changes)
+- [ ] `cargo audit` and `cargo deny --locked check licenses` (dependency changes)
 - [ ] No `todo!()` or `unimplemented!()` on a reachable path
 - [ ] Public items documented; `docs/architecture.md` updated if a boundary moved

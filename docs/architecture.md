@@ -1,7 +1,7 @@
 # Architecture
 
 Status: **Current Rust architecture.** Accepted decisions are ADR-0017 through
-ADR-0038. The library is the only implementation in this repository; there is
+ADR-0045. The library is the only implementation in this repository; there is
 no CLI, daemon, GUI, or application layer.
 
 ## 1. Purpose
@@ -73,7 +73,7 @@ handling, and configuration storage.
 ### 4.1 Scope
 
 The current release covers the implemented protocol and transport set.
-Everything else is post-1.0 work (§19):
+Everything else is future work (§19):
 
 | Current | Future |
 | --- | --- |
@@ -136,12 +136,64 @@ Rules:
   embedder owns storage, OS access, and reload (ADR-0028, ADR-0029). DNS
   upstreams are explicit IP endpoints; the resolver never reads `resolv.conf`
   or `hosts` (ADR-0030).
-- **Config is immutable per instance.** Reload is post-1.0: it
+- **Config is immutable per instance.** Reload is future work: it
   builds a new `CompiledConfig` and publishes it through `ArcSwap`, so the data
   plane never locks.
 
 The library still works under a current-thread runtime. Tests run both
 flavors; no design decision may assume a work-stealing scheduler.
+
+### 5.1 Connection model
+
+Mux is a connection-plane concern, not a protocol feature and not a `Layer`.
+The architecture distinguishes:
+
+- **Physical connection**: a socket-level connection. Inbound physical
+  connections are bounded by `limits.max_connections`; outbound pools bound
+  physical connections per node.
+- **Carrier**: a physical connection plus a multiplexing layer that opens
+  independent **carrier streams** and optionally **carrier datagrams**.
+  Transport carriers are HTTP/2, QUIC, and XHTTP; Mux.Cool is a protocol
+  carrier.
+- **Carrier stream**: one independent byte stream on a carrier: an HTTP/2
+  stream, a QUIC bidirectional stream, an XHTTP request pair, or a Mux.Cool
+  session.
+- **Protocol session**: one protocol handshake/request over a carrier stream,
+  or a protocol request that establishes a protocol carrier. It either carries
+  a target itself (VLESS/VMess/TUIC/Hysteria2) or relies on the carrier
+  stream's target (Mux.Cool).
+- **Logical session**: the routed unit presented to the relay: one TCP stream
+  or one UDP association.
+- **Pool and admission**: a bounded set of carriers per outbound node, plus
+  instance-wide physical, logical-session, and memory budgets.
+
+```text
+physical connection
+  └─ transport carrier (HTTP/2, QUIC, XHTTP)      optional
+       └─ carrier stream
+            └─ protocol session (VLESS/VMess/...)  → logical session
+
+physical connection (or a carrier stream)
+  └─ protocol session (Mux.Cool request)          optional
+       └─ protocol carrier (Mux.Cool)
+            └─ carrier stream carrying its target  → logical session
+```
+
+Ownership follows the model:
+
+- `marmo-proto` owns wire framing only, including Mux.Cool frames.
+- `marmo-transport` owns transport carriers (HTTP/2, QUIC, XHTTP) and their
+  stream/datagram primitives.
+- `marmo` owns the connection plane: the carrier contract, `SessionPool`,
+  Mux.Cool I/O, capability resolution, and the shared session budget.
+- Inbound and outbound adapters choose a mode and write the protocol request;
+  routing sees only logical sessions.
+
+`SessionPool` owns up to a fixed number of carriers; each carrier opens logical
+streams or datagrams. `mode: off` disables protocol Mux.Cool but HTTP/2 and
+gRPC still pool their own streams; `mode: protocol` uses Mux.Cool;
+`mode: transport` forces the HTTP/2 or gRPC pool. A Mux.Cool carrier may itself
+be dialed as an HTTP/2 stream, as ADR-0031 permits.
 
 ## 6. Layers
 
@@ -149,8 +201,9 @@ flavors; no design decision may assume a work-stealing scheduler.
 | --- | --- | --- | --- |
 | core | `marmo` | limits, errors, metrics, config | protocols, sockets |
 | net | `marmo-net` | addresses, endpoints, network | proxy protocols |
-| transport | `marmo-transport` | stream/datagram adapters: TLS, WebSocket, HTTP/2, HTTP/3 auth, QUIC, relay | routing, config |
-| protocol | `marmo-proto` | wire codecs (header encode/decode, auth, per-connection state) | routing, config, listeners |
+| transport | `marmo-transport` | stream/datagram adapters: TLS, WebSocket, HTTP/2, HTTP/3 auth, QUIC, relay | routing, config, pools |
+| connection | `marmo` (`mux`) | carrier contract, session pool, Mux.Cool I/O, capability resolution, admission | routing rules, config parsing |
+| protocol | `marmo-proto` | wire codecs (header encode/decode, auth, per-connection state) | routing, config, listeners, pools |
 | inbound | `marmo` | accept loops, protocol handshakes, connection metadata | outbound selection |
 | outbound | `marmo` | dialers, protocol handshakes, groups, health checks | inbound parsing |
 | routing | `marmo` | metadata, compiled rules, action selection | transport details |
@@ -159,7 +212,10 @@ There is no `app` layer. `Instance` is the composition root: it parses config,
 owns listeners and selector state, and wires the layers together. Dependency
 direction is strictly downward: `marmo` → every crate, `marmo-proto` →
 `marmo-net` (address parsing only), `marmo-net` → nothing. `marmo-transport`
-depends only on upstream crates and the erased stream boundary.
+depends only on upstream crates and the erased stream boundary. The connection
+plane lives in `marmo` because it composes transport carriers, protocol
+carriers, the cancellation tree, and admission; it is not a fifth published
+crate.
 
 ## 7. Component overview
 
@@ -182,6 +238,11 @@ depends only on upstream crates and the erased stream boundary.
         |           +-----+------+                           |
         |                 |                                  |
         +-----------------+---------------+------------------+
+                                          |
+                     +--------------------v----------------------+
+                     | connection: carriers | session pools   |
+                     | Mux.Cool | H2 | QUIC | XHTTP | admission|
+                     +--------------------+----------------------+
                                           |
                      +--------------------v----------------------+
                      | transport: stream | datagram | relay     |
@@ -250,6 +311,13 @@ Protocol adapters still implement this internal `Datagram` boundary, so a TUIC
 or Hysteria2 destination header stays in `marmo` and never becomes a transport
 concern.
 
+The connection plane reuses both boundaries. A `SessionConnection` carrier
+opens a `BoxStream` or `BoxDatagram`; a transport carrier (HTTP/2, QUIC, XHTTP)
+leaves the target to the caller, while Mux.Cool encodes it in the carrier
+stream. `SessionPool` owns the carriers and their permits;
+`PooledStream`/`PooledDatagram` keep a pool permit and a per-carrier session
+permit for the session lifetime.
+
 ### 8.3 Transport composition
 
 Composition keeps ADR-0004's model for stream layers: a protocol dialer wraps
@@ -259,14 +327,22 @@ transport layers, which wrap a base connect.
 Outbound -> protocol -> [tls | ws | tcp] -> base connect
 ```
 
-HTTP/2 is the exception. It is a root connection manager, not a `Layer`
-(ADR-0031): the outbound `H2Pool` owns a small set of TCP + TLS connections and
-opens streams on them, while the inbound accepts every stream on one accepted
-connection. gRPC is a framing mode over that manager, not a second connection
-type (ADR-0038): each HTTP/2 stream carries `/{serviceName}/Tun`, five-byte
-message headers, protobuf `Hunk` payloads, and trailers, and the resulting
-`BoxStream` is unchanged for the protocol layer. QUIC follows the same
-root-connection shape (ADR-0035):
+The connection plane sits above these layers. `SessionPool<C>` owns a bounded
+set of carriers and either waits (HTTP/2) or rejects (Mux.Cool) at its limits.
+`MuxCoolConnection` is the protocol carrier; `H2Connection` adapts the HTTP/2
+manager. `mux.mode` selects the carrier; because HTTP/2 and gRPC are
+multiplexed transports, `mode: off` still uses the H2 pool while
+`mode: transport` makes that reuse explicit (ADR-0044 amendment).
+
+HTTP/2 is a root connection manager, not a `Layer` (ADR-0031).
+`H2Connection` adapts it to the carrier boundary, and the outbound
+`H2Pool = SessionPool<H2Connection>` owns a small set of TCP + TLS connections
+and opens streams on them, while the inbound accepts every stream on one
+accepted connection. gRPC is a framing mode over that manager, not a second
+connection type (ADR-0038): each HTTP/2 stream carries
+`/{serviceName}/Tun`, five-byte message headers, protobuf `Hunk` payloads, and
+trailers, and the resulting `BoxStream` is unchanged for the protocol layer.
+QUIC follows the same root-connection shape (ADR-0035):
 `marmo-transport::quic` owns one UDP endpoint per outbound node or inbound
 listener, and each connection multiplexes bidirectional streams,
 unidirectional streams, and datagrams. The adapter applies fixed bounds rather
@@ -274,12 +350,14 @@ than `quinn`'s defaults: four client connections per endpoint, 64 streams per
 direction per connection, 30 s idle, 256 KiB stream and 1 MiB connection
 windows, 256 KiB datagram buffers, and a 64-entry server incoming queue with a
 1 MiB total handshake buffer. TUIC implements its protocol framing in `marmo`
-over these primitives; Hysteria2 does the same. XHTTP `stream-one` is an H2
-mode under ADR-0039 and an H3 mode under ADR-0040; the H3 path is a UDP-only
-QUIC listener and reuses the same QUIC endpoint with one outbound connection
-per H3 node. XHTTP `stream-up` adds a bounded per-inbound session table for
-upload/download pairing; H2 and H3 share the table rules but use their own
-request adapters.
+over these primitives; Hysteria2 does the same. TUIC and Hysteria2 connection
+pooling (P3-8) uses `SessionPool<QuicConnection>` without a second pool
+implementation. XHTTP `stream-one` is an H2 mode under ADR-0039 and an H3 mode
+under ADR-0040; the H3 path is a UDP-only QUIC listener and reuses the same
+QUIC endpoint with one outbound connection per H3 node. XHTTP `stream-up` adds
+a bounded per-inbound session table for upload/download pairing; H2 and H3
+share the table rules but use their own request adapters. XMUX (P3-17) will
+enable bounded XHTTP connection reuse through the same pool.
 
 TUIC v5 is the first protocol over that endpoint (ADR-0036). A TUIC inbound is
 a UDP-only QUIC listener; `BoundInbound` carries either a TCP listener or a QUIC
@@ -323,6 +401,14 @@ configuration recorded in the 2026-11-25 amendment to
 order. `accept` defaults to `LayerError::Unsupported` for client-only layers.
 `accept_stream` carries the TLS-selected ALPN through later layers; the HTTP/2
 inbound requires `h2`.
+
+Connection reuse is owned by the connection plane described in §5.1 and this
+section: one `SessionPool`, one carrier contract, and one admission budget.
+Mux.Cool is a protocol carrier; HTTP/2, QUIC, and XHTTP are transport
+carriers. [ADR-0043](decisions/0043-unified-mux.md) records the model and
+[ADR-0044](decisions/0044-mux-config.md) records the `mux` object and schema
+revision 3 under [ADR-0045](decisions/0045-schema-versioning.md). QUIC pooling
+(P3-8) and XMUX (P3-17) will reuse the same pool.
 
 ### 8.4 Inbound and metadata
 
@@ -410,11 +496,16 @@ panics, and never allocates based on an unvalidated length.
 
 ### 9.1 TCP
 
-1. The listener accepts, acquires a `Semaphore` permit, and creates a child
-   cancellation token.
-2. The inbound handshake fills `Metadata` (destination from the protocol
-   header) under `handshake_timeout`.
-3. Routing selects an `OutboundId`; the outbound dials the target through its
+1. The listener accepts a physical connection, acquires a connection permit,
+   and creates a child cancellation token.
+2. The transport carrier (if any) yields a carrier stream, or the protocol
+   handshake establishes a Mux.Cool carrier. A carrier stream or Mux.Cool
+   session additionally takes a session permit from the shared budget; a plain
+   TCP connection is bounded by its connection permit. The session fills
+   `Metadata` (destination from the protocol header or the carrier stream)
+   under `handshake_timeout`.
+3. Routing selects an `OutboundId`; the outbound chooses a carrier — protocol
+   mux, transport reuse, or a base stream — and dials the target through its
    layer stack under the same deadline.
 4. Relay runs `copy_bidirectional_with_sizes(32 KiB)` wrapped in counters and
    an activity-based idle deadline. Half-close is propagated in both
@@ -424,13 +515,16 @@ panics, and never allocates based on an unvalidated length.
    connection task ends.
 
 `limits.max_connections` is enforced by `try_acquire_owned` before the
-handshake, so an overloaded instance rejects instead of queueing. Idle and
+handshake, so an overloaded instance rejects instead of queueing. The shared
+`sessions` budget bounds logical sessions across HTTP/2 and H3 streams,
+Mux.Cool sessions, XHTTP request streams, and TUIC/Hysteria2 streams and
+associations; `session_memory` bounds queued frames and datagrams. Idle and
 half-close deadlines are per-connection timers, not a shared scan.
 
 An HTTP/2 inbound still counts one accepted TCP connection against
-`max_connections`, but each stream is a separate logical connection: it takes a
-stream permit from a second budget, gets its own handshake deadline, and runs
-the same protocol handler and relay as a plain TCP connection. A rejected
+`max_connections`, but each stream is a separate logical session: it takes a
+session permit from the shared budget, gets its own handshake deadline, and
+runs the same protocol handler and relay as a plain TCP connection. A rejected
 stream is reset without closing the shared connection (ADR-0031).
 
 ### 9.2 UDP
@@ -443,21 +537,26 @@ stream is reset without closing the shared connection (ADR-0031).
   evicting an active one. Routing is evaluated per datagram because each
   packet carries its own destination.
 - TUIC uses a per-QUIC-connection association table capped at 128 entries.
-  Each association is bound to the outbound tag selected by its first packet;
-  `native` carries packets in QUIC datagrams and `quic` in unidirectional
-  streams. An authenticated direct association uses a full-cone socket that
-  accepts replies from any source, while routed outbounds keep their own source
-  policy. Fragments are reassembled under fixed count, size, and timeout bounds.
+  Each association takes a session permit from the shared budget and is bound
+  to the outbound tag selected by its first packet; `native` carries packets in
+  QUIC datagrams and `quic` in unidirectional streams. An authenticated direct
+  association uses a full-cone socket that accepts replies from any source,
+  while routed outbounds keep their own source policy. Fragments are reassembled
+  under fixed count, size, and timeout bounds.
 - Hysteria2 uses a per-connection UDP session table capped at 128 sessions.
-  Session IDs are 32-bit and carried in QUIC datagrams; fragments are bounded
-  to 64 per packet, 64 KiB of reassembly, 5 s, and 64 incomplete packets. An
+  Each association takes a session permit from the shared budget. Session IDs
+  are 32-bit and carried in QUIC datagrams; fragments are bounded to 64 per
+  packet, 64 KiB of reassembly, 5 s, and 64 incomplete packets. An
   authenticated direct session uses the same bounded full-cone socket as TUIC.
-- SOCKS5, Trojan, VLESS, VMess, and Mux.Cool UDP associations are per-stream
-  rather than table entries. Routing runs per datagram; the first accepted
-  datagram selects the outbound tag, and later datagrams that select a
-  different tag are dropped. Replies go back on the original association.
-- There is no configurable `max_udp_sessions` yet; UDP caps remain separate
-  from `max_connections`, as in ADR-0015.
+- SOCKS5, Trojan, VLESS, and VMess UDP associations are per-stream rather than
+  table entries. A Mux.Cool UDP session additionally takes a session permit; a
+  plain TCP association is bounded by its connection permit. Routing runs per
+  datagram; the first accepted datagram selects the outbound tag, and later
+  datagrams that select a different tag are dropped. Replies go back on the
+  original association.
+- There is no configurable `max_udp_sessions` yet; per-inbound table caps
+  remain fixed, and every logical association also consumes the shared session
+  budget.
 - Oversized datagrams are bounded by the relay buffer and are not fragmented by
   the library. Direct UDP paths track a bounded destination set so packets from
   unrelated sources are not forwarded as replies. The forwarding path still
@@ -561,12 +660,12 @@ matcher set.
 | `least_latency` | EWMA latency, lowest wins; ties by order |
 
 Selection state is `AtomicU64`/`AtomicU32` per node; node-set replacement, when
-reload lands post-1.0, uses `ArcSwap` and never appears on the connect path. Health checks
+reload lands, uses `ArcSwap` and never appears on the connect path. Health checks
 are opt-in per group: `tcp_connect` to a host:port with interval and timeout,
 driven by a task owned by the instance's `JoinSet`. Results feed a per-node
 EWMA (`alpha = 0.2`); a failed probe sets the node's EWMA to its maximum until
 the next success, and the instance records aggregate failure counters.
-`http_head`, jitter, and exponential backoff are post-1.0. No traffic is
+`http_head`, jitter, and exponential backoff are future work. No traffic is
 generated unless configured.
 
 ## 12. Protocol support matrix
@@ -586,6 +685,22 @@ and interop suite. `Future` means it is not part of the current release.
 | TUIC | QUIC | yes | yes | yes | yes | supported |
 | Hysteria2 | QUIC + TLS | yes | yes | yes | yes | supported |
 
+### 12.1 Connection reuse and UDP carriage
+
+| Protocol | `mux.mode` | `mux.udp` |
+| --- | --- | --- |
+| VLESS | `off`, `auto`, `protocol` (Mux.Cool), `transport` (H2/gRPC) | `stream`, `xudp`, `mux` |
+| VMess | `off`, `auto`, `protocol`, `transport` | `stream`, `mux` |
+| TUIC | implicit QUIC streams; P3-8 adds bounded pooling | protocol-native (`native`, `quic`) |
+| Hysteria2 | implicit QUIC streams; P3-8 adds bounded pooling | QUIC datagrams |
+| Others | `off` | protocol-native |
+
+`mux` is accepted on VLESS and VMess only. `transport` is limited to H2 and
+gRPC; XHTTP pooling is P3-17 and TUIC/Hysteria2 pooling is P3-8. `protocol`
+and `udp: "xudp"` are rejected over XHTTP. Because HTTP/2 and gRPC are
+multiplexed transports, `off` still uses their pool while `transport` makes
+the reuse explicit.
+
 The QUIC endpoint, stream, and datagram adapter is implemented and tested
 (ADR-0035). TUIC v5 uses it for TCP, native UDP, and quic-mode UDP (ADR-0036);
 TUIC multi-user and connection pooling are follow-ups (P3-7/P3-8). Hysteria2
@@ -593,14 +708,16 @@ uses HTTP/3 authentication and QUIC datagrams (ADR-0037); Brutal parity,
 Salamander, multi-user authentication, and the injected masquerade provider are
 follow-ups (P3-9..P3-12).
 
-VLESS supports TCP, simple UoT, and XUDP over TCP, TLS, WebSocket, HTTP/2,
-gRPC, and XHTTP, with the strict `transport` object of ADR-0016. Its inbound
-terminates full Mux.Cool for TCP and UDP sessions (ADR-0026); `mux: true` pools
-outbound TCP and UDP sessions over up to four physical connections
-(ADR-0027). The inbound serves every stream on one HTTP/2 connection under a
-separate stream budget; the outbound `H2Pool` keeps up to four connections with
-16 streams each and 64 streams in flight, so `mux: true` nests over pooled
-HTTP/2 streams (ADR-0031). gRPC is in-tree framing over the same HTTP/2 manager,
+VLESS supports TCP, simple UoT over every transport, and XUDP over TCP, TLS,
+WebSocket, HTTP/2, and gRPC (XUDP is rejected over XHTTP), with the strict
+`transport` object of ADR-0016. Its inbound
+terminates full Mux.Cool for TCP and UDP sessions (ADR-0026);
+`mux.mode = "protocol"` pools outbound TCP and UDP sessions over up to four
+physical connections (ADR-0027, ADR-0044). The inbound serves every stream on
+one HTTP/2 connection under the shared session budget; the outbound `H2Pool`
+keeps up to four connections with 16 streams each and 64 streams in flight, so
+protocol mux can nest over pooled HTTP/2 streams when forced (ADR-0031). gRPC
+is in-tree framing over the same HTTP/2 manager,
 gun mode only (`POST /{serviceName}/Tun`, protobuf `Hunk` messages), under
 ADR-0038; `TunMulti` is P3-13. XHTTP `stream-one` is implemented over TLS + h2
 under ADR-0039 and over QUIC/H3 under ADR-0040. The H3 inbound is UDP-only; its
@@ -615,8 +732,9 @@ resolves H2/H3 client defaults. XMUX (P3-17) is a follow-up.
 VMess implements
 the AEAD header only; legacy CFB is not planned. Its inbound terminates
 Mux.Cool for TCP and UDP sessions; the outbound uses direct UDP by default and
-`mux: true` for client-side pooling (ADR-0027). VMess uses the same inbound
-stream budget and outbound HTTP/2 pool as VLESS (ADR-0031).
+`mux.mode = "protocol"` for client-side pooling (ADR-0027, ADR-0044). VMess
+uses the same inbound stream budget and outbound HTTP/2 pool as VLESS
+(ADR-0031).
 
 ## 13. Dependencies and transports
 
@@ -640,7 +758,7 @@ stream budget and outbound HTTP/2 pool as VLESS (ADR-0031).
 | Secrets | `zeroize` | redacted `Debug` and explicit zeroization for credential-bearing types |
 | Buffers | `bytes` | zero-copy header parsing |
 | Random | `getrandom` | protocol nonces and XHTTP padding; no deterministic fallback |
-| Reload (post-1.0) | `arc-swap` | lock-free config swap |
+| Reload (future) | `arc-swap` | lock-free config swap |
 | Sockets | `tokio` | TCP/UDP sockets; keepalive/buffer tuning is not implemented |
 | IP/CIDR | `std` | hand-written compiled ranges; no `ipnet` dependency |
 | Domain keywords | `aho-corasick` | inline `domain_keyword` automata |
@@ -755,7 +873,7 @@ future cancels it but does not wait.
 pub struct Config { /* validated; fields private (ADR-0032) */ }
 
 impl Config {
-    /// Strict JSON, version 2. Unknown fields and duplicate keys are errors.
+    /// Strict JSON, version 3. Unknown fields and duplicate keys are errors.
     pub fn from_json(text: &str) -> Result<Self, ConfigError>;
     pub fn builder() -> ConfigBuilder;
 
@@ -791,6 +909,13 @@ impl ConfigBuilder {
 // are `SecretString`.
 pub enum Inbound { Socks5 { .. }, Http { .. }, Shadowsocks { .. }, Trojan { .. }, Vless { .. }, Vmess { .. } }
 pub enum Outbound { Direct { .. }, Http { .. }, Selector { .. }, Shadowsocks { .. }, Trojan { .. }, Vless { .. }, Vmess { .. } }
+
+// Connection reuse and UDP carriage on VLESS and VMess. An absent JSON
+// `mux` object is `Off`/`Stream`; a present object defaults to `Auto`/`Auto`
+// and is resolved at build time.
+pub enum MuxMode { Off, Auto, Protocol, Transport }
+pub enum MuxUdp { Auto, Stream, Xudp, Mux }
+pub struct Mux { pub mode: MuxMode, pub udp: MuxUdp }
 
 pub struct Instance { /* Arc<Inner> */ }        // Send + Sync + 'static
 
@@ -866,15 +991,22 @@ crate-private. `tower` compatibility is not promised.
 
 ### 14.4 Configuration and secrets
 
-- Config is strict JSON (`"version": 2`): unknown fields rejected, duplicate
+- Config is strict JSON (`"version": 3`): unknown fields rejected, duplicate
   keys rejected, defaults documented. TLS credentials are inline PEM in the
   configuration (ADR-0023), so a version 1 document with file paths is
   rejected explicitly rather than parsed as DER.
+- Schema revision 3 replaces the outbound `mux` and `xudp` booleans with the
+  `mux` object (`mode`, `udp`) from ADR-0044, accepted on VLESS and VMess. A
+  version 2 document is rejected with a migration hint; an absent `mux` is
+  off with stream-based UDP.
 - Global `limits` (`max_connections`, `handshake_timeout_s`,
   `idle_timeout_s`, `uplink_only_s`, `downlink_only_s`) are validated when the
-  `Config` is built and exposed as `RuntimeLimits` with `Duration` values. UDP session caps remain per-inbound fixed bounds. HTTP/2 streams
-  use a separate in-memory budget of the same size as `max_connections`
-  (ADR-0031); the pool's 4/16/64 bounds are fixed, not configurable.
+  `Config` is built and exposed as `RuntimeLimits` with `Duration` values. UDP
+  session caps remain per-inbound fixed bounds. Logical sessions use one
+  in-memory budget of the same size as `max_connections` across HTTP/2 and H3
+  streams, Mux.Cool sessions, XHTTP request streams (a stream-up pair consumes
+  two), and TUIC/Hysteria2 streams and associations (ADR-0043); the pool's
+  fixed bounds are not configurable.
 - A top-level `dns` object is optional. It is accepted only when the `dns`
   Cargo feature is enabled; without it the same document fails validation with
   a clear feature error. Upstream addresses are literal IP endpoints, and the
@@ -887,8 +1019,8 @@ crate-private. `tower` compatibility is not promised.
   avoid logging raw payloads or credentials.
 - The library installs no global tracing subscriber and no signal handler; the
   embedder owns both.
-- No C ABI in v1. Semver applies to the Rust API; pre-1.0 may break between
-  minor versions.
+- No C ABI in v1. Semver applies to the Rust API; until API stability is
+  declared, breaking changes may occur between minor versions.
 
 There is no CLI, daemon, or `app` layer. `Instance` is the only composition
 root.
@@ -933,8 +1065,13 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
   `fuzz/corpus/README.md`, and differential reference results are in
   `docs/protocols/interop.md`.
 - HTTP/2 multiplexing is covered at three levels: transport connection tests,
-  inbound stream-budget tests, and integration tests that open several proxied
+  inbound session-budget tests, and integration tests that open several proxied
   connections and assert one accepted TCP connection at the HTTP/2 peer.
+- `SessionPool` tests cover reuse, `Wait`/`Reject` backpressure, connection and
+  session caps, dead-carrier replacement, id exhaustion, cancellation, and
+  supervisor drain. Mux.Cool and HTTP/2 carriers run through the same pool;
+  mixed TCP/UDP integration tests assert that the shared session budget rejects
+  the next logical session.
 - QUIC loopback tests cover concurrent bidirectional streams, unidirectional
   streams, half-close, datagram echo and oversize rejection, ALPN mismatch,
   idle timeout, server connection refusal, endpoint close, and `wait_idle`.
@@ -978,8 +1115,9 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
 - The library does not install a tracing subscriber and has no `tracing`
   dependency. Per-connection spans and structured logs are planned as P5-4.
 - Counters currently cover accepted/active/rejected/closed connections,
-  task panics, HTTP/2 and HTTP/3 stream accepted/active/rejected/closed, bytes
-  per direction, handshake and relay timeouts, UDP sessions, health
+  task panics, per-carrier stream and association counters (HTTP/2, HTTP/3,
+  TUIC, and Hysteria2; all draw from the shared session budget), bytes per
+  direction, handshake and relay timeouts, UDP sessions, health
   probes/failures, DNS queries/cache hits/fallbacks/failures, and TUIC and
   Hysteria2 stream/UDP-session counters. XHTTP stream-up and packet-up
   sessions are counted by the H2/H3 stream counters after pairing; unpaired
@@ -996,6 +1134,10 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
   [`docs/security/audit.md`](security/audit.md).
 - Untrusted bytes never panic, recurse, or allocate unboundedly. Decoders are
   fuzzed; length fields are bounded before allocation.
+- Physical connections, logical sessions, and queued session memory have
+  separate fixed bounds at initialization. A carrier that receives the wrong
+  target shape returns a typed error; a pool never grows past its configured
+  connection, session, or in-flight limits.
 - Owned secret material is zeroized and password/UUID comparisons are constant
   time; `unsafe` is
   `forbid`-denied in `marmo-proto` and `marmo` and requires a written
@@ -1059,18 +1201,19 @@ The current release line is `0.0.4`. The dependency-ordered work list is in
 | gRPC trailer and half-close mismatch | h2 loopback tests; missing `grpc-status` accepted; reference interop records the observed close behavior |
 | gRPC multi-mode gap | gun mode is the reference default; P3-13 adds `TunMulti` after the P3-5 baseline |
 | DNS dependency churn and MSRV | `hickory-resolver` 0.26.4 is pinned and feature-gated; ADR-0030 records the MSRV bump and review |
-| External audit | accepted risk for the 0.x line; revisit before a 1.0 production-readiness claim or an embedder requirement |
+| External audit | accepted risk for the 0.x line; revisit before a production-readiness claim or an embedder requirement |
 
 Open questions:
 
 - Whether a second runtime is required by an actual embedder (revisit ADR-0017
   only with a named embedder and a budget).
-- Whether to publish crates individually or only `marmo` at 1.0.
+- Whether to publish crates individually or only `marmo` when the project
+  declares API stability.
 - Whether the fixed-rate Brutal approximation is sufficient for Hysteria2 deployments (P3-9).
 
 ## 21. Decision index
 
-Current decisions are ADR-0017 through ADR-0042. Historical decisions from the
+Current decisions are ADR-0017 through ADR-0045. Historical decisions from the
 initial implementation are ADR-0001 through ADR-0016 and remain in
 [`docs/decisions/`](decisions/README.md); their bodies are unchanged.
 
@@ -1086,7 +1229,7 @@ initial implementation are ADR-0001 through ADR-0016 and remain in
 | [0024](decisions/0024-drop-testkit.md) | Drop the unused testkit crate | Accepted |
 | [0025](decisions/0025-vmess-aead.md) | VMess AEAD, UDP, and Mux.Cool | Accepted |
 | [0026](decisions/0026-vless-mux.md) | VLESS inbound Mux.Cool | Accepted |
-| [0027](decisions/0027-client-mux.md) | Client-side Mux.Cool outbound | Accepted |
+| [0027](decisions/0027-client-mux.md) | Client-side Mux.Cool outbound | Accepted; config superseded by ADR-0044 |
 | [0028](decisions/0028-rule-sets.md) | Injected rule sets | Accepted |
 | [0029](decisions/0029-process-identity.md) | Process identity injection | Accepted |
 | [0030](decisions/0030-dns-resolver.md) | DNS cache and DoH/DoT resolver | Accepted |
@@ -1102,3 +1245,6 @@ initial implementation are ADR-0001 through ADR-0016 and remain in
 | [0040](decisions/0040-xhttp-h3.md) | XHTTP stream-one over HTTP/3 | Accepted |
 | [0041](decisions/0041-xhttp-stream-up.md) | XHTTP stream-up over HTTP/2 and HTTP/3 | Accepted |
 | [0042](decisions/0042-xhttp-packet-up.md) | XHTTP packet-up over HTTP/2 and HTTP/3 | Accepted |
+| [0043](decisions/0043-unified-mux.md) | Connection and session model for multiplexing | Accepted |
+| [0044](decisions/0044-mux-config.md) | Mux and UDP configuration | Accepted |
+| [0045](decisions/0045-schema-versioning.md) | Schema revision policy | Accepted |

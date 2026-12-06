@@ -527,7 +527,6 @@ impl InstanceBuilder {
                     uuid,
                     tls,
                     transport,
-                    xudp,
                     mux,
                     ..
                 } => {
@@ -552,7 +551,6 @@ impl InstanceBuilder {
                         server: server.clone(),
                         uuid: Arc::new(uuid.clone()),
                         tls,
-                        xudp: *xudp,
                         mux: *mux,
                         ws,
                         h2,

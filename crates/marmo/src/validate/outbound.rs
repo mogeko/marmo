@@ -2,6 +2,7 @@
 
 use super::transport::{is_h3_alpn, validate_alpn, validate_transport_shape};
 use super::*;
+use crate::mux::capability::MuxCapability;
 
 pub(super) fn validate_outbounds(outbounds: &[RawOutbound]) -> Result<(), ConfigError> {
     for (index, outbound) in outbounds.iter().enumerate() {
@@ -229,13 +230,12 @@ pub(super) fn validate_trojan(outbound: &RawOutbound, index: usize) -> Result<()
     reject_selector_fields(outbound, index)?;
     if outbound.method.is_some()
         || outbound.uuid.is_some()
-        || outbound.xudp
-        || outbound.mux
+        || outbound.mux.is_some()
         || outbound.security.is_some()
     {
         return Err(fail(
             format!("outbounds[{index}]"),
-            "trojan does not take method, uuid, xudp, mux, or security",
+            "trojan does not take method, uuid, mux, or security",
         ));
     }
     if outbound.transport.is_some() {
@@ -277,14 +277,13 @@ pub(super) fn validate_tuic(outbound: &RawOutbound, index: usize) -> Result<(), 
     reject_selector_fields(outbound, index)?;
     if outbound.method.is_some()
         || outbound.transport.is_some()
-        || outbound.xudp
-        || outbound.mux
+        || outbound.mux.is_some()
         || outbound.security.is_some()
         || outbound.auth_timeout_s.is_some()
     {
         return Err(fail(
             format!("outbounds[{index}]"),
-            "tuic does not take method, transport, xudp, mux, security, or auth_timeout_s",
+            "tuic does not take method, transport, mux, security, or auth_timeout_s",
         ));
     }
     let server_text = outbound
@@ -344,8 +343,7 @@ pub(super) fn validate_hysteria2(outbound: &RawOutbound, index: usize) -> Result
     if outbound.method.is_some()
         || outbound.uuid.is_some()
         || outbound.transport.is_some()
-        || outbound.xudp
-        || outbound.mux
+        || outbound.mux.is_some()
         || outbound.security.is_some()
         || outbound.udp.is_some()
         || outbound.masquerade.is_some()
@@ -356,7 +354,7 @@ pub(super) fn validate_hysteria2(outbound: &RawOutbound, index: usize) -> Result
     {
         return Err(fail(
             format!("outbounds[{index}]"),
-            "hysteria2 does not take method, uuid, transport, xudp, mux, security, udp, masquerade, auth_timeout_s, heartbeat_s, congestion_control, or udp_relay_mode",
+            "hysteria2 does not take method, uuid, transport, mux, security, udp, masquerade, auth_timeout_s, heartbeat_s, congestion_control, or udp_relay_mode",
         ));
     }
     let server_text = outbound.server.as_deref().ok_or_else(|| {
@@ -424,12 +422,6 @@ pub(super) fn validate_vless(outbound: &RawOutbound, index: usize) -> Result<(),
             "only applies to vmess",
         ));
     }
-    if outbound.mux && outbound.xudp {
-        return Err(fail(
-            format!("outbounds[{index}]"),
-            "mux and xudp are mutually exclusive",
-        ));
-    }
     let server_text = outbound
         .server
         .as_deref()
@@ -450,15 +442,22 @@ pub(super) fn validate_vless(outbound: &RawOutbound, index: usize) -> Result<(),
     if let Some(tls) = outbound.tls.as_ref() {
         validate_outbound_tls(tls, &server, index)?;
     }
-    validate_outbound_transport(outbound, index)
+    validate_outbound_transport(outbound, index)?;
+    resolve_mux(
+        outbound.mux,
+        transport_network(outbound),
+        MuxCapability::VLESS,
+        index,
+    )?;
+    Ok(())
 }
 
 pub(super) fn validate_vmess(outbound: &RawOutbound, index: usize) -> Result<(), ConfigError> {
     reject_selector_fields(outbound, index)?;
-    if outbound.method.is_some() || outbound.password.is_some() || outbound.xudp {
+    if outbound.method.is_some() || outbound.password.is_some() {
         return Err(fail(
             format!("outbounds[{index}]"),
-            "vmess does not take method, password, or xudp",
+            "vmess does not take method or password",
         ));
     }
     let server_text = outbound
@@ -481,7 +480,125 @@ pub(super) fn validate_vmess(outbound: &RawOutbound, index: usize) -> Result<(),
     if let Some(tls) = outbound.tls.as_ref() {
         validate_outbound_tls(tls, &server, index)?;
     }
-    validate_outbound_transport(outbound, index)
+    validate_outbound_transport(outbound, index)?;
+    resolve_mux(
+        outbound.mux,
+        transport_network(outbound),
+        MuxCapability::VMESS,
+        index,
+    )?;
+    Ok(())
+}
+
+/// Resolves the `mux` object to concrete carrier and UDP policies.
+pub(crate) fn resolve_mux(
+    raw: Option<Mux>, network: StreamNetwork, capability: MuxCapability, index: usize,
+) -> Result<Mux, ConfigError> {
+    let path = format!("outbounds[{index}].mux");
+    let Some(raw) = raw else {
+        return Ok(Mux {
+            mode: MuxMode::Off,
+            udp: MuxUdp::Stream,
+        });
+    };
+
+    let h2_carrier = matches!(network, StreamNetwork::H2 | StreamNetwork::Grpc);
+    if raw.udp == MuxUdp::Xudp {
+        if !capability.xudp {
+            return Err(fail(
+                format!("{path}.udp"),
+                "xudp is only supported by vless",
+            ));
+        }
+        if network == StreamNetwork::Xhttp {
+            return Err(fail(
+                format!("{path}.udp"),
+                "xudp is not supported over xhttp",
+            ));
+        }
+    }
+
+    let mode = match raw.mode {
+        MuxMode::Off => MuxMode::Off,
+        MuxMode::Protocol => MuxMode::Protocol,
+        MuxMode::Transport => {
+            if !h2_carrier {
+                return Err(fail(
+                    format!("{path}.mode"),
+                    "transport reuse requires h2 or grpc",
+                ));
+            }
+            MuxMode::Transport
+        }
+        MuxMode::Auto => {
+            if raw.udp == MuxUdp::Mux {
+                MuxMode::Protocol
+            } else if raw.udp == MuxUdp::Xudp {
+                if h2_carrier {
+                    MuxMode::Transport
+                } else {
+                    MuxMode::Off
+                }
+            } else if h2_carrier {
+                MuxMode::Transport
+            } else if network == StreamNetwork::Xhttp || !capability.protocol {
+                MuxMode::Off
+            } else {
+                MuxMode::Protocol
+            }
+        }
+    };
+
+    if mode == MuxMode::Protocol && !capability.protocol {
+        return Err(fail(
+            format!("{path}.mode"),
+            "protocol mux is not supported by this protocol",
+        ));
+    }
+    if mode == MuxMode::Protocol && network == StreamNetwork::Xhttp {
+        return Err(fail(
+            format!("{path}.mode"),
+            "Mux.Cool is not supported over xhttp",
+        ));
+    }
+
+    let udp = match raw.udp {
+        MuxUdp::Auto => {
+            if mode == MuxMode::Protocol {
+                MuxUdp::Mux
+            } else {
+                MuxUdp::Stream
+            }
+        }
+        MuxUdp::Stream => MuxUdp::Stream,
+        MuxUdp::Xudp => {
+            if mode == MuxMode::Protocol {
+                return Err(fail(
+                    format!("{path}.udp"),
+                    "xudp cannot be combined with protocol mux",
+                ));
+            }
+            MuxUdp::Xudp
+        }
+        MuxUdp::Mux => {
+            if mode != MuxMode::Protocol {
+                return Err(fail(
+                    format!("{path}.udp"),
+                    "udp mux requires protocol mode",
+                ));
+            }
+            MuxUdp::Mux
+        }
+    };
+
+    Ok(Mux { mode, udp })
+}
+
+fn transport_network(outbound: &RawOutbound) -> StreamNetwork {
+    outbound
+        .transport
+        .as_ref()
+        .map_or(StreamNetwork::Tcp, |transport| transport.network)
 }
 
 pub(super) fn validate_outbound_tls(
@@ -558,13 +675,6 @@ pub(super) fn validate_outbound_transport(
             "only applies to a WebSocket inbound",
         ));
     }
-    if transport.network == StreamNetwork::Xhttp && outbound.mux {
-        return Err(fail(
-            format!("outbounds[{index}].mux"),
-            "mux is not supported over xhttp",
-        ));
-    }
-
     match transport.network {
         StreamNetwork::Ws => {
             if let Some(tls) = outbound.tls.as_ref()

@@ -8,8 +8,8 @@ is the composition root: build, bind, serve, then shut down. The library never
 creates or shuts down a runtime and never installs process-level signal
 handlers; you supply the tokio context.
 
-**Version 0.0.4.** The API may change between minor versions while the crate is
-pre-1.0.
+**Version 0.0.4.** The API may change between minor versions until the project
+declares API stability.
 
 ## Features
 
@@ -21,10 +21,11 @@ pre-1.0.
   and least-latency strategies plus health probes.
 - **Transports:** TCP, TLS 1.3 (`rustls`), WebSocket (`ws-net`), HTTP/2 (`h2`),
   and QUIC (`quinn`). VLESS supports TCP, simple UoT, XUDP, and Mux.Cool; VMess
-  supports TCP, direct UDP, and Mux.Cool. `mux: true` enables client-side
-  pooling for both, over TCP, TLS, WebSocket, and HTTP/2. HTTP/2 connections
-  also carry many streams per connection and are pooled for both protocols
-  (ADR-0031). TUIC supports TCP, native QUIC datagram UDP, and quic-mode
+  supports TCP, direct UDP, and Mux.Cool. The `mux` object enables client-side
+  pooling for both: `mode: "protocol"` selects Mux.Cool and
+  `mode: "transport"` uses the HTTP/2 pool. HTTP/2 connections also carry many
+  streams per connection and are pooled for both protocols (ADR-0031,
+  ADR-0044). TUIC supports TCP, native QUIC datagram UDP, and quic-mode
   stream UDP (ADR-0036). Hysteria2 supports HTTP/3 authentication, TCP, UDP,
   static-string masquerade, and a bounded Brutal-compatible controller
   (ADR-0037).
@@ -70,7 +71,7 @@ your own `CancellationToken::cancelled()`; take `Instance::handle` before
 
 ## Configuration
 
-Configuration is schema version 2 and is parsed strictly: unknown fields, a
+Configuration is schema version 3 and is parsed strictly: unknown fields, a
 wrong version, and out-of-range values are errors reported with a JSON path.
 TLS credentials are inline PEM. See the
 [configuration reference](https://github.com/mogeko/marmo/blob/master/docs/architecture.md)

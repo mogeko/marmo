@@ -32,7 +32,7 @@ and gRPC framing (ADR-0018, ADR-0021, ADR-0038).
 - Inbound UUID authentication uses a constant-time comparison, then routes and
   connects to the selected outbound. The empty response header is sent only
   after the outbound connection is established.
-- TLS credentials are inline PEM in the configuration (schema version 2):
+- TLS credentials are inline PEM in the configuration (schema version 3):
   inbound `tls.certificate`, `tls.private_key`, and `tls.client_ca`; outbound
   `tls.client_certificate` and `tls.client_private_key`. The leaf certificate
   must match the key. The library never reads credential files (ADR-0023).
@@ -43,8 +43,10 @@ and gRPC framing (ADR-0018, ADR-0021, ADR-0038).
     verification is enabled;
   - inbound `tls.certificate` and `tls.private_key` are required, must be
     non-empty PEM, and are rejected when they look like a file path;
-  - outbound `xudp` and `mux` are optional and default to `false`; they are
-    mutually exclusive;
+  - outbound `mux` is an optional object with `mode` (`off`, `auto`,
+    `protocol`, `transport`) and `udp` (`auto`, `stream`, `xudp`, `mux`).
+    An absent object is off; `udp: "xudp"` is VLESS-only; protocol mux and
+    xudp cannot be combined;
   - inbound/outbound TLS `handshake_timeout_s` defaults to 10 and must be
     positive;
   - `uuid` and `tls` are rejected on other outbound/inbound protocols;
@@ -70,10 +72,11 @@ and gRPC framing (ADR-0018, ADR-0021, ADR-0038).
   `v1.mux.cool` target carries New/Keep/End/KeepAlive frames for TCP and UDP,
   with multiple session ids and XUDP session `0`. The dispatcher is shared with
   the VMess inbound (ADR-0026).
-- The outbound can opt into XUDP with `"xudp": true`; `xudp` is a single-target
-  subset of Mux.Cool. With `"mux": true` the outbound carries TCP and UDP
-  sessions over a bounded pool of up to four physical connections (ADR-0027);
-  `mux` and `xudp` are mutually exclusive.
+- The outbound can opt into XUDP with `"udp": "xudp"` inside the `mux` object;
+  `xudp` is a single-target subset of Mux.Cool. With `"mode": "protocol"` the
+  outbound carries TCP and UDP sessions over a bounded pool of up to four
+  physical connections (ADR-0027, ADR-0044); protocol mux and XUDP cannot be
+  combined.
 - The outbound defaults to simple UoT, which is more interoperable with
   non-Xray servers.
 - Zero-length UDP frames are skipped on receive and dropped on send, matching
@@ -131,7 +134,7 @@ GlobalID/cone NAT and binds the stream to the first New frame's target.
       "uuid": "00112233-4455-6677-8899-aabbccddeeff",
       "tls": { "sni": "cdn.example.com" },
       "transport": { "network": "ws", "path": "/vless", "host": "cdn.example.com" },
-      "mux": true
+      "mux": { "mode": "protocol" }
     }
   ],
   "route": { "final": "proxy" }
@@ -141,9 +144,9 @@ GlobalID/cone NAT and binds the stream to the first New frame's target.
 Without a `tls` object the outbound sends VLESS over plain TCP; this is useful
 for loopback tests and for deployments that terminate TLS in front of the proxy.
 The inbound always requires TLS; plaintext VLESS inbound is not supported.
-`"mux": true` multiplexes TCP and UDP sessions over one bounded outbound pool;
-`"xudp": true` is the older single-target UDP subset and cannot be combined
-with `mux`.
+`"mux": { "mode": "protocol" }` multiplexes TCP and UDP sessions over one
+bounded outbound pool; `"mux": { "mode": "off", "udp": "xudp" }` is the older
+single-target UDP subset and cannot be combined with protocol mux.
 
 ## Limits and known gaps
 
@@ -151,8 +154,9 @@ with `mux`.
   GlobalID/cone NAT is not implemented; per-packet destination changes are
   rejected. A SOCKS5 UDP association that switches targets will have later
   datagrams rejected by the VLESS outbound.
-- XUDP outbound is opt-in (`"xudp": true`); the default remains simple UoT for
-  broader interoperability. XUDP uses a synthetic `v1.mux.cool:666` request.
+- XUDP outbound is opt-in (`"udp": "xudp"`); the default remains simple UoT
+  for broader interoperability. XUDP uses a synthetic `v1.mux.cool:666`
+  request. It is rejected over XHTTP, where only simple UoT is available.
 - UDP replies carry no source address; the client reports the bound target (or
   its resolved IP) as the source.
 - Empty UDP datagrams are dropped/skipped, so peers cannot rely on preserving
@@ -176,9 +180,9 @@ with `mux`.
   connection error fails every stream on that connection, and the next dial
   replaces it. Connection-level flow control can still cause head-of-line
   stalls across streams.
-- Without `mux: true` the outbound still reuses HTTP/2 and XHTTP connections;
-  over TCP/WS it keeps one stream per connection and one association per UDP
-  target. `xudp` is the single-target UDP subset.
+- Without protocol mux the outbound still reuses HTTP/2 and XHTTP
+  connections; over TCP/WS it keeps one stream per connection and one
+  association per UDP target. `udp: "xudp"` is the single-target UDP subset.
 - No custom CA file or pinning is exposed by the root config; verification uses
   the platform bundle. `tls.insecure` is restricted to literal loopback IP addresses.
 - TLS state, including read/write keys and `KeyUpdate`, is owned by `rustls`.
@@ -220,8 +224,8 @@ Implemented scope:
   ignored when matching on the server.
 - Request padding is bounded to 1–2048 bytes; generated padding is 100–1000
   bytes. No request or response body is buffered in full.
-- Do not enable `mux: true`; Xray does not accept Mux.Cool over XHTTP, and
-  configuration rejects it.
+- Do not select protocol mux over XHTTP; Xray does not accept Mux.Cool over
+  XHTTP, and configuration rejects `mode: "protocol"` and `udp: "xudp"` there.
 - H3 uses one QUIC connection per outbound with reconnect; XMUX and
   multi-connection pooling are P3-17. `auto` is P3-18.
 - No h2c, `downloadSettings`, or custom headers. XMUX is P3-17.
@@ -253,11 +257,11 @@ Implemented scope:
   `max_connections` is one, without closing the TCP connection.
 - Integration: four SOCKS5 clients through a VLESS HTTP/2 outbound share one
   accepted TCP connection at the HTTP/2 peer.
-- Integration: `mux: true` over HTTP/2 keeps one accepted TCP connection while
-  the mux pool opens its physical streams.
+- Integration: `"mux": { "mode": "protocol" }` over HTTP/2 keeps one accepted
+  TCP connection while the mux pool opens its physical streams.
 - Reference interop: an Xray 26.11.9 client with mux enabled against the VLESS
   inbound (TCP and UDP, TLS with a pinned test certificate), and the VLESS
-  outbound with `mux: true` against an Xray VLESS inbound (TCP and UDP).
+  outbound with protocol mux against an Xray VLESS inbound (TCP and UDP).
 - Unit: XUDP New/Keep frame roundtrip and address encoding.
 - Local interop with Xray-core 26.11.9: TCP in both directions; UDP/XUDP in
   both directions.
