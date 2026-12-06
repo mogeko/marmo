@@ -66,6 +66,9 @@ ADR-0017 onward.
 | [0040](0040-xhttp-h3.md) | XHTTP stream-one over HTTP/3 | Accepted (2026-12-03) | H3 stream-one; exact `h3` ALPN; UDP-only inbound; single outbound connection; P3-17 XMUX follow-up |
 | [0041](0041-xhttp-stream-up.md) | XHTTP stream-up over HTTP/2 and HTTP/3 | Accepted (2026-12-06) | Two requests per session; path session ID; bounded session table; keep-alive; P3-16 reuses the model |
 | [0042](0042-xhttp-packet-up.md) | XHTTP packet-up over HTTP/2 and HTTP/3 | Accepted (2026-12-06) | Sequential POSTs; bounded reorder buffer; separate packet table; auto is P3-18 |
+| [0043](0043-unified-mux.md) | Connection and session model for multiplexing | Accepted (2026-12-06) | connection plane; carrier contract; one pool and session budget; architecture rewrite |
+| [0044](0044-mux-config.md) | Mux and UDP configuration | Accepted (2026-12-06) | two-axis `mux` object; `xudp` becomes UDP carriage; no booleans; schema 3 |
+| [0045](0045-schema-versioning.md) | Schema revision policy | Accepted (2026-12-06) | single monotonic revision; 3 now; one accepted revision; freeze at the stability milestone |
 
 ADR-0001, 0003, 0007, 0010, 0013, and 0014 are superseded. ADR-0009 is
 superseded only in its license half; its clean-room protocol rule remains in

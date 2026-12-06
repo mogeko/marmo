@@ -1,7 +1,7 @@
 # Architecture
 
 Status: **Current Rust architecture.** Accepted decisions are ADR-0017 through
-ADR-0038. The library is the only implementation in this repository; there is
+ADR-0045. The library is the only implementation in this repository; there is
 no CLI, daemon, GUI, or application layer.
 
 ## 1. Purpose
@@ -323,6 +323,16 @@ configuration recorded in the 2026-11-25 amendment to
 order. `accept` defaults to `LayerError::Unsupported` for client-only layers.
 `accept_stream` carries the TLS-selected ALPN through later layers; the HTTP/2
 inbound requires `h2`.
+
+Connection reuse is split between the Mux.Cool pool, the HTTP/2 `StreamPool`,
+and per-protocol QUIC/XHTTP connection managers. [ADR-0043](decisions/0043-unified-mux.md)
+is accepted: it defines a connection plane (physical connection, carrier,
+carrier stream, protocol session, logical session) with one pool and one
+admission budget. [ADR-0044](decisions/0044-mux-config.md) is accepted: it
+replaces the `mux`/`xudp` booleans with a two-axis `mux` object and schema
+revision 3 under [ADR-0045](decisions/0045-schema-versioning.md). The
+connection-related half of this document is reconciled in the same change
+series rather than patched section by section.
 
 ### 8.4 Inbound and metadata
 
@@ -1071,7 +1081,7 @@ Open questions:
 
 ## 21. Decision index
 
-Current decisions are ADR-0017 through ADR-0042. Historical decisions from the
+Current decisions are ADR-0017 through ADR-0045. Historical decisions from the
 initial implementation are ADR-0001 through ADR-0016 and remain in
 [`docs/decisions/`](decisions/README.md); their bodies are unchanged.
 
