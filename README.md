@@ -32,7 +32,7 @@ proxy protocols, rule-based routing, and latency-aware outbound selection.
   `MetricsSink`.
 - Optional DNS (`dns` feature): a bounded TTL cache, UDP/TCP/DoT/DoH upstreams,
   explicit fallback, and an injectable `DnsResolver` override.
-- Strict JSON configuration, schema version 2. TLS credentials are inline PEM.
+- Strict JSON configuration, schema version 3. TLS credentials are inline PEM.
 
 ## Workspace
 

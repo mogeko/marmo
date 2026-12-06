@@ -71,7 +71,7 @@ your own `CancellationToken::cancelled()`; take `Instance::handle` before
 
 ## Configuration
 
-Configuration is schema version 2 and is parsed strictly: unknown fields, a
+Configuration is schema version 3 and is parsed strictly: unknown fields, a
 wrong version, and out-of-range values are errors reported with a JSON path.
 TLS credentials are inline PEM. See the
 [configuration reference](https://github.com/mogeko/marmo/blob/master/docs/architecture.md)

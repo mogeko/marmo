@@ -71,9 +71,11 @@ are complete.
 | P2-12 | Root-level HTTP/2 multiplexing and pooling | Done | P2-4 | Multiple streams per connection, 4/16/64 pool bounds, inbound stream budget, tests (ADR-0031) |
 | P2-13 | Fixture parity for all codecs | Done | P1-5, P2-1..P2-4 | Golden fixtures per codec, Mux fuzz target in the CI smoke, provenance, differential interop records |
 | P2-14 | Client-side Mux.Cool pooling (VMess/VLESS) | Done | P2-1, P2-7 | Pool bounds, TCP/UDP/mixed, Xray interop |
+| P2-15 | Unified connection plane and mux/UDP configuration | Done | P2-12, P2-14 | `SessionPool`; shared session budget; `mux` object; schema revision 3 (ADR-0043, ADR-0044, ADR-0045) |
 
 **Phase 2 gate:** every item is complete. VMess landed under ADR-0025, DNS
-under ADR-0030, and root HTTP/2 multiplexing/pooling under ADR-0031.
+under ADR-0030, root HTTP/2 multiplexing/pooling under ADR-0031, and the
+connection plane and `mux` configuration under ADR-0043/ADR-0044.
 
 ## Phase 3 — QUIC, TUIC, Hysteria2, gRPC, XHTTP
 
