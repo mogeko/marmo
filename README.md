@@ -18,18 +18,21 @@ proxy protocols, rule-based routing, and latency-aware outbound selection.
   supports TCP, direct UDP, and Mux.Cool. The `mux` object enables client-side
   pooling for both: `mode: "protocol"` selects Mux.Cool and
   `mode: "transport"` uses the HTTP/2 pool. HTTP/2 connections are pooled and
-  carry many streams per connection (ADR-0031, ADR-0044). TUIC supports
-  TCP, native QUIC datagram UDP, and quic-mode stream UDP (ADR-0036).
-  Hysteria2 supports HTTP/3 authentication, TCP, and QUIC-datagram UDP, with
-  static-string masquerade and a bounded Brutal-compatible controller
-  (ADR-0037).
+  carry many streams per connection (ADR-0031, ADR-0044). TUIC supports TCP,
+  native QUIC datagram UDP, and quic-mode stream UDP, with a bounded
+  four-connection pool when `mux.mode` is `auto` or `transport` (ADR-0036,
+  ADR-0046).
+  Hysteria2 supports HTTP/3 authentication, TCP, and QUIC-datagram UDP, with a
+  bounded four-connection pool when `mux.mode` is `auto` or `transport`,
+  static-string masquerade, and a bounded Brutal-compatible controller
+  (ADR-0037, ADR-0046).
 - Routing: exact/suffix/keyword domains, IP CIDR, port and port ranges,
   network, and inbound tags; large domain/IP sets and process identity are
   supplied by the embedder through injected providers.
 - Limits: global connection cap plus handshake, idle, and half-close timeouts.
-- Metrics: connection, HTTP/2/TUIC/Hysteria2 stream, byte, timeout,
-  UDP-session, association, health-probe, and DNS counters with an optional
-  `MetricsSink`.
+- Metrics: connection, HTTP/2/TUIC/Hysteria2 stream, pooled-connection, byte,
+  timeout, UDP-session, association, health-probe, and DNS counters with an
+  optional `MetricsSink`.
 - Optional DNS (`dns` feature): a bounded TTL cache, UDP/TCP/DoT/DoH upstreams,
   explicit fallback, and an injectable `DnsResolver` override.
 - Strict JSON configuration, schema version 3. TLS credentials are inline PEM.

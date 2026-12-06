@@ -277,13 +277,12 @@ pub(super) fn validate_tuic(outbound: &RawOutbound, index: usize) -> Result<(), 
     reject_selector_fields(outbound, index)?;
     if outbound.method.is_some()
         || outbound.transport.is_some()
-        || outbound.mux.is_some()
         || outbound.security.is_some()
         || outbound.auth_timeout_s.is_some()
     {
         return Err(fail(
             format!("outbounds[{index}]"),
-            "tuic does not take method, transport, mux, security, or auth_timeout_s",
+            "tuic does not take method, transport, security, or auth_timeout_s",
         ));
     }
     let server_text = outbound
@@ -335,6 +334,7 @@ pub(super) fn validate_tuic(outbound: &RawOutbound, index: usize) -> Result<(), 
             "must be 0..3600",
         ));
     }
+    resolve_quic_mux(outbound.mux, index)?;
     Ok(())
 }
 
@@ -343,7 +343,6 @@ pub(super) fn validate_hysteria2(outbound: &RawOutbound, index: usize) -> Result
     if outbound.method.is_some()
         || outbound.uuid.is_some()
         || outbound.transport.is_some()
-        || outbound.mux.is_some()
         || outbound.security.is_some()
         || outbound.udp.is_some()
         || outbound.masquerade.is_some()
@@ -354,7 +353,7 @@ pub(super) fn validate_hysteria2(outbound: &RawOutbound, index: usize) -> Result
     {
         return Err(fail(
             format!("outbounds[{index}]"),
-            "hysteria2 does not take method, uuid, transport, mux, security, udp, masquerade, auth_timeout_s, heartbeat_s, congestion_control, or udp_relay_mode",
+            "hysteria2 does not take method, uuid, transport, security, udp, masquerade, auth_timeout_s, heartbeat_s, congestion_control, or udp_relay_mode",
         ));
     }
     let server_text = outbound.server.as_deref().ok_or_else(|| {
@@ -405,6 +404,7 @@ pub(super) fn validate_hysteria2(outbound: &RawOutbound, index: usize) -> Result
             "brutal requires a positive up_bps or down_bps",
         ));
     }
+    resolve_quic_mux(outbound.mux, index)?;
     Ok(())
 }
 
@@ -488,6 +488,37 @@ pub(super) fn validate_vmess(outbound: &RawOutbound, index: usize) -> Result<(),
         index,
     )?;
     Ok(())
+}
+
+/// Resolves the `mux` object for a QUIC-only protocol.
+pub(crate) fn resolve_quic_mux(raw: Option<Mux>, index: usize) -> Result<Mux, ConfigError> {
+    let path = format!("outbounds[{index}].mux");
+    let Some(raw) = raw else {
+        return Ok(Mux {
+            mode: MuxMode::Off,
+            udp: MuxUdp::Auto,
+        });
+    };
+    if raw.udp != MuxUdp::Auto {
+        return Err(fail(
+            format!("{path}.udp"),
+            "udp carriage is protocol-specific for this outbound",
+        ));
+    }
+    let mode = match raw.mode {
+        MuxMode::Off => MuxMode::Off,
+        MuxMode::Auto | MuxMode::Transport => MuxMode::Transport,
+        MuxMode::Protocol => {
+            return Err(fail(
+                format!("{path}.mode"),
+                "protocol mux is not supported by this protocol",
+            ));
+        }
+    };
+    Ok(Mux {
+        mode,
+        udp: MuxUdp::Auto,
+    })
 }
 
 /// Resolves the `mux` object to concrete carrier and UDP policies.

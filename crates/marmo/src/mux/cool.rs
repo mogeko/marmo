@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::mux::pool::{
-    Backpressure, SessionConnection, SessionDialer, SessionPool, SessionPoolConfig,
+    Backpressure, Selection, SessionConnection, SessionDialer, SessionPool, SessionPoolConfig,
 };
 use crate::mux::{Frame, MuxReader, MuxWriter, invalid};
 use crate::outbound::datagram::BoxDatagram;
@@ -112,6 +112,7 @@ pub(crate) fn pool_config() -> SessionPoolConfig {
         max_streams_per_connection: MAX_SESSIONS,
         max_in_flight: MAX_CONNECTIONS * MAX_SESSIONS,
         backpressure: Backpressure::Reject,
+        selection: Selection::RoundRobin,
     }
 }
 

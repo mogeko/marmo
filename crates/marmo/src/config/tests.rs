@@ -208,6 +208,60 @@ fn resolves_auto_mux() {
 }
 
 #[test]
+fn resolves_tuic_mux() {
+    let pooled = Config::from_json(
+        r#"{"outbounds":[{"tag":"tu","protocol":"tuic","server":"proxy.example:443",
+            "uuid":"00000000-0000-0000-0000-000000000001","password":"secret",
+            "tls":{"alpn":["h3"]},"mux":{"mode":"auto"}}]}"#,
+    )
+    .expect("tuic auto");
+    let Outbound::Tuic { mux, .. } = &pooled.outbounds()[0] else {
+        panic!("expected tuic");
+    };
+    assert_eq!(mux.mode, MuxMode::Transport);
+    assert_eq!(mux.udp, MuxUdp::Auto);
+
+    let single = Config::from_json(
+        r#"{"outbounds":[{"tag":"tu","protocol":"tuic","server":"proxy.example:443",
+            "uuid":"00000000-0000-0000-0000-000000000001","password":"secret",
+            "tls":{"alpn":["h3"]}}]}"#,
+    )
+    .expect("tuic single");
+    let Outbound::Tuic { mux, .. } = &single.outbounds()[0] else {
+        panic!("expected tuic");
+    };
+    assert_eq!(mux.mode, MuxMode::Off);
+}
+
+#[test]
+fn resolves_hysteria2_mux() {
+    let pooled = Config::from_json(
+        r#"{"outbounds":[{"tag":"hy","protocol":"hysteria2","server":"proxy.example:443",
+            "password":"secret","congestion":"bbr",
+            "bandwidth":{"up_bps":1000,"down_bps":2000},
+            "tls":{"alpn":["h3"]},"mux":{"mode":"transport"}}]}"#,
+    )
+    .expect("hysteria2 transport");
+    let Outbound::Hysteria2 { mux, .. } = &pooled.outbounds()[0] else {
+        panic!("expected hysteria2");
+    };
+    assert_eq!(mux.mode, MuxMode::Transport);
+    assert_eq!(mux.udp, MuxUdp::Auto);
+
+    let single = Config::from_json(
+        r#"{"outbounds":[{"tag":"hy","protocol":"hysteria2","server":"proxy.example:443",
+            "password":"secret","congestion":"bbr",
+            "bandwidth":{"up_bps":1000,"down_bps":2000},
+            "tls":{"alpn":["h3"]}}]}"#,
+    )
+    .expect("hysteria2 single");
+    let Outbound::Hysteria2 { mux, .. } = &single.outbounds()[0] else {
+        panic!("expected hysteria2");
+    };
+    assert_eq!(mux.mode, MuxMode::Off);
+}
+
+#[test]
 fn parses_defaults() {
     let config = Config::from_json("{}").expect("parse");
     assert_eq!(config.version(), 3);

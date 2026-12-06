@@ -497,6 +497,7 @@ impl InstanceBuilder {
                     congestion_control,
                     udp_relay_mode,
                     heartbeat_s,
+                    mux,
                     ..
                 } => OutboundConfig::Tuic {
                     server: server.clone(),
@@ -507,6 +508,7 @@ impl InstanceBuilder {
                     udp_relay_mode: *udp_relay_mode,
                     heartbeat: (*heartbeat_s != 0)
                         .then(|| Duration::from_secs(u64::from(*heartbeat_s))),
+                    mux: *mux,
                 },
                 ConfigOutbound::Hysteria2 {
                     server,
@@ -514,6 +516,7 @@ impl InstanceBuilder {
                     tls,
                     congestion,
                     bandwidth,
+                    mux,
                     ..
                 } => OutboundConfig::Hysteria2 {
                     server: server.clone(),
@@ -521,6 +524,7 @@ impl InstanceBuilder {
                     tls: outbound_tls_config(tls, server, tag, Some("h3"), None)?,
                     congestion: hysteria2_congestion(*congestion),
                     bandwidth: *bandwidth,
+                    mux: *mux,
                 },
                 ConfigOutbound::Vless {
                     server,

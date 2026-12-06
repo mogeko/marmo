@@ -488,6 +488,8 @@ pub enum Outbound {
         udp_relay_mode: UdpRelayMode,
         /// Heartbeat interval in seconds; `0` disables it.
         heartbeat_s: u16,
+        /// Connection pooling.
+        mux: Mux,
     },
     /// Hysteria2 over QUIC.
     Hysteria2 {
@@ -503,6 +505,8 @@ pub enum Outbound {
         congestion: Hysteria2Congestion,
         /// Bandwidth policy in bytes per second.
         bandwidth: Bandwidth,
+        /// Connection pooling.
+        mux: Mux,
     },
     /// VLESS.
     Vless {
@@ -607,6 +611,7 @@ impl Outbound {
                 })?,
                 congestion: raw.congestion.unwrap_or_default(),
                 bandwidth: raw.bandwidth.unwrap_or_default(),
+                mux: crate::validate::resolve_quic_mux(raw.mux, index)?,
             }),
             RawOutboundProtocol::Tuic => Ok(Self::Tuic {
                 tag: raw.tag.clone(),
@@ -625,6 +630,7 @@ impl Outbound {
                 congestion_control: raw.congestion_control.unwrap_or_default(),
                 udp_relay_mode: raw.udp_relay_mode.unwrap_or_default(),
                 heartbeat_s: raw.heartbeat_s.unwrap_or(10),
+                mux: crate::validate::resolve_quic_mux(raw.mux, index)?,
             }),
             RawOutboundProtocol::Vless => Ok(Self::Vless {
                 tag: raw.tag.clone(),
@@ -705,12 +711,14 @@ impl Outbound {
                 tls,
                 congestion,
                 bandwidth,
+                mux,
             } => {
                 let mut raw = Self::server_raw(tag, RawOutboundProtocol::Hysteria2, server);
                 raw.password = Some(password.expose().to_owned());
                 raw.tls = Some(tls.clone());
                 raw.congestion = Some(*congestion);
                 raw.bandwidth = Some(*bandwidth);
+                raw.mux = Some(*mux);
                 raw
             }
             Self::Tuic {
@@ -722,6 +730,7 @@ impl Outbound {
                 congestion_control,
                 udp_relay_mode,
                 heartbeat_s,
+                mux,
             } => {
                 let mut raw = Self::server_raw(tag, RawOutboundProtocol::Tuic, server);
                 raw.uuid = Some(uuid.to_string());
@@ -730,6 +739,7 @@ impl Outbound {
                 raw.congestion_control = Some(*congestion_control);
                 raw.udp_relay_mode = Some(*udp_relay_mode);
                 raw.heartbeat_s = Some(*heartbeat_s);
+                raw.mux = Some(*mux);
                 raw
             }
             Self::Vless {

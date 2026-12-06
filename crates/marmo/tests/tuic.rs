@@ -52,6 +52,24 @@ async fn server_with_auth_timeout(auth_timeout: u16) -> (SocketAddr, MarmoInstan
 }
 
 async fn client(server: SocketAddr, mode: &str) -> (SocketAddr, MarmoInstance) {
+    client_with_mux(server, mode, None).await
+}
+
+async fn client_with_mux(
+    server: SocketAddr, mode: &str, mux: Option<&str>,
+) -> (SocketAddr, MarmoInstance) {
+    let mut outbound = json!({
+        "tag": "tuic",
+        "protocol": "tuic",
+        "server": server.to_string(),
+        "uuid": UUID,
+        "password": "secret",
+        "udp_relay_mode": mode,
+        "tls": { "insecure": true, "alpn": ["h3"] }
+    });
+    if let Some(mode) = mux {
+        outbound["mux"] = json!({ "mode": mode });
+    }
     let instance = MarmoInstance::start(
         &json!({
             "limits": { "max_connections": 16, "handshake_timeout_s": 10, "idle_timeout_s": 10 },
@@ -60,15 +78,7 @@ async fn client(server: SocketAddr, mode: &str) -> (SocketAddr, MarmoInstance) {
                 "protocol": "socks5",
                 "listen": "127.0.0.1:0"
             }],
-            "outbounds": [{
-                "tag": "tuic",
-                "protocol": "tuic",
-                "server": server.to_string(),
-                "uuid": UUID,
-                "password": "secret",
-                "udp_relay_mode": mode,
-                "tls": { "insecure": true, "alpn": ["h3"] }
-            }],
+            "outbounds": [outbound],
             "route": { "final": "tuic" }
         })
         .to_string(),
@@ -272,6 +282,58 @@ async fn relays_tcp_through_tuic() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pooled_tuic_reuses_one_connection_for_two_streams() {
+    let _guard = TEST_LOCK.lock().await;
+    let echo = TcpListener::bind(("127.0.0.1", 0)).await.expect("echo");
+    let echo_address = echo.local_addr().expect("echo address");
+    let echo_task = TestTask::spawn("echo", async move {
+        loop {
+            let Ok((mut stream, _)) = echo.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buffer = [0_u8; 1024];
+                loop {
+                    match stream.read(&mut buffer).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => {
+                            if stream.write_all(&buffer[..read]).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    let (server_address, server_instance) = server().await;
+    let (client_address, client_instance) =
+        client_with_mux(server_address, "native", Some("auto")).await;
+
+    let mut first = socks5_connect(client_address, echo_address).await;
+    first.write_all(b"one").await.expect("first write");
+    let mut buffer = [0_u8; 3];
+    first.read_exact(&mut buffer).await.expect("first read");
+    assert_eq!(&buffer, b"one");
+
+    let mut second = socks5_connect(client_address, echo_address).await;
+    second.write_all(b"two").await.expect("second write");
+    second.read_exact(&mut buffer).await.expect("second read");
+    assert_eq!(&buffer, b"two");
+
+    let snapshot = client_instance.handle.metrics();
+    assert_eq!(snapshot.tuic_connections_opened, 1);
+    assert_eq!(snapshot.tuic_connections_active, 1);
+
+    drop(first);
+    drop(second);
+    client_instance.stop().await;
+    server_instance.stop().await;
+    echo_task.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn accepts_full_cone_replies_from_unknown_sources() {
     let _guard = TEST_LOCK.lock().await;
     let target = UdpSocket::bind(("127.0.0.1", 0)).await.expect("target");
@@ -324,7 +386,8 @@ async fn relays_udp_through_tuic_native() {
     });
 
     let (server_address, server_instance) = server().await;
-    let (client_address, client_instance) = client(server_address, "native").await;
+    let (client_address, client_instance) =
+        client_with_mux(server_address, "native", Some("auto")).await;
     let (control, relay) = socks5_udp_associate(client_address).await;
     let socket = UdpSocket::bind(("127.0.0.1", 0)).await.expect("udp client");
     socket
@@ -339,6 +402,9 @@ async fn relays_udp_through_tuic_native() {
     assert_eq!(&buffer[10..length], b"hello");
     drop(control);
 
+    let snapshot = client_instance.handle.metrics();
+    assert_eq!(snapshot.tuic_connections_opened, 1);
+    assert_eq!(snapshot.tuic_connections_active, 1);
     client_instance.stop().await;
     server_instance.stop().await;
     echo_task.shutdown().await;

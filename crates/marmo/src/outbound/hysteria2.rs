@@ -18,13 +18,17 @@ use marmo_transport::quic::{QuicClientEndpoint, QuicConnection};
 use marmo_transport::{BoxFuture, BoxStream};
 use tokio::io::AsyncWriteExt;
 use tokio::runtime::Handle;
-use tokio::sync::{Mutex as AsyncMutex, mpsc};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{Bandwidth, SecretString};
+use crate::config::{Bandwidth, Mux, MuxMode, SecretString};
 use crate::direct::Dialer;
 use crate::hysteria2::read_tcp_response;
+use crate::metrics::{MetricEvent, Metrics};
+use crate::mux::pool::{
+    Backpressure, Selection, SessionConnection, SessionDialer, SessionPool, SessionPoolConfig,
+};
 use crate::outbound::datagram::{BoxDatagram, Datagram, DatagramError};
 use crate::outbound::{Connected, Outbound};
 
@@ -40,47 +44,41 @@ pub(crate) struct Hysteria2Outbound {
     pub(crate) tls: crate::instance::OutboundTlsConfig,
     pub(crate) congestion: marmo_transport::quic::QuicCongestion,
     pub(crate) bandwidth: Bandwidth,
+    pub(crate) mux: Mux,
     pub(crate) dialer: Dialer,
-    pub(crate) runtime: OnceLock<Arc<Hysteria2Runtime>>,
+    pub(crate) metrics: Arc<Metrics>,
+    pub(crate) pool: OnceLock<Arc<Hysteria2Pool>>,
 }
+
+/// The Hysteria2 outbound pool.
+pub(crate) type Hysteria2Pool = SessionPool<Arc<Hysteria2Connection>>;
 
 impl Outbound for Hysteria2Outbound {
     fn connect<'a>(&'a self, target: &'a Endpoint) -> BoxFuture<'a, io::Result<Connected>> {
         Box::pin(async move {
-            let runtime = self.runtime()?;
-            let mut last_error = None;
-            for attempt in 0..2 {
-                let result = async {
-                    let connection = runtime.connection().await?;
-                    connection.open_tcp(target).await
-                }
-                .await;
-                match result {
-                    Ok(stream) => return Ok(Connected::with_bound(stream, None)),
-                    Err(error) if attempt == 0 => {
-                        runtime.invalidate().await;
-                        last_error = Some(error);
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            Err(last_error.unwrap_or_else(|| io::Error::other("Hysteria2 connection failed")))
+            let pool = self.pool()?;
+            let stream = pool.open_stream(Some(target)).await?;
+            Ok(Connected::with_bound(stream, None))
         })
     }
 
     fn connect_datagram<'a>(
-        &'a self, _target: &'a Endpoint, _ipv4: bool,
+        &'a self, target: &'a Endpoint, _ipv4: bool,
     ) -> BoxFuture<'a, io::Result<Option<BoxDatagram>>> {
         Box::pin(async move {
-            let runtime = self.runtime()?;
-            let connection = runtime.connection().await?;
-            let datagram = connection.open_datagram().await?;
-            Ok(Some(Box::new(datagram) as BoxDatagram))
+            let pool = self.pool()?;
+            let Some(datagram) = pool.open_datagram(Some(target)).await? else {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "Hysteria2 server has UDP disabled",
+                ));
+            };
+            Ok(Some(datagram))
         })
     }
 
     fn start(&self, runtime: &Handle, token: &CancellationToken) -> Vec<JoinHandle<()>> {
-        if self.runtime.get().is_some() {
+        if self.pool.get().is_some() {
             return Vec::new();
         }
         let rate = Arc::new(AtomicU64::new(self.bandwidth.up_bps));
@@ -97,29 +95,42 @@ impl Outbound for Hysteria2Outbound {
         let Ok(endpoint) = endpoint else {
             return Vec::new();
         };
-        let state = Arc::new(Hysteria2Runtime {
-            endpoint,
+        let dialer = Arc::new(Hysteria2Dialer {
+            endpoint: endpoint.clone(),
             server: self.server.clone(),
             dialer: self.dialer.clone(),
             password: Arc::clone(&self.password),
             bandwidth: self.bandwidth,
             rate,
+            metrics: Arc::clone(&self.metrics),
             runtime: runtime.clone(),
             token: token.child_token(),
-            connection: AsyncMutex::new(None),
         });
-        let _ = self.runtime.set(Arc::clone(&state));
-        let supervisor = Arc::clone(&state);
-        vec![runtime.spawn(async move {
-            supervisor.token.cancelled().await;
-            supervisor.endpoint.close();
-        })]
+        let connections = if self.mux.mode == MuxMode::Transport {
+            4
+        } else {
+            1
+        };
+        let pool = Hysteria2Pool::new(
+            runtime.clone(),
+            token.clone(),
+            dialer,
+            pool_config(connections),
+        );
+        let pool_supervisor = pool.supervisor();
+        let _ = self.pool.set(pool);
+        let endpoint_token = token.child_token();
+        let endpoint_supervisor = runtime.spawn(async move {
+            endpoint_token.cancelled().await;
+            endpoint.close();
+        });
+        vec![endpoint_supervisor, pool_supervisor]
     }
 }
 
 impl Hysteria2Outbound {
-    fn runtime(&self) -> io::Result<Arc<Hysteria2Runtime>> {
-        self.runtime.get().cloned().ok_or_else(|| {
+    fn pool(&self) -> io::Result<Arc<Hysteria2Pool>> {
+        self.pool.get().cloned().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotConnected,
                 "Hysteria2 outbound is not started",
@@ -128,97 +139,84 @@ impl Hysteria2Outbound {
     }
 }
 
-pub(crate) struct Hysteria2Runtime {
+fn pool_config(connections: usize) -> SessionPoolConfig {
+    SessionPoolConfig {
+        max_connections: connections,
+        max_streams_per_connection: 64,
+        max_in_flight: connections * 64,
+        backpressure: Backpressure::Wait,
+        selection: Selection::LeastLoaded,
+    }
+}
+
+struct Hysteria2Dialer {
     endpoint: QuicClientEndpoint,
     server: Endpoint,
     dialer: Dialer,
     password: Arc<SecretString>,
     bandwidth: Bandwidth,
     rate: Arc<AtomicU64>,
+    metrics: Arc<Metrics>,
     runtime: Handle,
     token: CancellationToken,
-    connection: AsyncMutex<Option<Arc<Hysteria2Connection>>>,
 }
 
-impl Hysteria2Runtime {
-    async fn invalidate(&self) {
-        *self.connection.lock().await = None;
-    }
-
-    async fn connection(&self) -> io::Result<Arc<Hysteria2Connection>> {
-        let mut guard = self.connection.lock().await;
-        if let Some(connection) = guard.as_ref()
-            && !connection.is_closed()
-        {
-            return Ok(Arc::clone(connection));
-        }
-        let mut last_error = None;
-        for attempt in 0..2 {
-            match self.connect_once().await {
-                Ok((connection, h3_guard, udp, rate)) => {
-                    if let Some(rate) = rate {
-                        self.rate.store(rate, Ordering::Relaxed);
-                        connection.set_bandwidth(rate);
-                    }
-                    let tuic = Hysteria2Connection::new(
-                        connection,
-                        h3_guard,
-                        udp,
-                        self.runtime.clone(),
-                        self.token.child_token(),
-                    );
-                    *guard = Some(Arc::clone(&tuic));
-                    return Ok(tuic);
-                }
-                Err(error) if attempt == 0 => last_error = Some(error),
-                Err(error) => return Err(error),
+impl SessionDialer<Arc<Hysteria2Connection>> for Hysteria2Dialer {
+    fn dial(&self) -> BoxFuture<'_, io::Result<Arc<Hysteria2Connection>>> {
+        Box::pin(async move {
+            let remote = self
+                .dialer
+                .resolve(&self.server)
+                .await
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            let connection = self
+                .endpoint
+                .connect(remote)
+                .await
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            let request = http::Request::builder()
+                .method(http::Method::POST)
+                .uri("https://hysteria/auth")
+                .header("hysteria-auth", self.password.expose())
+                .header("hysteria-cc-rx", self.bandwidth.down_bps.to_string())
+                .body(())
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            let (response, h3_guard) = h3::request(connection.clone(), request)
+                .await
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            if response.status().as_u16() != 233 {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Hysteria2 authentication failed",
+                ));
             }
-        }
-        Err(last_error.unwrap_or_else(|| io::Error::other("Hysteria2 connection failed")))
-    }
-
-    async fn connect_once(&self) -> io::Result<(QuicConnection, H3ClientGuard, bool, Option<u64>)> {
-        let remote = self
-            .dialer
-            .resolve(&self.server)
-            .await
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        let connection = self
-            .endpoint
-            .connect(remote)
-            .await
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        let request = http::Request::builder()
-            .method(http::Method::POST)
-            .uri("https://hysteria/auth")
-            .header("hysteria-auth", self.password.expose())
-            .header("hysteria-cc-rx", self.bandwidth.down_bps.to_string())
-            .body(())
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        let (response, h3_guard) = h3::request(connection.clone(), request)
-            .await
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        if response.status().as_u16() != 233 {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Hysteria2 authentication failed",
-            ));
-        }
-        let udp = response
-            .headers()
-            .get("hysteria-udp")
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.eq_ignore_ascii_case("true"));
-        let rate = response
-            .headers()
-            .get("hysteria-cc-rx")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse::<u64>().ok());
-        Ok((connection, h3_guard, udp, rate))
+            let udp = response
+                .headers()
+                .get("hysteria-udp")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.eq_ignore_ascii_case("true"));
+            let rate = response
+                .headers()
+                .get("hysteria-cc-rx")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<u64>().ok());
+            if let Some(rate) = rate {
+                self.rate.store(rate, Ordering::Relaxed);
+                connection.set_bandwidth(rate);
+            }
+            Ok(Hysteria2Connection::new(
+                connection,
+                h3_guard,
+                udp,
+                self.runtime.clone(),
+                self.token.child_token(),
+                Arc::clone(&self.metrics),
+            ))
+        })
     }
 }
 
-struct Hysteria2Connection {
+pub(crate) struct Hysteria2Connection {
     connection: QuicConnection,
     _h3: H3ClientGuard,
     udp: bool,
@@ -227,13 +225,15 @@ struct Hysteria2Connection {
     next_session: AtomicU32,
     next_packet: AtomicU16,
     reassemblies: Mutex<HashMap<(u32, u16), Reassembly>>,
+    metrics: Arc<Metrics>,
 }
 
 impl Hysteria2Connection {
     fn new(
         connection: QuicConnection, h3: H3ClientGuard, udp: bool, runtime: Handle,
-        token: CancellationToken,
+        token: CancellationToken, metrics: Arc<Metrics>,
     ) -> Arc<Self> {
+        metrics.record(MetricEvent::Hysteria2ConnectionOpened);
         let this = Arc::new(Self {
             connection,
             _h3: h3,
@@ -243,6 +243,7 @@ impl Hysteria2Connection {
             next_session: AtomicU32::new(1),
             next_packet: AtomicU16::new(1),
             reassemblies: Mutex::new(HashMap::new()),
+            metrics,
         });
         let dispatcher = Arc::clone(&this);
         let _dispatcher = runtime.spawn(async move {
@@ -253,6 +254,12 @@ impl Hysteria2Connection {
 
     fn is_closed(&self) -> bool {
         self.connection.is_closed()
+    }
+
+    fn shutdown(&self) {
+        self.token.cancel();
+        self.connection
+            .close(0, b"Hysteria2 pool connection closed");
     }
 
     async fn open_tcp(&self, target: &Endpoint) -> io::Result<BoxStream> {
@@ -384,6 +391,51 @@ impl Hysteria2Connection {
             payload.extend_from_slice(part.as_deref().unwrap_or_default());
         }
         Some((address, payload))
+    }
+}
+
+impl SessionConnection for Arc<Hysteria2Connection> {
+    fn open_stream<'a>(
+        &'a self, target: Option<&'a Endpoint>,
+    ) -> BoxFuture<'a, io::Result<BoxStream>> {
+        Box::pin(async move {
+            let target = target.ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "Hysteria2 requires a target")
+            })?;
+            Hysteria2Connection::open_tcp(self, target).await
+        })
+    }
+
+    fn open_datagram<'a>(
+        &'a self, _target: Option<&'a Endpoint>,
+    ) -> BoxFuture<'a, io::Result<Option<BoxDatagram>>> {
+        Box::pin(async move {
+            if !self.udp {
+                return Ok(None);
+            }
+            let datagram = Hysteria2Connection::open_datagram(self).await?;
+            Ok(Some(Box::new(datagram) as BoxDatagram))
+        })
+    }
+
+    fn is_closed(&self) -> bool {
+        Hysteria2Connection::is_closed(self)
+    }
+
+    fn close(&self) {
+        Hysteria2Connection::shutdown(self);
+    }
+
+    fn wait_closed(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move { self.connection.wait_closed().await })
+    }
+}
+
+impl Drop for Hysteria2Connection {
+    fn drop(&mut self) {
+        self.token.cancel();
+        self.connection.close(0, b"Hysteria2 connection dropped");
+        self.metrics.record(MetricEvent::Hysteria2ConnectionClosed);
     }
 }
 

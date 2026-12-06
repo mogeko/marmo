@@ -86,7 +86,7 @@ Everything else is future work (§19):
 | VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2/gRPC/XHTTP) | gRPC multi-mode (P3-13), XHTTP XMUX/auto (P3-17..P3-18) |
 | TLS 1.3 client/server, ALPN, mTLS | `http_head` probes, jitter, backoff |
 | QUIC endpoint, stream, and datagram adapters (`quinn`) | TUIC/Hysteria2 follow-ups (P3-7..P3-12) |
-| TUIC v5 inbound/outbound over QUIC | TUIC multi-user and connection pooling (P3-7/P3-8) |
+| TUIC v5 inbound/outbound over QUIC | TUIC multi-user (P3-7) |
 | Hysteria2 inbound/outbound over QUIC | Brutal parity, Salamander, multi-user, injected masquerade (P3-9..P3-12) |
 | manual/RR/random/fallback/least-latency, TCP probes, root-level H2 pooling | — |
 | domain/suffix/keyword/CIDR/port/range/inbound rules; injected domain/IP sets | TUN, transparent proxying |
@@ -350,9 +350,12 @@ than `quinn`'s defaults: four client connections per endpoint, 64 streams per
 direction per connection, 30 s idle, 256 KiB stream and 1 MiB connection
 windows, 256 KiB datagram buffers, and a 64-entry server incoming queue with a
 1 MiB total handshake buffer. TUIC implements its protocol framing in `marmo`
-over these primitives; Hysteria2 does the same. TUIC and Hysteria2 connection
-pooling (P3-8) uses `SessionPool<QuicConnection>` without a second pool
-implementation. XHTTP `stream-one` is an H2 mode under ADR-0039 and an H3 mode
+over these primitives; Hysteria2 does the same. TUIC and Hysteria2 use one
+`SessionPool` per outbound (ADR-0046): `mux.mode = "off"` keeps one
+connection, `auto`/`transport` allow four, and selection is least-loaded. Each
+carrier owns its authentication, UDP association namespace, reply dispatcher,
+TUIC heartbeat or Hysteria2 H3 guard, and 64-session budget. XHTTP
+`stream-one` is an H2 mode under ADR-0039 and an H3 mode
 under ADR-0040; the H3 path is a UDP-only QUIC listener and reuses the same
 QUIC endpoint with one outbound connection per H3 node. XHTTP `stream-up` adds
 a bounded per-inbound session table for upload/download pairing; H2 and H3
@@ -408,7 +411,7 @@ Mux.Cool is a protocol carrier; HTTP/2, QUIC, and XHTTP are transport
 carriers. [ADR-0043](decisions/0043-unified-mux.md) records the model and
 [ADR-0044](decisions/0044-mux-config.md) records the `mux` object and schema
 revision 3 under [ADR-0045](decisions/0045-schema-versioning.md). QUIC pooling
-(P3-8) and XMUX (P3-17) will reuse the same pool.
+(P3-8, ADR-0046) uses the same pool; XMUX (P3-17) will reuse it.
 
 ### 8.4 Inbound and metadata
 
@@ -539,15 +542,21 @@ stream is reset without closing the shared connection (ADR-0031).
 - TUIC uses a per-QUIC-connection association table capped at 128 entries.
   Each association takes a session permit from the shared budget and is bound
   to the outbound tag selected by its first packet; `native` carries packets in
-  QUIC datagrams and `quic` in unidirectional streams. An authenticated direct
-  association uses a full-cone socket that accepts replies from any source,
-  while routed outbounds keep their own source policy. Fragments are reassembled
-  under fixed count, size, and timeout bounds.
+  QUIC datagrams and `quic` in unidirectional streams. With `mux.mode =
+  "auto"` or `"transport"`, up to four authenticated connections share the
+  instance session budget; association IDs stay per connection. An
+  authenticated direct association uses a full-cone socket that accepts
+  replies from any source, while routed outbounds keep their own source
+  policy. Fragments are reassembled under fixed count, size, and timeout
+  bounds.
 - Hysteria2 uses a per-connection UDP session table capped at 128 sessions.
-  Each association takes a session permit from the shared budget. Session IDs
-  are 32-bit and carried in QUIC datagrams; fragments are bounded to 64 per
-  packet, 64 KiB of reassembly, 5 s, and 64 incomplete packets. An
-  authenticated direct session uses the same bounded full-cone socket as TUIC.
+  Each association takes a session permit from the shared budget. With
+  `mux.mode = "auto"` or `"transport"`, up to four authenticated connections
+  share the instance session budget; a server with UDP disabled returns
+  `Unsupported` without pruning the carrier. Session IDs are 32-bit and
+  carried in QUIC datagrams; fragments are bounded to 64 per packet, 64 KiB of
+  reassembly, 5 s, and 64 incomplete packets. An authenticated direct session
+  uses the same bounded full-cone socket as TUIC.
 - SOCKS5, Trojan, VLESS, and VMess UDP associations are per-stream rather than
   table entries. A Mux.Cool UDP session additionally takes a session permit; a
   plain TCP association is bounded by its connection permit. Routing runs per
@@ -691,19 +700,22 @@ and interop suite. `Future` means it is not part of the current release.
 | --- | --- | --- |
 | VLESS | `off`, `auto`, `protocol` (Mux.Cool), `transport` (H2/gRPC) | `stream`, `xudp`, `mux` |
 | VMess | `off`, `auto`, `protocol`, `transport` | `stream`, `mux` |
-| TUIC | implicit QUIC streams; P3-8 adds bounded pooling | protocol-native (`native`, `quic`) |
-| Hysteria2 | implicit QUIC streams; P3-8 adds bounded pooling | QUIC datagrams |
+| TUIC | `off`, `auto`, `transport` (four-connection pool) | protocol-native (`native`, `quic`) |
+| Hysteria2 | `off`, `auto`, `transport` (four-connection pool) | QUIC datagrams |
 | Others | `off` | protocol-native |
 
-`mux` is accepted on VLESS and VMess only. `transport` is limited to H2 and
-gRPC; XHTTP pooling is P3-17 and TUIC/Hysteria2 pooling is P3-8. `protocol`
+`mux` is accepted on VLESS, VMess, TUIC, and Hysteria2. For VLESS/VMess,
+`transport` is limited to H2 and gRPC; XHTTP pooling is P3-17. TUIC and
+Hysteria2 use the QUIC pool from ADR-0046: `off` is one connection and
+`auto`/`transport` is up to four, with protocol-native UDP carriage. `protocol`
 and `udp: "xudp"` are rejected over XHTTP. Because HTTP/2 and gRPC are
 multiplexed transports, `off` still uses their pool while `transport` makes
 the reuse explicit.
 
 The QUIC endpoint, stream, and datagram adapter is implemented and tested
 (ADR-0035). TUIC v5 uses it for TCP, native UDP, and quic-mode UDP (ADR-0036);
-TUIC multi-user and connection pooling are follow-ups (P3-7/P3-8). Hysteria2
+connection pooling is implemented (P3-8, ADR-0046), and TUIC multi-user is a
+follow-up (P3-7). Hysteria2
 uses HTTP/3 authentication and QUIC datagrams (ADR-0037); Brutal parity,
 Salamander, multi-user authentication, and the injected masquerade provider are
 follow-ups (P3-9..P3-12).
@@ -996,9 +1008,12 @@ crate-private. `tower` compatibility is not promised.
   configuration (ADR-0023), so a version 1 document with file paths is
   rejected explicitly rather than parsed as DER.
 - Schema revision 3 replaces the outbound `mux` and `xudp` booleans with the
-  `mux` object (`mode`, `udp`) from ADR-0044, accepted on VLESS and VMess. A
-  version 2 document is rejected with a migration hint; an absent `mux` is
-  off with stream-based UDP.
+  `mux` object (`mode`, `udp`) from ADR-0044. VLESS and VMess use both axes; a
+  version 2 document is rejected with a migration hint.
+- TUIC and Hysteria2 accept `mux` with `mode: off|auto|transport`: `off` keeps
+  one QUIC connection, `auto`/`transport` enables the four-connection pool
+  (ADR-0046); `protocol` and explicit `udp` are rejected. TUIC keeps
+  `udp_relay_mode` and Hysteria2 keeps its datagram carriage.
 - Global `limits` (`max_connections`, `handshake_timeout_s`,
   `idle_timeout_s`, `uplink_only_s`, `downlink_only_s`) are validated when the
   `Config` is built and exposed as `RuntimeLimits` with `Duration` values. UDP
@@ -1116,7 +1131,8 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
   dependency. Per-connection spans and structured logs are planned as P5-4.
 - Counters currently cover accepted/active/rejected/closed connections,
   task panics, per-carrier stream and association counters (HTTP/2, HTTP/3,
-  TUIC, and Hysteria2; all draw from the shared session budget), bytes per
+  TUIC, and Hysteria2; all draw from the shared session budget), TUIC and
+  Hysteria2 pooled-connection opened/active/closed counters, bytes per
   direction, handshake and relay timeouts, UDP sessions, health
   probes/failures, DNS queries/cache hits/fallbacks/failures, and TUIC and
   Hysteria2 stream/UDP-session counters. XHTTP stream-up and packet-up
@@ -1194,7 +1210,7 @@ The current release line is `0.0.4`. The dependency-ordered work list is in
 | Tokio lock-in | accepted in ADR-0017; codecs and policy remain runtime-free |
 | Ecosystem churn in `rustls`/`quinn`/`h2` | adapters isolate versions; pin minor ranges |
 | TUIC full-cone direct replies | only authenticated associations; 128 associations and 128 destinations per association; routed outbounds keep source filtering |
-| TUIC single-connection ceiling | 64/64 stream bound; P3-8 adds bounded connection pooling |
+| TUIC/Hysteria2 stream ceiling | four-connection pool; 64 sessions per connection, least-loaded (ADR-0046) |
 | Hysteria2 HTTP/3 dependency and handoff | h3/h3-quinn adapter is isolated; a handoff test proves the QUIC connection survives auth |
 | Hysteria2 Brutal approximation | fixed-rate window is documented as approximate; P3-9 tracks quic-go parity |
 | Hysteria2 masquerade fingerprinting | static string or 404 in P3-4; P3-12 adds injected file/proxy content |
@@ -1248,3 +1264,4 @@ initial implementation are ADR-0001 through ADR-0016 and remain in
 | [0043](decisions/0043-unified-mux.md) | Connection and session model for multiplexing | Accepted |
 | [0044](decisions/0044-mux-config.md) | Mux and UDP configuration | Accepted |
 | [0045](decisions/0045-schema-versioning.md) | Schema revision policy | Accepted |
+| [0046](decisions/0046-quic-pooling.md) | QUIC connection pooling | Accepted |

@@ -248,6 +248,27 @@ fn validates_tuic() {
         }]}"#;
     assert!(parse(good_outbound).is_ok());
 
+    let pooled_outbound = r#"{"outbounds":[{
+            "tag":"tu","protocol":"tuic","server":"proxy.example:443",
+            "uuid":"00000000-0000-0000-0000-000000000001","password":"secret",
+            "tls":{"alpn":["h3"]},"mux":{"mode":"auto"}
+        }]}"#;
+    assert!(parse(pooled_outbound).is_ok());
+
+    let protocol_mux = r#"{"outbounds":[{
+            "tag":"tu","protocol":"tuic","server":"proxy.example:443",
+            "uuid":"00000000-0000-0000-0000-000000000001","password":"secret",
+            "tls":{"alpn":["h3"]},"mux":{"mode":"protocol"}
+        }]}"#;
+    assert_path(error(protocol_mux), "outbounds[0].mux.mode");
+
+    let explicit_udp = r#"{"outbounds":[{
+            "tag":"tu","protocol":"tuic","server":"proxy.example:443",
+            "uuid":"00000000-0000-0000-0000-000000000001","password":"secret",
+            "tls":{"alpn":["h3"]},"mux":{"udp":"stream"}
+        }]}"#;
+    assert_path(error(explicit_udp), "outbounds[0].mux.udp");
+
     let missing_outbound_tls = r#"{"outbounds":[{
             "tag":"tu","protocol":"tuic","server":"proxy.example:443",
             "uuid":"00000000-0000-0000-0000-000000000001","password":"secret"
@@ -290,6 +311,27 @@ fn validates_hysteria2() {
             "tls":{"alpn":["h3"]}
         }]}"#;
     assert!(parse(good_outbound).is_ok());
+
+    let pooled_outbound = r#"{"outbounds":[{
+            "tag":"hy","protocol":"hysteria2","server":"proxy.example:443","password":"secret",
+            "congestion":"bbr","bandwidth":{"up_bps":1000,"down_bps":2000},
+            "tls":{"alpn":["h3"]},"mux":{"mode":"auto"}
+        }]}"#;
+    assert!(parse(pooled_outbound).is_ok());
+
+    let protocol_mux = r#"{"outbounds":[{
+            "tag":"hy","protocol":"hysteria2","server":"proxy.example:443","password":"secret",
+            "congestion":"bbr","bandwidth":{"up_bps":1000,"down_bps":2000},
+            "tls":{"alpn":["h3"]},"mux":{"mode":"protocol"}
+        }]}"#;
+    assert_path(error(protocol_mux), "outbounds[0].mux.mode");
+
+    let explicit_udp = r#"{"outbounds":[{
+            "tag":"hy","protocol":"hysteria2","server":"proxy.example:443","password":"secret",
+            "congestion":"bbr","bandwidth":{"up_bps":1000,"down_bps":2000},
+            "tls":{"alpn":["h3"]},"mux":{"udp":"stream"}
+        }]}"#;
+    assert_path(error(explicit_udp), "outbounds[0].mux.udp");
 
     let brutal_without_bandwidth = r#"{"outbounds":[{
             "tag":"hy","protocol":"hysteria2","server":"proxy.example:443","password":"secret",
