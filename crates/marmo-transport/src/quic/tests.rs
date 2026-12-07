@@ -45,6 +45,7 @@ fn client_endpoint(alpns: &[String]) -> QuicClientEndpoint {
             handshake_timeout: None,
             congestion: None,
             brutal_rate: None,
+            keep_alive: None,
         },
     )
     .expect("client endpoint")
@@ -261,6 +262,7 @@ async fn idle_timeout_closes_the_connection() {
             handshake_timeout: None,
             congestion: None,
             brutal_rate: None,
+            keep_alive: None,
         },
     )
     .expect("client endpoint");

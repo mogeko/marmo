@@ -17,6 +17,7 @@
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
@@ -72,6 +73,8 @@ pub struct H2ClientOptions {
     pub tls: bool,
     /// Stream framing.
     pub mode: H2Mode,
+    /// Keepalive PING interval; `None` disables it.
+    pub keep_alive: Option<Duration>,
 }
 
 /// Parameters for an HTTP/2 server.
@@ -111,10 +114,22 @@ impl H2Client {
         builder
             .max_frame_size(MAX_FRAME)
             .max_header_list_size(MAX_HEADER_LIST);
-        let (sender, connection) = builder
+        let (sender, mut connection) = builder
             .handshake(inner)
             .await
             .map_err(|error| H2Error::Handshake(error.to_string()))?;
+        let keep_alive_task = match (self.options.keep_alive, connection.ping_pong()) {
+            (Some(period), Some(mut ping)) if !period.is_zero() => Some(tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(period).await;
+                    match tokio::time::timeout(period, ping.ping(h2::Ping::opaque())).await {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(_)) | Err(_) => break,
+                    }
+                }
+            })),
+            _ => None,
+        };
         let task = tokio::spawn(async move {
             let _ = connection.await;
         });
@@ -123,6 +138,8 @@ impl H2Client {
                 options: self.options.clone(),
                 sender,
                 task,
+                keep_alive_task,
+                requests: AtomicU32::new(0),
             }),
         })
     }
@@ -132,11 +149,16 @@ struct ClientInner {
     options: H2ClientOptions,
     sender: h2::client::SendRequest<Bytes>,
     task: JoinHandle<()>,
+    keep_alive_task: Option<JoinHandle<()>>,
+    requests: AtomicU32,
 }
 
 impl Drop for ClientInner {
     fn drop(&mut self) {
         self.task.abort();
+        if let Some(task) = self.keep_alive_task.take() {
+            task.abort();
+        }
     }
 }
 
@@ -151,6 +173,30 @@ pub struct H2ClientConnection {
 }
 
 impl H2ClientConnection {
+    /// HTTP requests started on this connection.
+    #[must_use]
+    pub fn requests(&self) -> u32 {
+        self.inner.requests.load(Ordering::Relaxed)
+    }
+
+    fn count_request(&self) {
+        let mut current = self.inner.requests.load(Ordering::Relaxed);
+        loop {
+            if current == u32::MAX {
+                return;
+            }
+            match self.inner.requests.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return,
+                Err(next) => current = next,
+            }
+        }
+    }
+
     /// Opens one HTTP/2 stream and waits for the `200` response head.
     ///
     /// In [`H2Mode::Grpc`] the returned stream is a [`GrpcStream`] and the
@@ -218,6 +264,7 @@ impl H2ClientConnection {
                 (request, StreamKind::Xhttp)
             }
         };
+        self.count_request();
         let (response, send) = sender
             .send_request(request, false)
             .map_err(|error| H2Error::Handshake(error.to_string()))?;
@@ -282,9 +329,11 @@ impl H2ClientConnection {
             .ready()
             .await
             .map_err(|error| H2Error::Handshake(error.to_string()))?;
+        self.count_request();
         let (post_response, post_send) = sender
             .send_request(post, false)
             .map_err(|error| H2Error::Handshake(error.to_string()))?;
+        self.count_request();
         let (get_response, get_send) = sender
             .send_request(get, true)
             .map_err(|error| H2Error::Handshake(error.to_string()))?;
@@ -340,6 +389,7 @@ impl H2ClientConnection {
             .ready()
             .await
             .map_err(|error| H2Error::Handshake(error.to_string()))?;
+        self.count_request();
         let (response, send) = sender
             .send_request(request, true)
             .map_err(|error| H2Error::Handshake(error.to_string()))?;
@@ -403,6 +453,7 @@ impl H2ClientConnection {
             .ready()
             .await
             .map_err(|error| H2Error::Handshake(error.to_string()))?;
+        self.count_request();
         let (response, send) = sender
             .send_request(request, false)
             .map_err(|error| H2Error::Handshake(error.to_string()))?;
@@ -1136,6 +1187,7 @@ mod tests {
             path: path.into(),
             tls: false,
             mode: H2Mode::Tunnel,
+            keep_alive: None,
         })
     }
 
@@ -1154,6 +1206,7 @@ mod tests {
             path: "/".into(),
             tls: false,
             mode: H2Mode::Grpc(GrpcOptions::new(service).expect("service")),
+            keep_alive: None,
         })
     }
 
@@ -1173,6 +1226,7 @@ mod tests {
             path: options.path().to_owned(),
             tls: false,
             mode: H2Mode::Xhttp(options),
+            keep_alive: None,
         })
     }
 
@@ -1193,6 +1247,7 @@ mod tests {
             path: options.path().to_owned(),
             tls: false,
             mode: H2Mode::Xhttp(options),
+            keep_alive: None,
         })
     }
 
@@ -1213,6 +1268,7 @@ mod tests {
             path: options.path().to_owned(),
             tls: false,
             mode: H2Mode::Xhttp(options),
+            keep_alive: None,
         })
     }
 
@@ -1233,6 +1289,7 @@ mod tests {
             path: "@evil/".into(),
             tls: true,
             mode: H2Mode::Tunnel,
+            keep_alive: None,
         };
         assert!(validate_options(&bad_path).is_err());
         let bad_host = H2ClientOptions {
@@ -1240,6 +1297,7 @@ mod tests {
             path: "/h2".into(),
             tls: true,
             mode: H2Mode::Tunnel,
+            keep_alive: None,
         };
         assert!(validate_options(&bad_host).is_err());
     }
@@ -1345,6 +1403,64 @@ mod tests {
         stream.read_exact(&mut buffer).await.expect("read");
         assert_eq!(&buffer, b"ping");
         stream.shutdown().await.expect("shutdown");
+        task.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn xhttp_counts_stream_one_requests() {
+        let (client_io, server_io) = duplex(1024 * 1024);
+        let task = tokio::spawn(async move {
+            let mut stream = xhttp_server("/xhttp")
+                .accept(Box::new(server_io))
+                .await
+                .expect("accept");
+            let mut buffer = [0_u8; 4];
+            stream.read_exact(&mut buffer).await.expect("read");
+            stream.write_all(&buffer).await.expect("write");
+            stream.shutdown().await.expect("shutdown");
+        });
+
+        let connection = xhttp_client("/xhttp")
+            .handshake(Box::new(client_io))
+            .await
+            .expect("handshake");
+        assert_eq!(connection.requests(), 0);
+        let mut stream = connection.open_stream().await.expect("open");
+        assert_eq!(connection.requests(), 1);
+        stream.write_all(b"ping").await.expect("write");
+        let mut buffer = [0_u8; 4];
+        stream.read_exact(&mut buffer).await.expect("read");
+        assert_eq!(&buffer, b"ping");
+        stream.shutdown().await.expect("shutdown");
+        drop(stream);
+        drop(connection);
+        task.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn xhttp_counts_stream_up_requests() {
+        let (client_io, server_io) = duplex(1024 * 1024);
+        let (done_tx, done_rx) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            let mut connection = xhttp_up_server("/xhttp")
+                .accept_connection(Box::new(server_io))
+                .await
+                .expect("accept connection");
+            let _stream = connection
+                .accept_stream()
+                .await
+                .expect("connection")
+                .expect("stream");
+            let _ = done_rx.await;
+        });
+
+        let connection = xhttp_up_client("/xhttp")
+            .handshake(Box::new(client_io))
+            .await
+            .expect("handshake");
+        let _stream = connection.open_stream().await.expect("open");
+        assert_eq!(connection.requests(), 2);
+        let _ = done_tx.send(());
         task.await.expect("server task");
     }
 

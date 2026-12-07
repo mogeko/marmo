@@ -61,6 +61,7 @@ impl QuicClientEndpoint {
         let mut config = ClientConfig::new(Arc::new(crypto));
         config.transport_config(transport_config(
             options.idle_timeout,
+            options.keep_alive,
             options.congestion,
             brutal.clone(),
         )?);
@@ -172,6 +173,7 @@ impl QuicServerEndpoint {
         config
             .transport_config(transport_config(
                 options.idle_timeout,
+                None,
                 options.congestion,
                 brutal.clone(),
             )?)

@@ -163,6 +163,7 @@ async fn quic_client(server: SocketAddr) -> (QuicClientEndpoint, QuicConnection)
             handshake_timeout: None,
             congestion: None,
             brutal_rate: None,
+            keep_alive: None,
         },
     )
     .expect("client endpoint");

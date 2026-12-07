@@ -1651,6 +1651,7 @@ async fn h2_client(server: SocketAddr) -> marmo_transport::H2ClientConnection {
         path: "/h2".into(),
         tls: true,
         mode: marmo_transport::h2::H2Mode::Tunnel,
+        keep_alive: None,
     })
     .handshake(stream)
     .await
@@ -1677,6 +1678,7 @@ async fn grpc_client(server: SocketAddr) -> marmo_transport::H2ClientConnection 
         mode: marmo_transport::h2::H2Mode::Grpc(
             marmo_transport::grpc::GrpcOptions::new("svc").expect("service"),
         ),
+        keep_alive: None,
     })
     .handshake(stream)
     .await

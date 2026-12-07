@@ -47,6 +47,7 @@ pub async fn wait_for_quic(address: SocketAddr, alpn: &[String]) {
                 handshake_timeout: None,
                 congestion: None,
                 brutal_rate: None,
+                keep_alive: None,
             },
         )
         .expect("ready endpoint");

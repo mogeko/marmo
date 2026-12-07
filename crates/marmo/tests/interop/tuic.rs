@@ -150,6 +150,7 @@ async fn connect_quic(server: SocketAddr) -> (QuicClientEndpoint, QuicConnection
                 handshake_timeout: Some(Duration::from_millis(500)),
                 congestion: None,
                 brutal_rate: None,
+                keep_alive: None,
             },
         )
         .expect("probe endpoint");
