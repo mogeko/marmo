@@ -90,8 +90,8 @@ CONNECT, and SOCKS5 CONNECT.
 | VLESS | V2Ray | 5.53 | both | HTTP/2 `PUT` | yes | yes | opt-in | pass |
 | VMess | Xray-core | 26.11.9 | both | TCP, TLS + WebSocket | yes | yes | yes | pass |
 | Mux.Cool | Xray-core | 26.11.9 | both | carried by VLESS and VMess | yes | yes | yes | pass |
-| TUIC v5 | sing-box | 1.14.6 | both | QUIC + TLS, native/quic UDP | yes | yes | — | pass |
-| Hysteria2 | Hysteria | 2.14.0 | both | HTTP/3 auth, QUIC datagrams | yes | yes | — | pass |
+| TUIC v5 | sing-box | 1.14.6 | both | QUIC + TLS, native/quic UDP | yes | yes | outbound pool | pass |
+| Hysteria2 | Hysteria | 2.14.0 | both | HTTP/3 auth, QUIC datagrams | yes | yes | outbound pool | pass |
 
 ## HTTP/1 and SOCKS5
 
@@ -182,6 +182,9 @@ marmo client only:
   direction/mode combinations; 42/42 checks passed including Hysteria2.
 - The test target was a loopback TCP echo server and a loopback UDP echo
   server; no public server or real credential was used.
+- Checked 2026-12-07: `mux.mode = "auto"` with the four-connection pool
+  relayed TCP and native UDP to the same sing-box TUIC inbound over one
+  reused authenticated connection.
 - The reference binary and its configuration were temporary and are not
   committed.
 
@@ -200,6 +203,9 @@ the marmo client:
   and a 3000-byte fragmented UDP payload. 14/14 Hysteria2 checks passed.
 - The masquerade response was a static `hello` string; the auth credential was
   a temporary test password.
+- Checked 2026-12-07: `mux.mode = "auto"` with the four-connection pool
+  relayed TCP and UDP to the same Hysteria2 server over one reused
+  authenticated connection.
 - The reference binary and its configuration were temporary and are not
   committed.
 - Half-close was not part of this SOCKS5 matrix: a reference-to-reference
