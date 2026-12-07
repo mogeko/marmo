@@ -364,7 +364,10 @@ request adapters. XMUX (ADR-0047) uses the same `SessionPool` for H2 and H3:
 absent or all-zero `xmux` follows Xray's defaults (three connections,
 600..900 requests, 1800..3000 seconds, 45/10-second keepalive), an explicit
 object is bounded to 16 connections and 256 sessions, and retirement honours
-reuse, request, and age limits.
+reuse, request, and age limits. XHTTP XMUX selects randomly among eligible
+connections; non-XHTTP carriers keep round-robin or least-loaded. H2 keepalive
+drives `h2::PingPong` every configured interval because the crate has no
+read-idle hook; QUIC uses `TransportConfig::keep_alive_interval`.
 
 TUIC v5 is the first protocol over that endpoint (ADR-0036). A TUIC inbound is
 a UDP-only QUIC listener; `BoundInbound` carries either a TCP listener or a QUIC
