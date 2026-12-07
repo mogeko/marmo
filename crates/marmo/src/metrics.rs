@@ -70,6 +70,12 @@ pub struct MetricsSnapshot {
     pub hysteria2_connections_active: u64,
     /// Hysteria2 QUIC connections closed.
     pub hysteria2_connections_closed: u64,
+    /// XHTTP physical connections opened.
+    pub xhttp_connections_opened: u64,
+    /// XHTTP physical connections currently open.
+    pub xhttp_connections_active: u64,
+    /// XHTTP physical connections closed.
+    pub xhttp_connections_closed: u64,
     /// Bytes relayed from clients to outbounds.
     pub bytes_client_to_remote: u64,
     /// Bytes relayed from outbounds to clients.
@@ -142,6 +148,10 @@ pub enum MetricEvent<'a> {
     Hysteria2ConnectionOpened,
     /// A Hysteria2 QUIC connection closed.
     Hysteria2ConnectionClosed,
+    /// An XHTTP physical connection was opened.
+    XhttpConnectionOpened,
+    /// An XHTTP physical connection closed.
+    XhttpConnectionClosed,
     /// Bytes copied in both relay directions.
     BytesRelayed {
         /// Client to outbound.
@@ -205,6 +215,8 @@ struct Inner {
     hysteria2_associations: AtomicU64,
     hysteria2_connections_opened: AtomicU64,
     hysteria2_connections_closed: AtomicU64,
+    xhttp_connections_opened: AtomicU64,
+    xhttp_connections_closed: AtomicU64,
     client_to_remote: AtomicU64,
     remote_to_client: AtomicU64,
     timeouts_handshake: AtomicU64,
@@ -245,6 +257,8 @@ impl Metrics {
                 hysteria2_associations: AtomicU64::new(0),
                 hysteria2_connections_opened: AtomicU64::new(0),
                 hysteria2_connections_closed: AtomicU64::new(0),
+                xhttp_connections_opened: AtomicU64::new(0),
+                xhttp_connections_closed: AtomicU64::new(0),
                 client_to_remote: AtomicU64::new(0),
                 remote_to_client: AtomicU64::new(0),
                 timeouts_handshake: AtomicU64::new(0),
@@ -342,6 +356,16 @@ impl Metrics {
                     .hysteria2_connections_closed
                     .fetch_add(1, Ordering::Relaxed);
             }
+            MetricEvent::XhttpConnectionOpened => {
+                self.inner
+                    .xhttp_connections_opened
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            MetricEvent::XhttpConnectionClosed => {
+                self.inner
+                    .xhttp_connections_closed
+                    .fetch_add(1, Ordering::Relaxed);
+            }
             MetricEvent::BytesRelayed {
                 client_to_remote,
                 remote_to_client,
@@ -415,6 +439,8 @@ impl Metrics {
             .inner
             .hysteria2_connections_closed
             .load(Ordering::Relaxed);
+        let xhttp_connections_opened = self.inner.xhttp_connections_opened.load(Ordering::Relaxed);
+        let xhttp_connections_closed = self.inner.xhttp_connections_closed.load(Ordering::Relaxed);
         MetricsSnapshot {
             connections_accepted: accepted,
             connections_active: accepted.saturating_sub(closed),
@@ -450,6 +476,10 @@ impl Metrics {
             hysteria2_connections_active: hysteria2_connections_opened
                 .saturating_sub(hysteria2_connections_closed),
             hysteria2_connections_closed,
+            xhttp_connections_opened,
+            xhttp_connections_active: xhttp_connections_opened
+                .saturating_sub(xhttp_connections_closed),
+            xhttp_connections_closed,
             bytes_client_to_remote: self.inner.client_to_remote.load(Ordering::Relaxed),
             bytes_remote_to_client: self.inner.remote_to_client.load(Ordering::Relaxed),
             timeouts_handshake: self.inner.timeouts_handshake.load(Ordering::Relaxed),

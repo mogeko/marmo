@@ -82,7 +82,6 @@ pub(crate) enum Selection {
     /// Prefer the connection with the most free session permits.
     LeastLoaded,
     /// Pick uniformly among eligible connections. Used by XHTTP XMUX.
-    #[allow(dead_code)] // wired into the H2/H3 outbound in the next patch
     Random,
 }
 
@@ -128,32 +127,19 @@ impl SlotLimits {
         Self {
             max_uses: policy
                 .max_reuse_times
-                .map(sample_range)
+                .map(XmuxRange::sample)
                 .filter(|value| *value > 0),
             max_age: policy
                 .max_reusable
-                .map(sample_range)
+                .map(XmuxRange::sample)
                 .filter(|value| *value > 0)
                 .map(|value| Duration::from_secs(u64::from(value))),
             max_requests: policy
                 .max_requests
-                .map(sample_range)
+                .map(XmuxRange::sample)
                 .filter(|value| *value > 0),
         }
     }
-}
-
-fn sample_range(range: XmuxRange) -> u32 {
-    let from = range.from();
-    let to = range.to();
-    if from == to {
-        return from;
-    }
-    let span = to - from;
-    let mut bytes = [0_u8; 4];
-    getrandom::fill(&mut bytes)
-        .map(|()| from + u32::from_le_bytes(bytes) % span)
-        .unwrap_or(from)
 }
 
 fn random_index(len: usize) -> Option<usize> {

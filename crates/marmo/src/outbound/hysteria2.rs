@@ -85,12 +85,12 @@ impl Outbound for Hysteria2Outbound {
         let rate = Arc::new(AtomicU64::new(self.bandwidth.up_bps));
         let options = self
             .tls
-            .quic_options(None, self.congestion, Some(Arc::clone(&rate)));
+            .quic_options(None, self.congestion, Some(Arc::clone(&rate)), None);
         let endpoint = QuicClientEndpoint::bind(SocketAddr::from(([0_u16; 8], 0)), options)
             .or_else(|_| {
-                let options = self
-                    .tls
-                    .quic_options(None, self.congestion, Some(Arc::clone(&rate)));
+                let options =
+                    self.tls
+                        .quic_options(None, self.congestion, Some(Arc::clone(&rate)), None);
                 QuicClientEndpoint::bind(SocketAddr::from(([0, 0, 0, 0], 0)), options)
             });
         let Ok(endpoint) = endpoint else {

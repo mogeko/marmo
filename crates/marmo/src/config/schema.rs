@@ -228,6 +228,18 @@ impl XmuxRange {
     pub(crate) const fn is_zero(self) -> bool {
         self.from == 0 && self.to == 0
     }
+
+    /// Samples one value with Xray's `RandBetween` semantics.
+    pub(crate) fn sample(self) -> u32 {
+        if self.from == self.to {
+            return self.from;
+        }
+        let span = self.to - self.from;
+        let mut bytes = [0_u8; 4];
+        getrandom::fill(&mut bytes)
+            .map(|()| self.from + u32::from_le_bytes(bytes) % span)
+            .unwrap_or(self.from)
+    }
 }
 
 fn parse_xmux_range(text: &str) -> Result<XmuxRange, &'static str> {
@@ -331,7 +343,6 @@ pub struct Xmux {
     pub h_keep_alive_period: Option<i32>,
 }
 
-#[allow(dead_code)] // wired into the XHTTP outbound in the next patch
 impl Xmux {
     pub(crate) fn is_zero(self) -> bool {
         self.max_connections.is_none_or(XmuxRange::is_zero)
@@ -349,7 +360,6 @@ impl Xmux {
 /// them once per outbound. The per-connection fields stay ranges too and are
 /// sampled when a connection is created.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[allow(dead_code)] // wired into the XHTTP outbound in the next patch
 pub(crate) struct XmuxPolicy {
     pub(crate) max_connections: XmuxRange,
     pub(crate) max_concurrency: Option<XmuxRange>,
@@ -359,7 +369,6 @@ pub(crate) struct XmuxPolicy {
     pub(crate) h_keep_alive_period: i32,
 }
 
-#[allow(dead_code)] // wired into the XHTTP outbound in the next patch
 impl XmuxPolicy {
     /// Applies Xray's defaults when the whole object is zero or absent.
     pub(crate) fn resolve(xmux: Option<Xmux>) -> Self {
@@ -404,6 +413,16 @@ impl XmuxPolicy {
             value if value < 0 => None,
             value => u64::try_from(value).ok().map(Duration::from_secs),
         }
+    }
+
+    /// Samples the configured connection target; `0` means no target.
+    pub(crate) fn sample_connections(self) -> u32 {
+        self.max_connections.sample()
+    }
+
+    /// Samples the per-connection session cap; `0` means no XMUX cap.
+    pub(crate) fn sample_concurrency(self) -> u32 {
+        self.max_concurrency.map(XmuxRange::sample).unwrap_or(0)
     }
 }
 

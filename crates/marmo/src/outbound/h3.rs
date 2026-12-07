@@ -1,93 +1,225 @@
-//! XHTTP H3 outbound connection manager (ADR-0040).
+//! XHTTP H3 outbound connection pool (ADR-0040, ADR-0047).
 
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use marmo_net::Endpoint;
-use marmo_transport::BoxStream;
+use marmo_transport::BoxFuture;
 use marmo_transport::h3::{H3Client, H3ClientConnection, H3ClientOptions};
 use marmo_transport::quic::{QuicClientEndpoint, QuicCongestion};
-use tokio::sync::Mutex;
+use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::config::XmuxPolicy;
 use crate::direct::Dialer;
 use crate::instance::OutboundTlsConfig;
+use crate::metrics::{MetricEvent, Metrics};
+use crate::mux::pool::{
+    Backpressure, ReusePolicy, Selection, SessionConnection, SessionDialer, SessionPool,
+    SessionPoolConfig,
+};
 
-/// One H3 connection per outbound, with reconnect on failure.
-pub(crate) struct H3Runtime {
+/// Safety cap when XMUX leaves the connection target open.
+const MAX_XMUX_CONNECTIONS: usize = 16;
+/// XMUX per-connection session cap.
+const MAX_XMUX_STREAMS: usize = 64;
+/// XMUX in-flight cap.
+const MAX_XMUX_IN_FLIGHT: usize = 256;
+/// One H3 connection when XMUX is absent.
+const DEFAULT_CONNECTIONS: usize = 1;
+/// QUIC stream budget per connection.
+const DEFAULT_STREAMS: usize = 64;
+
+/// The H3 outbound pool.
+pub(crate) type H3Pool = SessionPool<H3Connection>;
+
+/// H3 pool bounds, optionally overridden by XMUX.
+pub(crate) fn pool_config(xmux: Option<XmuxPolicy>) -> SessionPoolConfig {
+    let Some(policy) = xmux else {
+        return SessionPoolConfig {
+            max_connections: DEFAULT_CONNECTIONS,
+            max_streams_per_connection: DEFAULT_STREAMS,
+            max_in_flight: DEFAULT_CONNECTIONS * DEFAULT_STREAMS,
+            backpressure: Backpressure::Wait,
+            selection: Selection::LeastLoaded,
+            reuse: ReusePolicy::default(),
+        };
+    };
+    let target = usize::try_from(policy.sample_connections()).unwrap_or(0);
+    let concurrency = usize::try_from(policy.sample_concurrency()).unwrap_or(0);
+    let max_connections = if target == 0 {
+        if concurrency > 0 {
+            MAX_XMUX_CONNECTIONS
+        } else {
+            DEFAULT_CONNECTIONS
+        }
+    } else {
+        target.min(MAX_XMUX_CONNECTIONS)
+    };
+    let max_streams = if concurrency == 0 {
+        MAX_XMUX_STREAMS
+    } else {
+        concurrency.min(MAX_XMUX_STREAMS)
+    };
+    SessionPoolConfig {
+        max_connections,
+        max_streams_per_connection: max_streams,
+        max_in_flight: (max_connections * max_streams).min(MAX_XMUX_IN_FLIGHT),
+        backpressure: Backpressure::Wait,
+        selection: Selection::Random,
+        reuse: ReusePolicy {
+            max_reuse_times: policy.c_max_reuse_times,
+            max_requests: policy.h_max_request_times,
+            max_reusable: policy.h_max_reusable_secs,
+            eager_fill: target > 0,
+        },
+    }
+}
+
+/// One H3 physical connection adapted to the session carrier boundary.
+pub(crate) struct H3Connection {
+    inner: H3ClientConnection,
+    metrics: Arc<Metrics>,
+}
+
+impl Drop for H3Connection {
+    fn drop(&mut self) {
+        self.metrics.record(MetricEvent::XhttpConnectionClosed);
+    }
+}
+
+impl SessionConnection for H3Connection {
+    fn open_stream<'a>(
+        &'a self, target: Option<&'a Endpoint>,
+    ) -> BoxFuture<'a, io::Result<marmo_transport::BoxStream>> {
+        Box::pin(async move {
+            if target.is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "HTTP/3 carrier does not encode a target",
+                ));
+            }
+            self.inner
+                .open_stream()
+                .await
+                .map_err(|error| io::Error::other(error.to_string()))
+        })
+    }
+
+    fn is_closed(&self) -> bool {
+        self.inner.is_closed()
+    }
+
+    fn requests(&self) -> u32 {
+        self.inner.requests()
+    }
+}
+
+/// Dials QUIC and performs the H3 handshake for one pool slot.
+pub(crate) struct H3Dialer {
     endpoint: QuicClientEndpoint,
     server: Endpoint,
     options: H3ClientOptions,
     dialer: Dialer,
-    token: CancellationToken,
-    connection: Mutex<Option<Arc<H3ClientConnection>>>,
+    metrics: Arc<Metrics>,
 }
 
-impl H3Runtime {
-    /// Builds the runtime and its QUIC endpoint.
+impl SessionDialer<H3Connection> for H3Dialer {
+    fn dial(&self) -> BoxFuture<'_, io::Result<H3Connection>> {
+        Box::pin(async move {
+            let remote = self
+                .dialer
+                .resolve(&self.server)
+                .await
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            let quic = self
+                .endpoint
+                .connect(remote)
+                .await
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            let connection = H3Client::new(self.options.clone())
+                .connect(quic)
+                .await
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            self.metrics.record(MetricEvent::XhttpConnectionOpened);
+            Ok(H3Connection {
+                inner: connection,
+                metrics: Arc::clone(&self.metrics),
+            })
+        })
+    }
+}
+
+/// One H3 endpoint, its pool, and their shutdown task.
+pub(crate) struct H3Transport {
+    pool: Arc<H3Pool>,
+    endpoint: QuicClientEndpoint,
+    token: CancellationToken,
+}
+
+/// Inputs for building one H3 transport.
+pub(crate) struct H3TransportConfig<'a> {
+    pub(crate) server: Endpoint,
+    pub(crate) options: H3ClientOptions,
+    pub(crate) tls: &'a OutboundTlsConfig,
+    pub(crate) dialer: Dialer,
+    pub(crate) xmux: Option<XmuxPolicy>,
+    pub(crate) metrics: Arc<Metrics>,
+}
+
+impl H3Transport {
+    /// Builds the endpoint and pool; no connection is dialed yet.
     pub(crate) fn new(
-        token: CancellationToken, server: Endpoint, options: H3ClientOptions,
-        tls: &OutboundTlsConfig, dialer: Dialer,
+        runtime: Handle, token: CancellationToken, config: H3TransportConfig<'_>,
     ) -> io::Result<Arc<Self>> {
-        let quic = tls.quic_options(None, QuicCongestion::Cubic, None);
+        let H3TransportConfig {
+            server,
+            options,
+            tls,
+            dialer,
+            xmux,
+            metrics,
+        } = config;
+        let keep_alive = xmux.and_then(XmuxPolicy::h3_keep_alive);
+        let quic = tls.quic_options(None, QuicCongestion::Cubic, None, keep_alive);
         let endpoint = QuicClientEndpoint::bind(SocketAddr::from(([0, 0, 0, 0], 0)), quic)
             .or_else(|_| {
-                let quic = tls.quic_options(None, QuicCongestion::Cubic, None);
+                let quic = tls.quic_options(None, QuicCongestion::Cubic, None, keep_alive);
                 QuicClientEndpoint::bind(SocketAddr::from(([0_u16; 8], 0)), quic)
             })
             .map_err(|error| io::Error::other(error.to_string()))?;
-        Ok(Arc::new(Self {
-            endpoint,
+        let pool_dialer = Arc::new(H3Dialer {
+            endpoint: endpoint.clone(),
             server,
             options,
             dialer,
+            metrics,
+        });
+        let pool = H3Pool::new(runtime, token.child_token(), pool_dialer, pool_config(xmux));
+        Ok(Arc::new(Self {
+            pool,
+            endpoint,
             token: token.child_token(),
-            connection: Mutex::new(None),
         }))
     }
 
-    /// Opens one XHTTP stream on the shared H3 connection.
-    pub(crate) async fn open(&self) -> io::Result<BoxStream> {
-        let connection = self.connection().await?;
-        connection
-            .open_stream()
-            .await
-            .map_err(|error| io::Error::other(error.to_string()))
+    /// Opens one XHTTP stream from the pool.
+    pub(crate) async fn open(&self) -> io::Result<marmo_transport::BoxStream> {
+        self.pool.open_stream(None).await
     }
 
-    /// Closes the QUIC endpoint when the instance shuts down.
-    pub(crate) fn supervisor(self: Arc<Self>) -> JoinHandle<()> {
-        tokio::spawn(async move {
-            self.token.cancelled().await;
-            self.endpoint.close();
-        })
-    }
-
-    async fn connection(&self) -> io::Result<Arc<H3ClientConnection>> {
-        let mut guard = self.connection.lock().await;
-        if let Some(connection) = guard.as_ref()
-            && !connection.is_closed()
-        {
-            return Ok(Arc::clone(connection));
-        }
-        let remote = self
-            .dialer
-            .resolve(&self.server)
-            .await
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        let quic = self
-            .endpoint
-            .connect(remote)
-            .await
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        let connection = H3Client::new(self.options.clone())
-            .connect(quic)
-            .await
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        let connection = Arc::new(connection);
-        *guard = Some(Arc::clone(&connection));
-        Ok(connection)
+    /// Starts the pool and endpoint supervisors.
+    pub(crate) fn supervisors(self: &Arc<Self>) -> Vec<JoinHandle<()>> {
+        let token = self.token.clone();
+        let endpoint = self.endpoint.clone();
+        vec![
+            self.pool.supervisor(),
+            tokio::spawn(async move {
+                token.cancelled().await;
+                endpoint.close();
+            }),
+        ]
     }
 }

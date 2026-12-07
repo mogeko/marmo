@@ -16,7 +16,6 @@ mod secret;
 mod typed;
 
 pub(crate) use raw::{RawConfig, RawInbound, RawInboundProtocol, RawOutbound, RawOutboundProtocol};
-#[allow(unused_imports)] // wired into the XHTTP outbound in the next patch
 pub(crate) use schema::XmuxPolicy;
 pub use schema::{
     Bandwidth, ClientAuth, CongestionControl, Dns, DnsProtocol, DnsServer, DnsTls, HealthCheck,
