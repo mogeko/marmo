@@ -481,3 +481,62 @@ fn parses_json_and_typed_accessors_agree() {
     assert_eq!(config.outbounds()[1].tag(), "group");
     assert_eq!(config.inbounds()[0].tag(), "in-vless");
 }
+
+#[test]
+fn xmux_ranges_round_trip() {
+    let xmux = Xmux {
+        max_connections: Some(XmuxRange::range(1, 3)),
+        max_concurrency: None,
+        c_max_reuse_times: Some(XmuxRange::exact(64)),
+        h_max_request_times: Some(XmuxRange::range(600, 900)),
+        h_max_reusable_secs: Some(XmuxRange::range(1800, 3000)),
+        h_keep_alive_period: Some(30),
+    };
+    let text = serde_json::to_string(&xmux).expect("serialize");
+    assert_eq!(
+        text,
+        r#"{"maxConnections":"1-3","cMaxReuseTimes":64,"hMaxRequestTimes":"600-900","hMaxReusableSecs":"1800-3000","hKeepAlivePeriod":30}"#
+    );
+    let parsed: Xmux = serde_json::from_str(&text).expect("deserialize");
+    assert_eq!(parsed, xmux);
+    assert_eq!(XmuxRange::range(3, 1), XmuxRange::range(1, 3));
+}
+
+#[test]
+fn parses_xmux_transport_into_typed_outbound() {
+    let config = Config::from_json(
+        r#"{
+          "outbounds": [{
+            "tag": "vl", "protocol": "vless", "server": "example.com:443",
+            "uuid": "00000000-0000-0000-0000-000000000001",
+            "tls": { "sni": "example.com", "alpn": ["h2"],
+                     "required_alpn": "h2" },
+            "transport": {
+              "network": "xhttp", "path": "/xhttp",
+              "xmux": {
+                "maxConnections": "1-3",
+                "cMaxReuseTimes": 64,
+                "hMaxRequestTimes": "600-900",
+                "hMaxReusableSecs": "1800-3000",
+                "hKeepAlivePeriod": 30
+              }
+            }
+          }]
+        }"#,
+    )
+    .expect("parse");
+    let Outbound::Vless {
+        transport: Some(transport),
+        ..
+    } = &config.outbounds()[0]
+    else {
+        panic!("expected VLESS transport");
+    };
+    let xmux = transport.xmux.expect("xmux");
+    assert_eq!(xmux.max_connections, Some(XmuxRange::range(1, 3)));
+    assert_eq!(xmux.max_concurrency, None);
+    assert_eq!(xmux.c_max_reuse_times, Some(XmuxRange::exact(64)));
+    assert_eq!(xmux.h_max_request_times, Some(XmuxRange::range(600, 900)));
+    assert_eq!(xmux.h_max_reusable_secs, Some(XmuxRange::range(1800, 3000)));
+    assert_eq!(xmux.h_keep_alive_period, Some(30));
+}

@@ -669,6 +669,101 @@ fn validates_xhttp_transport() {
 }
 
 #[test]
+fn validates_xmux_transport() {
+    let valid = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com"},
+            "transport":{"network":"xhttp","xmux":{
+                "maxConnections":"1-3",
+                "cMaxReuseTimes":64,
+                "hMaxRequestTimes":"600-900",
+                "hMaxReusableSecs":"1800-3000",
+                "hKeepAlivePeriod":30
+            }}
+        }]}"#;
+    assert!(parse(valid).is_ok());
+
+    let concurrency = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com"},
+            "transport":{"network":"xhttp","xmux":{"maxConcurrency":8}}
+        }]}"#;
+    assert!(parse(concurrency).is_ok());
+
+    let ws = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com"},
+            "transport":{"network":"ws","xmux":{"maxConnections":3}}
+        }]}"#;
+    assert_path(error(ws), "outbounds[0].transport.xmux");
+
+    let inbound = r#"{"inbounds":[{
+            "tag":"vl","protocol":"vless","listen":"127.0.0.1:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"},
+            "transport":{"network":"xhttp","xmux":{"maxConnections":3}}
+        }]}"#;
+    assert_path(error(inbound), "inbounds[0].transport.xmux");
+
+    let too_many_connections = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com"},
+            "transport":{"network":"xhttp","xmux":{"maxConnections":17}}
+        }]}"#;
+    assert_path(
+        error(too_many_connections),
+        "outbounds[0].transport.xmux.maxConnections",
+    );
+
+    let too_many_concurrent = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com"},
+            "transport":{"network":"xhttp","xmux":{"maxConcurrency":65}}
+        }]}"#;
+    assert_path(
+        error(too_many_concurrent),
+        "outbounds[0].transport.xmux.maxConcurrency",
+    );
+
+    let both = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com"},
+            "transport":{"network":"xhttp","xmux":{
+                "maxConnections":3,"maxConcurrency":8
+            }}
+        }]}"#;
+    assert_path(error(both), "outbounds[0].transport.xmux");
+
+    let bad_keepalive = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com"},
+            "transport":{"network":"xhttp","xmux":{"hKeepAlivePeriod":3601}}
+        }]}"#;
+    assert_path(
+        error(bad_keepalive),
+        "outbounds[0].transport.xmux.hKeepAlivePeriod",
+    );
+
+    let negative_range = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com"},
+            "transport":{"network":"xhttp","xmux":{"maxConnections":"-1-2"}}
+        }]}"#;
+    assert_json_path(
+        error(negative_range),
+        "outbounds[0].transport.xmux.maxConnections",
+    );
+}
+
+#[test]
 fn validates_xhttp_h3_transport() {
     let outbound = r#"{"outbounds":[{
             "tag":"vl","protocol":"vless","server":"example.com:443",

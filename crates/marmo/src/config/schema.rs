@@ -1,9 +1,11 @@
 //! Shared configuration schema values.
 
 use std::fmt;
+use std::time::Duration;
 
 use marmo_net::Network;
-use serde::{Deserialize, Serialize};
+use serde::de::{self, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use zeroize::Zeroize;
 
 /// Global limits as they appear in JSON (seconds).
@@ -180,6 +182,231 @@ pub enum XhttpMode {
     PacketUp,
 }
 
+/// XMUX integer range, matching Xray's `Int32Range` JSON shape.
+///
+/// The accepted forms are an integer (`3`) or a `"from-to"` string
+/// (`"1-3"`). Bounds are swapped when `from > to`, as in Xray. Sampling uses
+/// an exclusive upper bound unless the two bounds are equal.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct XmuxRange {
+    from: u32,
+    to: u32,
+}
+
+impl XmuxRange {
+    /// Builds an exact value.
+    #[must_use]
+    pub const fn exact(value: u32) -> Self {
+        Self {
+            from: value,
+            to: value,
+        }
+    }
+
+    /// Builds a normalized range.
+    #[must_use]
+    pub const fn range(from: u32, to: u32) -> Self {
+        if from <= to {
+            Self { from, to }
+        } else {
+            Self { from: to, to: from }
+        }
+    }
+
+    /// Lower bound.
+    #[must_use]
+    pub const fn from(self) -> u32 {
+        self.from
+    }
+
+    /// Upper bound; exclusive when sampling unless it equals [`Self::from`].
+    #[must_use]
+    pub const fn to(self) -> u32 {
+        self.to
+    }
+
+    pub(crate) const fn is_zero(self) -> bool {
+        self.from == 0 && self.to == 0
+    }
+}
+
+fn parse_xmux_range(text: &str) -> Result<XmuxRange, &'static str> {
+    let Some((from, to)) = text.split_once('-') else {
+        let value = text.parse::<u32>().map_err(|_| "invalid XMUX range")?;
+        return Ok(XmuxRange::exact(value));
+    };
+    if to.contains('-') {
+        return Err("invalid XMUX range");
+    }
+    let from = from.parse::<u32>().map_err(|_| "invalid XMUX range")?;
+    let to = to.parse::<u32>().map_err(|_| "invalid XMUX range")?;
+    Ok(XmuxRange::range(from, to))
+}
+
+impl<'de> Deserialize<'de> for XmuxRange {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct RangeVisitor;
+
+        impl Visitor<'_> for RangeVisitor {
+            type Value = XmuxRange;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an integer or a \"from-to\" string")
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                u32::try_from(value)
+                    .map(XmuxRange::exact)
+                    .map_err(|_| E::custom("XMUX range is out of bounds"))
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                if value < 0 {
+                    return Err(E::custom("XMUX range must be non-negative"));
+                }
+                u32::try_from(value)
+                    .map(XmuxRange::exact)
+                    .map_err(|_| E::custom("XMUX range is out of bounds"))
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                parse_xmux_range(value).map_err(E::custom)
+            }
+        }
+
+        deserializer.deserialize_any(RangeVisitor)
+    }
+}
+
+impl Serialize for XmuxRange {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        if self.from == self.to {
+            serializer.serialize_u32(self.from)
+        } else {
+            serializer.serialize_str(&format!("{}-{}", self.from, self.to))
+        }
+    }
+}
+
+/// XHTTP XMUX connection-reuse policy for an outbound.
+///
+/// The JSON keys match Xray's `xmux` object. A missing value keeps the
+/// reference default; see ADR-0047.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct Xmux {
+    /// Physical connection target or range.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_connections: Option<XmuxRange>,
+    /// Concurrent proxy sessions per physical connection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_concurrency: Option<XmuxRange>,
+    /// Sessions served by a connection before retirement.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub c_max_reuse_times: Option<XmuxRange>,
+    /// HTTP requests carried by a connection before retirement.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub h_max_request_times: Option<XmuxRange>,
+    /// Connection age in seconds before retirement.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub h_max_reusable_secs: Option<XmuxRange>,
+    /// Keepalive interval in seconds; `0` uses the transport default and a
+    /// negative value disables keepalive.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub h_keep_alive_period: Option<i32>,
+}
+
+#[allow(dead_code)] // wired into the XHTTP outbound in the next patch
+impl Xmux {
+    pub(crate) fn is_zero(self) -> bool {
+        self.max_connections.is_none_or(XmuxRange::is_zero)
+            && self.max_concurrency.is_none_or(XmuxRange::is_zero)
+            && self.c_max_reuse_times.is_none_or(XmuxRange::is_zero)
+            && self.h_max_request_times.is_none_or(XmuxRange::is_zero)
+            && self.h_max_reusable_secs.is_none_or(XmuxRange::is_zero)
+            && self.h_keep_alive_period.is_none_or(|value| value == 0)
+    }
+}
+
+/// Resolved XMUX policy after Xray's defaults are applied.
+///
+/// `max_connections` and `max_concurrency` stay ranges because Xray samples
+/// them once per outbound. The per-connection fields stay ranges too and are
+/// sampled when a connection is created.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(dead_code)] // wired into the XHTTP outbound in the next patch
+pub(crate) struct XmuxPolicy {
+    pub(crate) max_connections: XmuxRange,
+    pub(crate) max_concurrency: Option<XmuxRange>,
+    pub(crate) c_max_reuse_times: Option<XmuxRange>,
+    pub(crate) h_max_request_times: Option<XmuxRange>,
+    pub(crate) h_max_reusable_secs: Option<XmuxRange>,
+    pub(crate) h_keep_alive_period: i32,
+}
+
+#[allow(dead_code)] // wired into the XHTTP outbound in the next patch
+impl XmuxPolicy {
+    /// Applies Xray's defaults when the whole object is zero or absent.
+    pub(crate) fn resolve(xmux: Option<Xmux>) -> Self {
+        match xmux {
+            None => Self::defaults(),
+            Some(xmux) if xmux.is_zero() => Self::defaults(),
+            Some(xmux) => Self {
+                max_connections: xmux.max_connections.unwrap_or_else(|| XmuxRange::exact(0)),
+                max_concurrency: xmux.max_concurrency.filter(|range| range.to() > 0),
+                c_max_reuse_times: xmux.c_max_reuse_times.filter(|range| range.to() > 0),
+                h_max_request_times: xmux.h_max_request_times.filter(|range| range.to() > 0),
+                h_max_reusable_secs: xmux.h_max_reusable_secs.filter(|range| range.to() > 0),
+                h_keep_alive_period: xmux.h_keep_alive_period.unwrap_or(0),
+            },
+        }
+    }
+
+    fn defaults() -> Self {
+        Self {
+            max_connections: XmuxRange::exact(3),
+            max_concurrency: None,
+            c_max_reuse_times: None,
+            h_max_request_times: Some(XmuxRange::range(600, 900)),
+            h_max_reusable_secs: Some(XmuxRange::range(1800, 3000)),
+            h_keep_alive_period: 0,
+        }
+    }
+
+    /// H2 keepalive; `0` uses Xray's 45-second default.
+    pub(crate) fn h2_keep_alive(self) -> Option<Duration> {
+        match self.h_keep_alive_period {
+            0 => Some(Duration::from_secs(45)),
+            value if value < 0 => None,
+            value => u64::try_from(value).ok().map(Duration::from_secs),
+        }
+    }
+
+    /// H3 keepalive; `0` uses Xray's 10-second default.
+    pub(crate) fn h3_keep_alive(self) -> Option<Duration> {
+        match self.h_keep_alive_period {
+            0 => Some(Duration::from_secs(10)),
+            value if value < 0 => None,
+            value => u64::try_from(value).ok().map(Duration::from_secs),
+        }
+    }
+}
+
 /// L7 stream transport carried between the protocol and TLS/TCP.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -200,6 +427,8 @@ pub struct StreamTransport {
     pub subprotocols: Option<Vec<String>>,
     /// Allowed browser origins for a WebSocket inbound; empty keeps `Any`.
     pub origins: Option<Vec<String>>,
+    /// XHTTP XMUX reuse policy; outbound only.
+    pub xmux: Option<Xmux>,
 }
 
 impl Default for StreamTransport {
@@ -213,6 +442,7 @@ impl Default for StreamTransport {
             compression: false,
             subprotocols: None,
             origins: None,
+            xmux: None,
         }
     }
 }

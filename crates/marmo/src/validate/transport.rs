@@ -2,9 +2,19 @@
 
 use super::*;
 
+const MAX_XMUX_CONNECTIONS: u32 = 16;
+const MAX_XMUX_CONCURRENCY: u32 = 64;
+const MAX_XMUX_REUSE_TIMES: u32 = 65_535;
+const MAX_XMUX_REQUEST_TIMES: u32 = 1_000_000;
+const MAX_XMUX_REUSABLE_SECS: u32 = 86_400;
+const MAX_XMUX_KEEPALIVE_SECS: i32 = 3_600;
+
 pub(super) fn validate_transport_shape(
     transport: &StreamTransport, base: &str,
 ) -> Result<(), ConfigError> {
+    if transport.xmux.is_some() && transport.network != StreamNetwork::Xhttp {
+        return Err(fail(format!("{base}.xmux"), "only applies to xhttp"));
+    }
     match transport.network {
         StreamNetwork::Tcp => {
             if transport.mode.is_some()
@@ -97,6 +107,7 @@ pub(super) fn validate_transport_shape(
                     marmo_transport::xhttp::XhttpOptions::with_mode(transport.path.clone(), mode)
                         .map(|_| ())
                         .map_err(|error| fail(format!("{base}.path"), error.to_string()))?;
+                    validate_xmux(transport.xmux, &format!("{base}.xmux"))?;
                 }
                 StreamNetwork::Ws => {
                     if transport.mode.is_some() {
@@ -122,6 +133,65 @@ pub(super) fn validate_transport_shape(
 
 pub(super) fn is_h3_alpn(alpn: &[String]) -> bool {
     alpn.len() == 1 && alpn[0] == "h3"
+}
+
+fn validate_xmux(xmux: Option<Xmux>, base: &str) -> Result<(), ConfigError> {
+    let Some(xmux) = xmux else {
+        return Ok(());
+    };
+    validate_xmux_range(
+        xmux.max_connections,
+        &format!("{base}.maxConnections"),
+        MAX_XMUX_CONNECTIONS,
+    )?;
+    validate_xmux_range(
+        xmux.max_concurrency,
+        &format!("{base}.maxConcurrency"),
+        MAX_XMUX_CONCURRENCY,
+    )?;
+    validate_xmux_range(
+        xmux.c_max_reuse_times,
+        &format!("{base}.cMaxReuseTimes"),
+        MAX_XMUX_REUSE_TIMES,
+    )?;
+    validate_xmux_range(
+        xmux.h_max_request_times,
+        &format!("{base}.hMaxRequestTimes"),
+        MAX_XMUX_REQUEST_TIMES,
+    )?;
+    validate_xmux_range(
+        xmux.h_max_reusable_secs,
+        &format!("{base}.hMaxReusableSecs"),
+        MAX_XMUX_REUSABLE_SECS,
+    )?;
+    if let (Some(connections), Some(concurrency)) = (xmux.max_connections, xmux.max_concurrency)
+        && connections.to() > 0
+        && concurrency.to() > 0
+    {
+        return Err(fail(
+            base.to_string(),
+            "maxConnections and maxConcurrency cannot both be set",
+        ));
+    }
+    if let Some(period) = xmux.h_keep_alive_period
+        && !(-1..=MAX_XMUX_KEEPALIVE_SECS).contains(&period)
+    {
+        return Err(fail(
+            format!("{base}.hKeepAlivePeriod"),
+            format!("must be between -1 and {MAX_XMUX_KEEPALIVE_SECS}"),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_xmux_range(range: Option<XmuxRange>, base: &str, max: u32) -> Result<(), ConfigError> {
+    let Some(range) = range else {
+        return Ok(());
+    };
+    if range.to() > max {
+        return Err(fail(base.to_string(), format!("must not exceed {max}")));
+    }
+    Ok(())
 }
 
 pub(super) fn validate_subprotocols(protocols: &[String], base: &str) -> Result<(), ConfigError> {
