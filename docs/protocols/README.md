@@ -18,6 +18,9 @@ Rules:
   (ADR-0009).
 - Never commit credentials, UUIDs, private keys, or captures of real traffic.
 - If behavior is inferred rather than specified, say so explicitly.
+- Cite a reference implementation with a URL pinned to a commit or release
+  tag, not a bare repository path: the code is not vendored here, so a path
+  such as `transport/.../file.go` is ambiguous without its source.
 - These notes are language-neutral: they describe the wire protocol, not the
   Rust implementation. Implementation status lives in
   [`../architecture.md`](../architecture.md) §12.

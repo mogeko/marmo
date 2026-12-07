@@ -9,7 +9,10 @@
 
 What forces are at play? Include constraints that are easy to forget (language
 and toolchain, `std` gaps, license policy, dependency policy, platform
-support) and the concrete failure the decision prevents.
+support) and the concrete failure the decision prevents. When behavior is
+taken from an external implementation, link the exact file at a pinned commit
+or release tag; a bare repository path is ambiguous because the code is not
+vendored here.
 
 ## Decision (recommended)
 
