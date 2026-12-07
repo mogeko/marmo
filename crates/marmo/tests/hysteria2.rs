@@ -21,6 +21,10 @@ const PASSWORD: &str = "hy2-secret";
 static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn server() -> (SocketAddr, MarmoInstance) {
+    server_with_udp(true).await
+}
+
+async fn server_with_udp(udp: bool) -> (SocketAddr, MarmoInstance) {
     let instance = MarmoInstance::start_udp(
         &json!({
             "limits": { "max_connections": 16, "handshake_timeout_s": 10, "idle_timeout_s": 10 },
@@ -30,7 +34,7 @@ async fn server() -> (SocketAddr, MarmoInstance) {
                 "listen": "127.0.0.1:0",
                 "password": PASSWORD,
                 "congestion": "bbr",
-                "udp": true,
+                "udp": udp,
                 "masquerade": {
                     "type": "string",
                     "content": "hello",
@@ -52,6 +56,22 @@ async fn server() -> (SocketAddr, MarmoInstance) {
 }
 
 async fn client(server: SocketAddr) -> (SocketAddr, MarmoInstance) {
+    client_with_mux(server, None).await
+}
+
+async fn client_with_mux(server: SocketAddr, mux: Option<&str>) -> (SocketAddr, MarmoInstance) {
+    let mut outbound = json!({
+        "tag": "hy2",
+        "protocol": "hysteria2",
+        "server": server.to_string(),
+        "password": PASSWORD,
+        "congestion": "bbr",
+        "bandwidth": { "up_bps": 0, "down_bps": 0 },
+        "tls": { "sni": "localhost", "insecure": true, "alpn": ["h3"] }
+    });
+    if let Some(mode) = mux {
+        outbound["mux"] = json!({ "mode": mode });
+    }
     let instance = MarmoInstance::start(
         &json!({
             "limits": { "max_connections": 16, "handshake_timeout_s": 10, "idle_timeout_s": 10 },
@@ -60,15 +80,7 @@ async fn client(server: SocketAddr) -> (SocketAddr, MarmoInstance) {
                 "protocol": "socks5",
                 "listen": "127.0.0.1:0"
             }],
-            "outbounds": [{
-                "tag": "hy2",
-                "protocol": "hysteria2",
-                "server": server.to_string(),
-                "password": PASSWORD,
-                "congestion": "bbr",
-                "bandwidth": { "up_bps": 0, "down_bps": 0 },
-                "tls": { "sni": "localhost", "insecure": true, "alpn": ["h3"] }
-            }],
+            "outbounds": [outbound],
             "route": { "final": "hy2" }
         })
         .to_string(),
@@ -185,6 +197,114 @@ async fn relays_tcp_through_hysteria2() {
     stream.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"ping");
     drop(stream);
+    client_instance.stop().await;
+    server_instance.stop().await;
+    echo_task.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pooled_hysteria2_reuses_one_connection_for_two_streams() {
+    let _guard = TEST_LOCK.lock().await;
+    let echo = TcpListener::bind(("127.0.0.1", 0)).await.expect("echo");
+    let echo_address = echo.local_addr().expect("address");
+    let echo_task = TestTask::spawn("echo", async move {
+        loop {
+            let Ok((mut stream, _)) = echo.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buffer = [0_u8; 1024];
+                loop {
+                    match stream.read(&mut buffer).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => {
+                            if stream.write_all(&buffer[..read]).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    let (server_address, server_instance) = server().await;
+    let (client_address, client_instance) = client_with_mux(server_address, Some("auto")).await;
+
+    let mut first = socks5_connect(client_address, echo_address).await;
+    first.write_all(b"one").await.expect("first write");
+    let mut buffer = [0_u8; 3];
+    first.read_exact(&mut buffer).await.expect("first read");
+    assert_eq!(&buffer, b"one");
+
+    let mut second = socks5_connect(client_address, echo_address).await;
+    second.write_all(b"two").await.expect("second write");
+    second.read_exact(&mut buffer).await.expect("second read");
+    assert_eq!(&buffer, b"two");
+
+    let snapshot = client_instance.handle.metrics();
+    assert_eq!(snapshot.hysteria2_connections_opened, 1);
+    assert_eq!(snapshot.hysteria2_connections_active, 1);
+
+    drop(first);
+    drop(second);
+    client_instance.stop().await;
+    server_instance.stop().await;
+    echo_task.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn udp_disabled_does_not_prune_the_hysteria2_carrier() {
+    let _guard = TEST_LOCK.lock().await;
+    let target = UdpSocket::bind(("127.0.0.1", 0)).await.expect("target");
+    let target_address = target.local_addr().expect("target address");
+
+    let echo = TcpListener::bind(("127.0.0.1", 0)).await.expect("echo");
+    let echo_address = echo.local_addr().expect("echo address");
+    let echo_task = TestTask::spawn("echo", async move {
+        let (mut stream, _) = echo.accept().await.expect("accept");
+        let mut buffer = [0_u8; 1024];
+        loop {
+            match stream.read(&mut buffer).await {
+                Ok(0) | Err(_) => break,
+                Ok(read) => {
+                    if stream.write_all(&buffer[..read]).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    let (server_address, server_instance) = server_with_udp(false).await;
+    let (client_address, client_instance) = client_with_mux(server_address, Some("auto")).await;
+
+    let (control, relay) = socks5_udp_associate(client_address).await;
+    let socket = UdpSocket::bind(("127.0.0.1", 0)).await.expect("udp client");
+    socket
+        .send_to(&socks5_udp_packet(target_address, b"drop"), relay)
+        .await
+        .expect("send");
+    let mut buffer = [0_u8; 1024];
+    assert!(
+        timeout(Duration::from_secs(1), socket.recv_from(&mut buffer))
+            .await
+            .is_err(),
+        "hysteria2 server with UDP disabled replied"
+    );
+    drop(control);
+
+    let mut stream = socks5_connect(client_address, echo_address).await;
+    stream.write_all(b"ping").await.expect("write");
+    let mut response = [0_u8; 4];
+    stream.read_exact(&mut response).await.expect("read");
+    assert_eq!(&response, b"ping");
+    drop(stream);
+
+    let snapshot = client_instance.handle.metrics();
+    assert_eq!(snapshot.hysteria2_connections_opened, 1);
+    assert_eq!(snapshot.hysteria2_connections_active, 1);
+
     client_instance.stop().await;
     server_instance.stop().await;
     echo_task.shutdown().await;

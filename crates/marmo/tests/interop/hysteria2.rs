@@ -39,6 +39,13 @@ fn marmo_inbound() -> String {
 }
 
 fn marmo_outbound(server: SocketAddr) -> String {
+    marmo_outbound_with_mux(server, None)
+}
+
+fn marmo_outbound_with_mux(server: SocketAddr, mux: Option<&str>) -> String {
+    let mux = mux
+        .map(|mode| format!(r#", "mux": {{ "mode": "{mode}" }}"#))
+        .unwrap_or_default();
     format!(
         r#"{{
           "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
@@ -51,7 +58,7 @@ fn marmo_outbound(server: SocketAddr) -> String {
             "server": "{server}",
             "password": "{PASSWORD}",
             "congestion": "bbr",
-            "bandwidth": {{ "up_bps": 0, "down_bps": 0 }},
+            "bandwidth": {{ "up_bps": 0, "down_bps": 0 }}{mux},
             "tls": {{ "sni": "localhost", "insecure": true, "alpn": ["h3"] }}
           }}],
           "route": {{ "final": "hy2" }}
@@ -217,6 +224,36 @@ async fn marmo_outbound_relays_tcp_to_hysteria() {
     instance.stop().await;
     drop(reference);
     echo_task.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires a local hysteria binary"]
+async fn marmo_pooled_outbound_relays_tcp_and_udp_to_hysteria() {
+    let (tcp_echo, tcp_task) = tcp_echo().await;
+    let (udp_echo, udp_task) = udp_echo().await;
+    let port = free_port();
+    let reference = spawn_hysteria(&hysteria_server(port), "server");
+    let server = SocketAddr::from(([127, 0, 0, 1], port));
+    wait_for_quic(server).await;
+    let instance = MarmoInstance::start(&marmo_outbound_with_mux(server, Some("auto"))).await;
+    let proxy = instance.address();
+
+    let mut client = socks5_connect(proxy, tcp_echo).await;
+    client.write_all(b"pooled tcp").await.expect("write");
+    let mut buffer = [0_u8; 10];
+    client.read_exact(&mut buffer).await.expect("read");
+    assert_eq!(&buffer, b"pooled tcp");
+
+    let payload = socks5_udp_echo(proxy, udp_echo, b"pooled udp").await;
+    assert_eq!(payload, b"pooled udp");
+
+    let snapshot = instance.handle.metrics();
+    assert_eq!(snapshot.hysteria2_connections_opened, 1);
+
+    instance.stop().await;
+    drop(reference);
+    tcp_task.shutdown().await;
+    udp_task.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

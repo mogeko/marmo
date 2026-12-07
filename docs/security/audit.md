@@ -86,6 +86,12 @@ auto, and XHTTP XMUX).
   TCP addresses/padding/messages and UDP fragments/sessions are bounded;
   authenticated direct sessions use the same full-cone policy as TUIC. No
   library filesystem or reverse-proxy I/O is performed.
+- **TUIC/Hysteria2 outbound pools (ADR-0046).** Each outbound holds at most
+  four authenticated QUIC connections, each with a 64-session permit budget
+  and a 256 in-flight pool budget. Authentication and UDP association/session
+  namespaces are per connection; selection is least-loaded. A dead carrier is
+  pruned; a server with UDP disabled returns `Unsupported` without dropping
+  the carrier. Connection opened/active/closed counters are exposed.
 - **QUIC dependency review (2026-11-29).** `quinn` 0.11.12,
   `quinn-proto` 0.11.19, and `quinn-udp` 0.5.16 are MIT OR Apache-2.0;
   `h3` 0.0.8 and `h3-quinn` 0.0.10 are MIT. They

@@ -18,13 +18,17 @@ use marmo_transport::quic::{QuicClientEndpoint, QuicConnection, QuicRecvStream};
 use marmo_transport::{BoxFuture, BoxStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::runtime::Handle;
-use tokio::sync::{Mutex as AsyncMutex, mpsc};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{SecretString, UdpRelayMode};
+use crate::config::{Mux, MuxMode, SecretString, UdpRelayMode};
 use crate::direct::Dialer;
+use crate::metrics::{MetricEvent, Metrics};
+use crate::mux::pool::{
+    Backpressure, Selection, SessionConnection, SessionDialer, SessionPool, SessionPoolConfig,
+};
 use crate::outbound::datagram::{BoxDatagram, Datagram, DatagramError};
 use crate::outbound::{Connected, Outbound};
 
@@ -52,33 +56,41 @@ pub(crate) struct TuicOutbound {
     pub(crate) congestion: marmo_transport::quic::QuicCongestion,
     pub(crate) udp_relay_mode: UdpRelayMode,
     pub(crate) heartbeat: Option<std::time::Duration>,
+    pub(crate) mux: Mux,
     pub(crate) dialer: Dialer,
-    pub(crate) runtime: OnceLock<Arc<TuicRuntime>>,
+    pub(crate) metrics: Arc<Metrics>,
+    pub(crate) pool: OnceLock<Arc<TuicPool>>,
 }
+
+/// The TUIC outbound pool.
+pub(crate) type TuicPool = SessionPool<Arc<TuicConnection>>;
 
 impl Outbound for TuicOutbound {
     fn connect<'a>(&'a self, target: &'a Endpoint) -> BoxFuture<'a, io::Result<Connected>> {
         Box::pin(async move {
-            let runtime = self.runtime().await?;
-            let connection = runtime.connection().await?;
-            let stream = connection.open_tcp(target).await?;
+            let pool = self.pool()?;
+            let stream = pool.open_stream(Some(target)).await?;
             Ok(Connected::with_bound(stream, None))
         })
     }
 
     fn connect_datagram<'a>(
-        &'a self, _target: &'a Endpoint, _ipv4: bool,
+        &'a self, target: &'a Endpoint, _ipv4: bool,
     ) -> BoxFuture<'a, io::Result<Option<BoxDatagram>>> {
         Box::pin(async move {
-            let runtime = self.runtime().await?;
-            let connection = runtime.connection().await?;
-            let datagram = connection.open_datagram().await?;
-            Ok(Some(Box::new(datagram) as BoxDatagram))
+            let pool = self.pool()?;
+            let Some(datagram) = pool.open_datagram(Some(target)).await? else {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "TUIC carrier has no datagrams",
+                ));
+            };
+            Ok(Some(datagram))
         })
     }
 
     fn start(&self, runtime: &Handle, token: &CancellationToken) -> Vec<JoinHandle<()>> {
-        if self.runtime.get().is_some() {
+        if self.pool.get().is_some() {
             return Vec::new();
         }
         let options = self.tls.quic_options(None, self.congestion, None);
@@ -90,36 +102,59 @@ impl Outbound for TuicOutbound {
         let Ok(endpoint) = endpoint else {
             return Vec::new();
         };
-        let state = Arc::new(TuicRuntime {
-            endpoint,
+        let dialer = Arc::new(TuicDialer {
+            endpoint: endpoint.clone(),
             server: self.server.clone(),
             dialer: self.dialer.clone(),
             uuid: Arc::clone(&self.uuid),
             password: Arc::clone(&self.password),
             mode: self.udp_relay_mode,
             heartbeat: self.heartbeat,
+            metrics: Arc::clone(&self.metrics),
             runtime: runtime.clone(),
             token: token.child_token(),
-            connection: AsyncMutex::new(None),
         });
-        let _ = self.runtime.set(Arc::clone(&state));
-        let supervisor = Arc::clone(&state);
-        vec![runtime.spawn(async move {
-            supervisor.token.cancelled().await;
-            supervisor.endpoint.close();
-        })]
+        let connections = if self.mux.mode == MuxMode::Transport {
+            4
+        } else {
+            1
+        };
+        let pool = TuicPool::new(
+            runtime.clone(),
+            token.clone(),
+            dialer,
+            pool_config(connections),
+        );
+        let pool_supervisor = pool.supervisor();
+        let _ = self.pool.set(pool);
+        let endpoint_token = token.child_token();
+        let endpoint_supervisor = runtime.spawn(async move {
+            endpoint_token.cancelled().await;
+            endpoint.close();
+        });
+        vec![endpoint_supervisor, pool_supervisor]
     }
 }
 
 impl TuicOutbound {
-    async fn runtime(&self) -> io::Result<Arc<TuicRuntime>> {
-        self.runtime.get().cloned().ok_or_else(|| {
+    fn pool(&self) -> io::Result<Arc<TuicPool>> {
+        self.pool.get().cloned().ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotConnected, "TUIC outbound is not started")
         })
     }
 }
 
-pub(crate) struct TuicRuntime {
+fn pool_config(connections: usize) -> SessionPoolConfig {
+    SessionPoolConfig {
+        max_connections: connections,
+        max_streams_per_connection: 64,
+        max_in_flight: connections * 64,
+        backpressure: Backpressure::Wait,
+        selection: Selection::LeastLoaded,
+    }
+}
+
+struct TuicDialer {
     endpoint: QuicClientEndpoint,
     server: Endpoint,
     dialer: Dialer,
@@ -127,64 +162,59 @@ pub(crate) struct TuicRuntime {
     password: Arc<SecretString>,
     mode: UdpRelayMode,
     heartbeat: Option<std::time::Duration>,
+    metrics: Arc<Metrics>,
     runtime: Handle,
     token: CancellationToken,
-    connection: AsyncMutex<Option<Arc<TuicConnection>>>,
 }
 
-impl TuicRuntime {
-    async fn connection(&self) -> io::Result<Arc<TuicConnection>> {
-        let mut guard = self.connection.lock().await;
-        if let Some(connection) = guard.as_ref()
-            && !connection.is_closed()
-        {
-            return Ok(Arc::clone(connection));
-        }
-        let remote = self
-            .dialer
-            .resolve(&self.server)
-            .await
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        let connection = self
-            .endpoint
-            .connect(remote)
-            .await
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        let mut token = [0_u8; 32];
-        connection
-            .export_keying_material(
-                &mut token,
-                self.uuid.as_bytes(),
-                self.password.expose().as_bytes(),
-            )
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        let authenticate = encode_authenticate(&self.uuid, &token);
-        let mut stream = connection
-            .open_uni()
-            .await
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        stream
-            .write_all(&authenticate)
-            .await
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        stream
-            .shutdown()
-            .await
-            .map_err(|error| io::Error::other(error.to_string()))?;
+impl SessionDialer<Arc<TuicConnection>> for TuicDialer {
+    fn dial(&self) -> BoxFuture<'_, io::Result<Arc<TuicConnection>>> {
+        Box::pin(async move {
+            let remote = self
+                .dialer
+                .resolve(&self.server)
+                .await
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            let connection = self
+                .endpoint
+                .connect(remote)
+                .await
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            let mut token = [0_u8; 32];
+            connection
+                .export_keying_material(
+                    &mut token,
+                    self.uuid.as_bytes(),
+                    self.password.expose().as_bytes(),
+                )
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            let authenticate = encode_authenticate(&self.uuid, &token);
+            let mut stream = connection
+                .open_uni()
+                .await
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            stream
+                .write_all(&authenticate)
+                .await
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            stream
+                .shutdown()
+                .await
+                .map_err(|error| io::Error::other(error.to_string()))?;
 
-        let tuic = TuicConnection::new(
-            connection,
-            self.runtime.clone(),
-            self.mode,
-            self.heartbeat,
-            self.token.child_token(),
-        );
-        *guard = Some(Arc::clone(&tuic));
-        Ok(tuic)
+            Ok(TuicConnection::new(
+                connection,
+                self.runtime.clone(),
+                self.mode,
+                self.heartbeat,
+                self.token.child_token(),
+                Arc::clone(&self.metrics),
+            ))
+        })
     }
 }
 
-struct TuicConnection {
+pub(crate) struct TuicConnection {
     connection: QuicConnection,
     mode: UdpRelayMode,
     token: CancellationToken,
@@ -192,14 +222,16 @@ struct TuicConnection {
     commands: mpsc::Sender<u16>,
     next_association: AtomicU16,
     reassemblies: Mutex<HashMap<(u16, u16), Reassembly>>,
+    metrics: Arc<Metrics>,
 }
 
 impl TuicConnection {
     fn new(
         connection: QuicConnection, runtime: Handle, mode: UdpRelayMode,
-        heartbeat: Option<std::time::Duration>, token: CancellationToken,
+        heartbeat: Option<std::time::Duration>, token: CancellationToken, metrics: Arc<Metrics>,
     ) -> Arc<Self> {
         let (commands, receiver) = mpsc::channel(ASSOCIATION_QUEUE);
+        metrics.record(MetricEvent::TuicConnectionOpened);
         let this = Arc::new(Self {
             connection,
             mode,
@@ -208,6 +240,7 @@ impl TuicConnection {
             commands,
             next_association: AtomicU16::new(1),
             reassemblies: Mutex::new(HashMap::new()),
+            metrics,
         });
         let dispatcher = Arc::clone(&this);
         let _dispatcher = runtime.spawn(async move {
@@ -233,6 +266,11 @@ impl TuicConnection {
 
     fn is_closed(&self) -> bool {
         self.connection.is_closed()
+    }
+
+    fn shutdown(&self) {
+        self.token.cancel();
+        self.connection.close(0, b"TUIC pool connection closed");
     }
 
     async fn open_tcp(&self, target: &Endpoint) -> io::Result<BoxStream> {
@@ -457,6 +495,48 @@ impl TuicConnection {
             complete.extend_from_slice(part.as_deref().unwrap_or_default());
         }
         Some((address, complete))
+    }
+}
+
+impl SessionConnection for Arc<TuicConnection> {
+    fn open_stream<'a>(
+        &'a self, target: Option<&'a Endpoint>,
+    ) -> BoxFuture<'a, io::Result<BoxStream>> {
+        Box::pin(async move {
+            let target = target.ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "TUIC requires a target")
+            })?;
+            TuicConnection::open_tcp(self, target).await
+        })
+    }
+
+    fn open_datagram<'a>(
+        &'a self, _target: Option<&'a Endpoint>,
+    ) -> BoxFuture<'a, io::Result<Option<BoxDatagram>>> {
+        Box::pin(async move {
+            let datagram = TuicConnection::open_datagram(self).await?;
+            Ok(Some(Box::new(datagram) as BoxDatagram))
+        })
+    }
+
+    fn is_closed(&self) -> bool {
+        TuicConnection::is_closed(self)
+    }
+
+    fn close(&self) {
+        TuicConnection::shutdown(self);
+    }
+
+    fn wait_closed(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move { self.connection.wait_closed().await })
+    }
+}
+
+impl Drop for TuicConnection {
+    fn drop(&mut self) {
+        self.token.cancel();
+        self.connection.close(0, b"TUIC connection dropped");
+        self.metrics.record(MetricEvent::TuicConnectionClosed);
     }
 }
 

@@ -28,8 +28,8 @@ mod transport;
 
 use dns::validate_dns;
 use inbound::validate_inbounds;
-pub(crate) use outbound::resolve_mux;
 use outbound::validate_outbounds;
+pub(crate) use outbound::{resolve_mux, resolve_quic_mux};
 use route::validate_route;
 
 impl RawConfig {

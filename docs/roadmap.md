@@ -79,9 +79,9 @@ connection plane and `mux` configuration under ADR-0043/ADR-0044.
 
 ## Phase 3 — QUIC, TUIC, Hysteria2, gRPC, XHTTP
 
-**Status: in progress.** P3-1 through P3-6, P3-14, P3-15, and P3-16 are complete.
-P3-7 through P3-13 are Phase 3 follow-ups; P3-17 and P3-18 are XHTTP
-follow-ups and are not gate items.
+**Status: in progress.** P3-1 through P3-6, P3-8, P3-14, P3-15, and P3-16 are
+complete. P3-7 and P3-9 through P3-13 are Phase 3 follow-ups; P3-17 and P3-18
+are XHTTP follow-ups and are not gate items.
 
 | ID | Item | Status | Depends on | Exit criteria | Estimate |
 | --- | --- | --- | --- | --- | --- |
@@ -92,7 +92,7 @@ follow-ups and are not gate items.
 | P3-5 | gRPC transport | Done | P2-4 | H2 framing without `tonic`, `application/grpc`, `Hunk` payloads, trailers, gun mode, VLESS/VMess interop (ADR-0038) | 1–2 d |
 | P3-6 | XHTTP stream-one transport | Done | P2-4 | `transport.network = "xhttp"`, stream-one over TLS + h2, reference interop, bounded bodies (ADR-0039) | 3–4 d |
 | P3-7 | TUIC multi-user inbound | Planned | P3-3 | Bounded user table, duplicate-UUID rejection, per-user secret zeroization, constant-time token checks, multi-user auth tests | 1 d |
-| P3-8 | QUIC connection pooling | Planned | P3-2, P3-3 | Bounded physical connections per outbound, per-connection auth and UDP association namespaces, least-loaded selection, reconnect/failover, pool metrics | 2–3 d |
+| P3-8 | QUIC connection pooling | Done | P3-2, P3-3 | Four connections per outbound, 64 sessions per connection, least-loaded selection, per-connection auth and UDP association namespaces, reconnect/failover, connection counters (ADR-0046) | 2–3 d |
 | P3-9 | Hysteria2 Brutal pacing parity | Planned | P3-4 | Match quic-go window multiplier, pacer, and loss compensation, or record why the bounded approximation is sufficient | 1–2 d |
 | P3-10 | Hysteria2 Salamander obfuscation | Planned | P3-4 | BLAKE2b-256 key/salt packet wrapper, bounded buffers, reference interop | 1–2 d |
 | P3-11 | Hysteria2 multi-user authentication | Planned | P3-4 | Bounded user table, auth IDs, duplicate rejection, secret zeroization, multi-user tests | 1 d |
@@ -121,7 +121,7 @@ need.
 
 TUIC v5 is the current protocol version; v4 is the obsolete, incompatible
 generation and is not planned (a new ADR and an embedder requirement would be
-needed). P3-7 and P3-8 are follow-ups to the P3-3 single-connection,
+needed). P3-7 is a follow-up to the P3-3 single-connection,
 single-user baseline, not Phase 3 gate items.
 
 Hysteria2 core lands in P3-4 under ADR-0037, including an inline static-string
@@ -210,8 +210,9 @@ P1 core (net, config, relay, limits)
    reorder buffering. XMUX is P3-17 and is conditional on measured reuse or CDN
    behavior. `auto` is P3-18 and depends on both P3-15 and P3-16.
    P3-13 `TunMulti` follows the gun baseline and is not a gate item.
-4. P3-7 and P3-8 follow the P3-3 baseline; they raise the user and connection
-   ceilings without changing the TUIC wire format.
+4. P3-7 follows the P3-3 baseline; it raises the user ceiling without changing
+   the TUIC wire format. P3-8 adds bounded QUIC connection pooling to TUIC and
+   Hysteria2 (ADR-0046).
 5. P3-9 through P3-12 follow the P3-4 Hysteria2 baseline; they add exact
    congestion parity, obfuscation, multi-user authentication, and an injected
    masquerade provider.
