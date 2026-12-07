@@ -29,8 +29,8 @@ Adversaries:
 
 Out of scope: a compromised embedder process, OS/kernel bugs, physical access,
 side-channel and micro-architectural attacks, traffic analysis, and protocols
-not implemented in this revision (Hysteria1, gRPC multi-mode, XHTTP
-auto, and XHTTP XMUX).
+not implemented in this revision (Hysteria1, gRPC multi-mode, and XHTTP
+auto).
 
 ## 2. Implemented controls
 
@@ -61,6 +61,13 @@ auto, and XHTTP XMUX).
   bypass the connection cap without bound (ADR-0031). Mux.Cool has its own
   per-instance logical-session budget in addition to the 128-session physical
   cap.
+- **XHTTP XMUX.** XMUX is client-side only. The XHTTP outbound caps physical
+  connections at 16 and in-flight sessions at 256; per-connection retirement
+  uses bounded reuse, request, and age limits; H2/H3 keepalive is optional.
+  The server does not consume XMUX fields: an inbound rejects them, and the
+  server's own connection and stream budgets remain authoritative. A
+  packet-up session may exceed `hMaxRequestTimes` by its own in-flight POSTs
+  until it ends; mid-session migration is P3-19.
 - **QUIC.** The adapter uses `quinn` 0.11 with default features disabled and
   `aws-lc-rs` only; `ring` is not enabled. TLS 1.3, certificate verification,
   client auth, and ALPN reuse the `rustls` path. ALPN is required and
@@ -176,6 +183,7 @@ auto, and XHTTP XMUX).
 | QUIC | Review `quinn` on upgrades; keep default features off, `ring` out of the graph, ALPN verified, and every window/buffer/queue bounded. |
 | TUIC | Keep authentication constant-time and connection-gated; audit fragment/association bounds; document the authenticated full-cone direct exception; keep reference interop current. |
 | Hysteria2 | Review `h3`/`h3-quinn` and `quinn-proto` on upgrades; keep HTTP/3 field/masquerade bounds, auth-gated relay, fragmentation bounds, and reference interop current. |
+| XHTTP XMUX | Keep `transport.xmux` outbound-only, enforce the 16-connection and 256-session caps, and re-check Xray defaults and retirement behavior when the reference changes. Packet-up request-budget overshoot remains bounded per session and tracked as P3-19. |
 | HTTP/1 | Keep the request/forward/CONNECT parser fuzzed and bounded as it evolves. |
 | Cancellation | Audit every `select!` branch and keep drop-mid-await tests for protocol state machines. |
 | Resource bounds | Re-check every queue, table, and cache on new features; no unbounded per-peer state. |

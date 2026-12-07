@@ -174,9 +174,10 @@ single-target UDP subset and cannot be combined with protocol mux.
   heartbeat, h2c, gRPC compression, custom metadata, or HTTP/2 WebSocket
   options. gRPC supports gun mode only; `multiMode`/`TunMulti` is P3-13. XHTTP
   supports `stream-one`, `stream-up`, and `packet-up` over H2 and H3;
-  `auto` is P3-18, and XMUX is P3-17.
-- HTTP/2 outbound pooling is fixed at four connections, 16 streams per
-  connection, and 64 streams in flight. There is no idle-close timer; a
+  `auto` is P3-18; XMUX is implemented under ADR-0047.
+- HTTP/2 transport pooling (non-XHTTP) is fixed at four connections, 16
+  streams per connection, and 64 streams in flight. XHTTP H2 uses the XMUX
+  policy instead. There is no idle-close timer; a
   connection error fails every stream on that connection, and the next dial
   replaces it. Connection-level flow control can still cause head-of-line
   stalls across streams.
@@ -195,8 +196,9 @@ releases removed their HTTP/2 transport in favour of XHTTP, so XHTTP is the
 compatibility transport for current Xray peers. P3-6 implements `stream-one`
 over TLS + HTTP/2 under ADR-0039; P3-14 implements `stream-one` over QUIC/H3
 under ADR-0040. `stream-up` is P3-15 under ADR-0041 and `packet-up`
-is P3-16 under ADR-0042, both over H2 and H3; `auto` is P3-18 and XMUX is
-P3-17. None of the follow-ups is a Phase 3 gate item.
+is P3-16 under ADR-0042, both over H2 and H3; `auto` is P3-18. XMUX is
+implemented under ADR-0047. P3-18 and P3-19 are follow-ups and are not Phase 3
+gate items.
 
 Implemented scope:
 
@@ -205,6 +207,13 @@ Implemented scope:
   path. Mixed `h2`/`h3` lists are rejected.
 - `transport.mode` selects `stream-one` (default), `stream-up`, or
   `packet-up`.
+- `transport.xmux` is the outbound-only Xray-compatible reuse policy. It
+  accepts `maxConnections`, `maxConcurrency`, `cMaxReuseTimes`,
+  `hMaxRequestTimes`, `hMaxReusableSecs`, and `hKeepAlivePeriod` as integers or
+  `"from-to"` strings. Missing or all-zero XMUX follows Xray's defaults (three
+  connections, 600..900 requests, 1800..3000 seconds, 45/10-second keepalive).
+  Marmo caps the policy at 16 connections and 256 sessions; an inbound rejects
+  the field. Packet-up POST migration is P3-19.
 - `stream-one`: one HTTP request/response whose bodies carry the VLESS byte
   stream. `stream-up`: an upload `POST /path/{session}` and download
   `GET /path/{session}` paired by session ID. `packet-up`: one download
@@ -226,9 +235,11 @@ Implemented scope:
   bytes. No request or response body is buffered in full.
 - Do not select protocol mux over XHTTP; Xray does not accept Mux.Cool over
   XHTTP, and configuration rejects `mode: "protocol"` and `udp: "xudp"` there.
-- H3 uses one QUIC connection per outbound with reconnect; XMUX and
-  multi-connection pooling are P3-17. `auto` is P3-18.
-- No h2c, `downloadSettings`, or custom headers. XMUX is P3-17.
+- H3 uses the bounded `SessionPool`; XMUX (ADR-0047) defaults to three
+  connections and caps the policy at 16, with 64 sessions per connection.
+  `auto` is P3-18.
+- No h2c, `downloadSettings`, or custom headers. Packet-up POST migration is
+  P3-19.
 - Clean-room from the public Xray XHTTP description. Sources: Xray discussion
   4113 (2024-12-05), the Xray XHTTP documentation page, and Xray 26.11.9
   behavior. Reference results are in [`interop.md`](interop.md).

@@ -18,7 +18,10 @@ proxy protocols, rule-based routing, and latency-aware outbound selection.
   supports TCP, direct UDP, and Mux.Cool. The `mux` object enables client-side
   pooling for both: `mode: "protocol"` selects Mux.Cool and
   `mode: "transport"` uses the HTTP/2 pool. HTTP/2 connections are pooled and
-  carry many streams per connection (ADR-0031, ADR-0044). TUIC supports TCP,
+  carry many streams per connection (ADR-0031, ADR-0044). XHTTP runs
+  `stream-one`, `stream-up`, and `packet-up` over H2 and H3; `transport.xmux`
+  follows Xray's connection-reuse policy with hard caps (ADR-0039..ADR-0047).
+  TUIC supports TCP,
   native QUIC datagram UDP, and quic-mode stream UDP, with a bounded
   four-connection pool when `mux.mode` is `auto` or `transport` (ADR-0036,
   ADR-0046).
@@ -31,8 +34,8 @@ proxy protocols, rule-based routing, and latency-aware outbound selection.
   supplied by the embedder through injected providers.
 - Limits: global connection cap plus handshake, idle, and half-close timeouts.
 - Metrics: connection, HTTP/2/TUIC/Hysteria2 stream, pooled-connection, byte,
-  timeout, UDP-session, association, health-probe, and DNS counters with an
-  optional `MetricsSink`.
+  timeout, UDP-session, association, health-probe, and DNS counters, plus XHTTP
+  pooled-connection counters, with an optional `MetricsSink`.
 - Optional DNS (`dns` feature): a bounded TTL cache, UDP/TCP/DoT/DoH upstreams,
   explicit fallback, and an injectable `DnsResolver` override.
 - Strict JSON configuration, schema version 3. TLS credentials are inline PEM.
