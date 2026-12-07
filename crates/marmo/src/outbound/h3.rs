@@ -183,13 +183,22 @@ impl H3Transport {
             metrics,
         } = config;
         let keep_alive = xmux.and_then(XmuxPolicy::h3_keep_alive);
+        let config = pool_config(xmux);
         let quic = tls.quic_options(None, QuicCongestion::Cubic, None, keep_alive);
-        let endpoint = QuicClientEndpoint::bind(SocketAddr::from(([0, 0, 0, 0], 0)), quic)
-            .or_else(|_| {
-                let quic = tls.quic_options(None, QuicCongestion::Cubic, None, keep_alive);
-                QuicClientEndpoint::bind(SocketAddr::from(([0_u16; 8], 0)), quic)
-            })
-            .map_err(|error| io::Error::other(error.to_string()))?;
+        let endpoint = QuicClientEndpoint::bind_with_limit(
+            SocketAddr::from(([0, 0, 0, 0], 0)),
+            quic,
+            config.max_connections,
+        )
+        .or_else(|_| {
+            let quic = tls.quic_options(None, QuicCongestion::Cubic, None, keep_alive);
+            QuicClientEndpoint::bind_with_limit(
+                SocketAddr::from(([0_u16; 8], 0)),
+                quic,
+                config.max_connections,
+            )
+        })
+        .map_err(|error| io::Error::other(error.to_string()))?;
         let pool_dialer = Arc::new(H3Dialer {
             endpoint: endpoint.clone(),
             server,

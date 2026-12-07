@@ -29,6 +29,8 @@ pub use stream::{QuicRecvStream, QuicSendStream, QuicStream};
 const MAX_QUIC_STREAMS: u32 = 64;
 /// Maximum QUIC connections owned by one client endpoint.
 const MAX_QUIC_CONNECTIONS: usize = 4;
+/// Hard upper bound for an explicit client connection limit.
+pub(crate) const MAX_QUIC_CONNECTIONS_LIMIT: usize = 64;
 /// Maximum handshake attempts queued by a server endpoint.
 const MAX_QUIC_INCOMING: usize = 64;
 /// Default connection idle timeout.
