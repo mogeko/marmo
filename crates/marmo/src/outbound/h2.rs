@@ -99,7 +99,7 @@ impl SessionDialer<H2Connection> for H2Dialer {
                 .handshake(stream)
                 .await
                 .map_err(io::Error::other)?;
-            let counted = matches!(self.options.mode, H2Mode::Xhttp(_));
+            let counted = matches!(&self.options.mode, H2Mode::Xhttp(_));
             if counted {
                 self.metrics.record(MetricEvent::XhttpConnectionOpened);
             }
