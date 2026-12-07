@@ -13,7 +13,8 @@ use marmo_transport::{BoxFuture, BoxStream, Layer};
 
 use crate::direct::Dialer;
 use crate::mux::pool::{
-    Backpressure, Selection, SessionConnection, SessionDialer, SessionPool, SessionPoolConfig,
+    Backpressure, ReusePolicy, Selection, SessionConnection, SessionDialer, SessionPool,
+    SessionPoolConfig,
 };
 
 /// Physical HTTP/2 connections per outbound.
@@ -34,6 +35,7 @@ pub(crate) fn pool_config() -> SessionPoolConfig {
         max_in_flight: MAX_IN_FLIGHT,
         backpressure: Backpressure::Wait,
         selection: Selection::RoundRobin,
+        reuse: ReusePolicy::default(),
     }
 }
 

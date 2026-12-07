@@ -27,7 +27,8 @@ use crate::direct::Dialer;
 use crate::hysteria2::read_tcp_response;
 use crate::metrics::{MetricEvent, Metrics};
 use crate::mux::pool::{
-    Backpressure, Selection, SessionConnection, SessionDialer, SessionPool, SessionPoolConfig,
+    Backpressure, ReusePolicy, Selection, SessionConnection, SessionDialer, SessionPool,
+    SessionPoolConfig,
 };
 use crate::outbound::datagram::{BoxDatagram, Datagram, DatagramError};
 use crate::outbound::{Connected, Outbound};
@@ -146,6 +147,7 @@ fn pool_config(connections: usize) -> SessionPoolConfig {
         max_in_flight: connections * 64,
         backpressure: Backpressure::Wait,
         selection: Selection::LeastLoaded,
+        reuse: ReusePolicy::default(),
     }
 }
 

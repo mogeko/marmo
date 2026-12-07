@@ -6,9 +6,10 @@
 
 use std::io;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
+use std::time::{Duration, Instant};
 
 use marmo_net::Endpoint;
 use marmo_transport::{BoxFuture, BoxStream};
@@ -18,6 +19,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::config::XmuxRange;
 use crate::outbound::datagram::{BoxDatagram, Datagram, DatagramError};
 
 /// One connection that can open independent logical sessions.
@@ -41,6 +43,11 @@ pub(crate) trait SessionConnection: Send + Sync + 'static {
     /// Reports a carrier that closed itself, such as a failed Mux.Cool driver.
     fn is_closed(&self) -> bool {
         false
+    }
+
+    /// HTTP requests started on this carrier; `0` for carriers without one.
+    fn requests(&self) -> u32 {
+        0
     }
 
     /// Starts cooperative shutdown without waiting.
@@ -74,6 +81,22 @@ pub(crate) enum Selection {
     RoundRobin,
     /// Prefer the connection with the most free session permits.
     LeastLoaded,
+    /// Pick uniformly among eligible connections. Used by XHTTP XMUX.
+    #[allow(dead_code)] // wired into the H2/H3 outbound in the next patch
+    Random,
+}
+
+/// Per-connection retirement policy.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ReusePolicy {
+    /// Sessions served by one connection before retirement.
+    pub(crate) max_reuse_times: Option<XmuxRange>,
+    /// HTTP requests carried by one connection before retirement.
+    pub(crate) max_requests: Option<XmuxRange>,
+    /// Connection age in seconds before retirement.
+    pub(crate) max_reusable: Option<XmuxRange>,
+    /// Dial a new connection until the connection target is reached.
+    pub(crate) eager_fill: bool,
 }
 
 /// Fixed pool bounds and policy.
@@ -89,12 +112,70 @@ pub(crate) struct SessionPoolConfig {
     pub(crate) backpressure: Backpressure,
     /// Connection selection strategy.
     pub(crate) selection: Selection,
+    /// Per-connection retirement policy.
+    pub(crate) reuse: ReusePolicy,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SlotLimits {
+    max_uses: Option<u32>,
+    max_age: Option<Duration>,
+    max_requests: Option<u32>,
+}
+
+impl SlotLimits {
+    fn sample(policy: &ReusePolicy) -> Self {
+        Self {
+            max_uses: policy
+                .max_reuse_times
+                .map(sample_range)
+                .filter(|value| *value > 0),
+            max_age: policy
+                .max_reusable
+                .map(sample_range)
+                .filter(|value| *value > 0)
+                .map(|value| Duration::from_secs(u64::from(value))),
+            max_requests: policy
+                .max_requests
+                .map(sample_range)
+                .filter(|value| *value > 0),
+        }
+    }
+}
+
+fn sample_range(range: XmuxRange) -> u32 {
+    let from = range.from();
+    let to = range.to();
+    if from == to {
+        return from;
+    }
+    let span = to - from;
+    let mut bytes = [0_u8; 4];
+    getrandom::fill(&mut bytes)
+        .map(|()| from + u32::from_le_bytes(bytes) % span)
+        .unwrap_or(from)
+}
+
+fn random_index(len: usize) -> Option<usize> {
+    if len <= 1 {
+        return Some(0);
+    }
+    let mut bytes = [0_u8; 4];
+    getrandom::fill(&mut bytes).ok()?;
+    usize::try_from(u32::from_le_bytes(bytes))
+        .ok()
+        .map(|value| value % len)
 }
 
 struct Slot<C> {
     connection: C,
     streams: Arc<Semaphore>,
     closed: AtomicBool,
+    created: Instant,
+    uses: AtomicU32,
+    max_uses: Option<u32>,
+    max_age: Option<Duration>,
+    max_requests: Option<u32>,
     _connection_permit: OwnedSemaphorePermit,
 }
 
@@ -163,12 +244,21 @@ impl<C: SessionConnection> SessionPool<C> {
         let pool_permit = self.acquire_in_flight().await?;
         let mut capacity = self.capacity.subscribe();
         let mut failed_streams = 0_u8;
+        let mut filled = false;
+        let mut preferred = None;
         loop {
             if self.token.is_cancelled() {
                 return Err(shutdown());
             }
             self.prune();
-            if let Some((slot, stream_permit)) = self.select() {
+            if !filled
+                && self.should_fill()
+                && let Ok(connection_permit) = self.connections.clone().try_acquire_owned()
+            {
+                filled = true;
+                preferred = Some(self.dial_slot(connection_permit).await?);
+            }
+            if let Some((slot, stream_permit)) = self.select(preferred.take()) {
                 let guard = CapacityGuard::new(stream_permit, self.capacity.clone());
                 match slot.connection.open_stream(target).await {
                     Ok(stream) => {
@@ -198,10 +288,7 @@ impl<C: SessionConnection> SessionPool<C> {
                 }
             }
             if let Ok(connection_permit) = self.connections.clone().try_acquire_owned() {
-                let guard = CapacityGuard::new(connection_permit, self.capacity.clone());
-                let connection = self.dialer.dial().await?;
-                let connection_permit = guard.take();
-                self.push_slot(connection, connection_permit);
+                preferred = Some(self.dial_slot(connection_permit).await?);
                 continue;
             }
             if self.config.backpressure == Backpressure::Reject {
@@ -218,12 +305,21 @@ impl<C: SessionConnection> SessionPool<C> {
         let pool_permit = self.acquire_in_flight().await?;
         let mut capacity = self.capacity.subscribe();
         let mut failed_streams = 0_u8;
+        let mut filled = false;
+        let mut preferred = None;
         loop {
             if self.token.is_cancelled() {
                 return Err(shutdown());
             }
             self.prune();
-            if let Some((slot, stream_permit)) = self.select() {
+            if !filled
+                && self.should_fill()
+                && let Ok(connection_permit) = self.connections.clone().try_acquire_owned()
+            {
+                filled = true;
+                preferred = Some(self.dial_slot(connection_permit).await?);
+            }
+            if let Some((slot, stream_permit)) = self.select(preferred.take()) {
                 let guard = CapacityGuard::new(stream_permit, self.capacity.clone());
                 match slot.connection.open_datagram(target).await {
                     Ok(Some(datagram)) => {
@@ -254,10 +350,7 @@ impl<C: SessionConnection> SessionPool<C> {
                 }
             }
             if let Ok(connection_permit) = self.connections.clone().try_acquire_owned() {
-                let guard = CapacityGuard::new(connection_permit, self.capacity.clone());
-                let connection = self.dialer.dial().await?;
-                let connection_permit = guard.take();
-                self.push_slot(connection, connection_permit);
+                preferred = Some(self.dial_slot(connection_permit).await?);
                 continue;
             }
             if self.config.backpressure == Backpressure::Reject {
@@ -288,59 +381,167 @@ impl<C: SessionConnection> SessionPool<C> {
         }
     }
 
-    fn push_slot(&self, connection: C, permit: OwnedSemaphorePermit) {
+    fn connection_count(&self) -> usize {
+        self.slots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
+
+    fn should_fill(&self) -> bool {
+        self.config.reuse.eager_fill
+            && self.config.max_connections > 0
+            && self.connection_count() < self.config.max_connections
+    }
+
+    async fn dial_slot(&self, permit: OwnedSemaphorePermit) -> io::Result<Arc<Slot<C>>> {
+        let guard = CapacityGuard::new(permit, self.capacity.clone());
+        let connection = self.dialer.dial().await?;
+        let permit = guard.take();
+        Ok(self.push_slot(connection, permit))
+    }
+
+    fn push_slot(&self, connection: C, permit: OwnedSemaphorePermit) -> Arc<Slot<C>> {
+        let limits = SlotLimits::sample(&self.config.reuse);
         let slot = Arc::new(Slot {
             connection,
             streams: Arc::new(Semaphore::new(self.config.max_streams_per_connection)),
             closed: AtomicBool::new(false),
+            created: Instant::now(),
+            uses: AtomicU32::new(0),
+            max_uses: limits.max_uses,
+            max_age: limits.max_age,
+            max_requests: limits.max_requests,
             _connection_permit: permit,
         });
         self.slots
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(slot);
+            .push(Arc::clone(&slot));
         notify_capacity(&self.capacity);
+        slot
     }
 
-    fn select(&self) -> Option<(Arc<Slot<C>>, OwnedSemaphorePermit)> {
-        let slots = self
-            .slots
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if slots.is_empty() {
+    fn select(
+        &self, preferred: Option<Arc<Slot<C>>>,
+    ) -> Option<(Arc<Slot<C>>, OwnedSemaphorePermit)> {
+        if let Some(slot) = preferred
+            && let Some(permit) = self.reserve(&slot)
+        {
+            return Some((slot, permit));
+        }
+        let eligible = {
+            let slots = self
+                .slots
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            slots
+                .iter()
+                .filter(|slot| !self.exhausted(slot) && slot.streams.available_permits() > 0)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        if eligible.is_empty() {
             return None;
         }
-        let start = self.cursor.fetch_add(1, Ordering::Relaxed) % slots.len();
+        let start = self.cursor.fetch_add(1, Ordering::Relaxed);
         match self.config.selection {
             Selection::RoundRobin => {
-                for offset in 0..slots.len() {
-                    let slot = &slots[(start + offset) % slots.len()];
-                    if slot.closed.load(Ordering::Acquire) || slot.connection.is_closed() {
-                        slot.closed.store(true, Ordering::Release);
-                        continue;
-                    }
-                    if let Ok(permit) = slot.streams.clone().try_acquire_owned() {
+                for offset in 0..eligible.len() {
+                    let slot = &eligible[(start + offset) % eligible.len()];
+                    if let Some(permit) = self.reserve(slot) {
                         return Some((Arc::clone(slot), permit));
                     }
                 }
-                None
+            }
+            Selection::Random => {
+                let index = random_index(eligible.len()).unwrap_or(start % eligible.len());
+                for offset in 0..eligible.len() {
+                    let slot = &eligible[(index + offset) % eligible.len()];
+                    if let Some(permit) = self.reserve(slot) {
+                        return Some((Arc::clone(slot), permit));
+                    }
+                }
             }
             Selection::LeastLoaded => {
                 let mut best = None;
-                for offset in 0..slots.len() {
-                    let slot = &slots[(start + offset) % slots.len()];
-                    if slot.closed.load(Ordering::Acquire) || slot.connection.is_closed() {
-                        slot.closed.store(true, Ordering::Release);
-                        continue;
-                    }
+                for offset in 0..eligible.len() {
+                    let slot = &eligible[(start + offset) % eligible.len()];
                     let free = slot.streams.available_permits();
                     if free > 0 && best.is_none_or(|(best_free, _)| free > best_free) {
                         best = Some((free, slot));
                     }
                 }
-                let (_, slot) = best?;
-                let permit = slot.streams.clone().try_acquire_owned().ok()?;
-                Some((Arc::clone(slot), permit))
+                if let Some((_, slot)) = best
+                    && let Some(permit) = self.reserve(slot)
+                {
+                    return Some((Arc::clone(slot), permit));
+                }
+                for slot in &eligible {
+                    if let Some(permit) = self.reserve(slot) {
+                        return Some((Arc::clone(slot), permit));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn reserve(&self, slot: &Arc<Slot<C>>) -> Option<OwnedSemaphorePermit> {
+        if self.exhausted(slot) {
+            return None;
+        }
+        let permit = slot.streams.clone().try_acquire_owned().ok()?;
+        if !self.record_use(slot) {
+            return None;
+        }
+        Some(permit)
+    }
+
+    fn exhausted(&self, slot: &Slot<C>) -> bool {
+        if slot.closed.load(Ordering::Acquire) || slot.connection.is_closed() {
+            return true;
+        }
+        if let Some(max) = slot.max_uses
+            && slot.uses.load(Ordering::Acquire) >= max
+        {
+            return true;
+        }
+        if let Some(age) = slot.max_age
+            && slot.created.elapsed() >= age
+        {
+            return true;
+        }
+        if let Some(max) = slot.max_requests
+            && slot.connection.requests() >= max
+        {
+            return true;
+        }
+        false
+    }
+
+    fn record_use(&self, slot: &Slot<C>) -> bool {
+        match slot.max_uses {
+            Some(max) => {
+                let mut current = slot.uses.load(Ordering::Acquire);
+                loop {
+                    if current >= max {
+                        return false;
+                    }
+                    match slot.uses.compare_exchange_weak(
+                        current,
+                        current + 1,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    ) {
+                        Ok(_) => return true,
+                        Err(next) => current = next,
+                    }
+                }
+            }
+            None => {
+                slot.uses.fetch_add(1, Ordering::Relaxed);
+                true
             }
         }
     }
@@ -353,13 +554,16 @@ impl<C: SessionConnection> SessionPool<C> {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             slots.retain(|slot| {
-                let closed = slot.closed.load(Ordering::Acquire) || slot.connection.is_closed();
-                if closed {
+                let dead = slot.closed.load(Ordering::Acquire) || slot.connection.is_closed();
+                let idle =
+                    slot.streams.available_permits() == self.config.max_streams_per_connection;
+                let retire = dead || (idle && self.exhausted(slot));
+                if retire {
                     slot.closed.store(true, Ordering::Release);
                     slot.connection.close();
                     removed = true;
                 }
-                !closed
+                !retire
             });
         }
         if removed {
@@ -528,6 +732,7 @@ mod tests {
             max_in_flight: connections * streams,
             backpressure: Backpressure::Wait,
             selection: Selection::RoundRobin,
+            reuse: ReusePolicy::default(),
         }
     }
 
@@ -700,5 +905,124 @@ mod tests {
             Err(error) => error,
         };
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[tokio::test]
+    async fn eager_fill_reaches_the_connection_target() {
+        let dialer = Arc::new(MockDialer {
+            dials: AtomicUsize::new(0),
+        });
+        let mut cfg = config(2, 4);
+        cfg.reuse.eager_fill = true;
+        cfg.selection = Selection::Random;
+        let pool = pool(CancellationToken::new(), Arc::clone(&dialer), cfg);
+
+        let _first = pool.open_stream(None).await.expect("first stream");
+        assert_eq!(dialer.dials.load(Ordering::Relaxed), 1);
+        let _second = pool.open_stream(None).await.expect("second stream");
+        assert_eq!(dialer.dials.load(Ordering::Relaxed), 2);
+        let _third = pool.open_stream(None).await.expect("third stream");
+        assert_eq!(dialer.dials.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn retires_a_connection_after_the_reuse_limit() {
+        let dialer = Arc::new(MockDialer {
+            dials: AtomicUsize::new(0),
+        });
+        let mut cfg = config(2, 4);
+        cfg.reuse.max_reuse_times = Some(XmuxRange::exact(2));
+        let pool = pool(CancellationToken::new(), Arc::clone(&dialer), cfg);
+
+        let first = pool.open_stream(None).await.expect("first stream");
+        let second = pool.open_stream(None).await.expect("second stream");
+        assert_eq!(dialer.dials.load(Ordering::Relaxed), 1);
+        drop(first);
+        drop(second);
+
+        let _third = pool.open_stream(None).await.expect("third stream");
+        assert_eq!(dialer.dials.load(Ordering::Relaxed), 2);
+    }
+
+    struct RequestConnection {
+        requests: Arc<AtomicU32>,
+    }
+
+    impl SessionConnection for RequestConnection {
+        fn open_stream<'a>(
+            &'a self, _target: Option<&'a Endpoint>,
+        ) -> BoxFuture<'a, io::Result<BoxStream>> {
+            self.requests.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                let (stream, _peer) = tokio::io::duplex(64);
+                Ok(Box::new(stream) as BoxStream)
+            })
+        }
+
+        fn requests(&self) -> u32 {
+            self.requests.load(Ordering::SeqCst)
+        }
+    }
+
+    struct RequestDialer {
+        dials: AtomicUsize,
+        requests: Mutex<Vec<Arc<AtomicU32>>>,
+    }
+
+    impl SessionDialer<RequestConnection> for RequestDialer {
+        fn dial(&self) -> BoxFuture<'_, io::Result<RequestConnection>> {
+            self.dials.fetch_add(1, Ordering::Relaxed);
+            let requests = Arc::new(AtomicU32::new(0));
+            self.requests
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(Arc::clone(&requests));
+            Box::pin(async move { Ok(RequestConnection { requests }) })
+        }
+    }
+
+    #[tokio::test]
+    async fn retires_a_connection_at_the_request_budget() {
+        let dialer = Arc::new(RequestDialer {
+            dials: AtomicUsize::new(0),
+            requests: Mutex::new(Vec::new()),
+        });
+        let mut cfg = config(2, 4);
+        cfg.reuse.max_requests = Some(XmuxRange::exact(2));
+        let pool = SessionPool::new(
+            Handle::current(),
+            CancellationToken::new(),
+            Arc::clone(&dialer) as Arc<dyn SessionDialer<RequestConnection>>,
+            cfg,
+        );
+
+        let first = pool.open_stream(None).await.expect("first stream");
+        let second = pool.open_stream(None).await.expect("second stream");
+        assert_eq!(dialer.dials.load(Ordering::Relaxed), 1);
+        assert_eq!(dialer.requests.lock().unwrap()[0].load(Ordering::SeqCst), 2);
+
+        // The first connection is at its request budget but still has active
+        // sessions; a new connection handles the next open.
+        let _third = pool.open_stream(None).await.expect("third stream");
+        assert_eq!(dialer.dials.load(Ordering::Relaxed), 2);
+        drop(first);
+        drop(second);
+    }
+
+    #[tokio::test]
+    async fn retires_an_idle_connection_at_the_age_limit() {
+        let dialer = Arc::new(MockDialer {
+            dials: AtomicUsize::new(0),
+        });
+        let mut cfg = config(2, 4);
+        cfg.reuse.max_reusable = Some(XmuxRange::exact(1));
+        let pool = pool(CancellationToken::new(), Arc::clone(&dialer), cfg);
+
+        let first = pool.open_stream(None).await.expect("first stream");
+        drop(first);
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+
+        let _second = pool.open_stream(None).await.expect("second stream");
+        assert_eq!(dialer.dials.load(Ordering::Relaxed), 2);
     }
 }
