@@ -66,8 +66,9 @@ auto).
   uses bounded reuse, request, and age limits; H2/H3 keepalive is optional.
   The server does not consume XMUX fields: an inbound rejects them, and the
   server's own connection and stream budgets remain authoritative. A
-  packet-up session may exceed `hMaxRequestTimes` by its own in-flight POSTs
-  until it ends; mid-session migration is P3-19.
+  multi-request session may exceed `hMaxRequestTimes` by its own request
+  count; packet-up is the long-running case, and mid-session migration is
+  P3-19.
 - **QUIC.** The adapter uses `quinn` 0.11 with default features disabled and
   `aws-lc-rs` only; `ring` is not enabled. TLS 1.3, certificate verification,
   client auth, and ALPN reuse the `rustls` path. ALPN is required and
