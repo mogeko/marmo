@@ -17,7 +17,7 @@
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::task::{Context as TaskContext, Poll};
 use std::time::{Duration, Instant};
 
@@ -133,8 +133,10 @@ impl H2Client {
             let _ = connection.await;
         });
         let abort = task.abort_handle();
+        let closed = Arc::new(AtomicBool::new(false));
         let keep_alive_task = match (self.options.keep_alive, ping, activity) {
             (Some(period), Some(mut ping), Some(activity)) if !period.is_zero() => {
+                let closed = Arc::clone(&closed);
                 Some(tokio::spawn(async move {
                     loop {
                         let idle = activity.idle();
@@ -147,6 +149,7 @@ impl H2Client {
                         {
                             Ok(Ok(_)) => {}
                             Ok(Err(_)) | Err(_) => {
+                                closed.store(true, Ordering::Release);
                                 abort.abort();
                                 break;
                             }
@@ -162,6 +165,7 @@ impl H2Client {
                 sender,
                 task,
                 keep_alive_task,
+                closed,
                 requests: AtomicU32::new(0),
             }),
         })
@@ -235,6 +239,7 @@ struct ClientInner {
     sender: h2::client::SendRequest<Bytes>,
     task: JoinHandle<()>,
     keep_alive_task: Option<JoinHandle<()>>,
+    closed: Arc<AtomicBool>,
     requests: AtomicU32,
 }
 
@@ -576,7 +581,7 @@ impl H2ClientConnection {
     /// call fails; active streams fail independently.
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        self.inner.task.is_finished()
+        self.inner.task.is_finished() || self.inner.closed.load(Ordering::Acquire)
     }
 }
 
