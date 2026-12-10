@@ -71,6 +71,7 @@ ADR-0017 onward.
 | [0045](0045-schema-versioning.md) | Schema revision policy | Accepted (2026-12-06) | single monotonic revision; 3 now; one accepted revision; freeze at the stability milestone |
 | [0046](0046-quic-pooling.md) | QUIC connection pooling | Accepted (2026-12-07) | four-connection pool; 64 sessions per connection; least-loaded; `mux.mode` for TUIC/Hysteria2 |
 | [0047](0047-xhttp-xmux.md) | XHTTP XMUX connection reuse | Accepted (2026-12-07) | Xray-compatible `transport.xmux`; reference defaults/ranges; bounded reuse policy on `SessionPool`; H2/H3 integration; packet-up migration is P3-19 |
+| [0048](0048-tuic-multi-user.md) | TUIC v5 multi-user inbound | Accepted (2026-12-10) | bounded credential table (1024); schema 3; no user-management API |
 
 ADR-0001, 0003, 0007, 0010, 0013, and 0014 are superseded. ADR-0009 is
 superseded only in its license half; its clean-room protocol rule remains in

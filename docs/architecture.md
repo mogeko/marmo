@@ -1285,3 +1285,4 @@ initial implementation are ADR-0001 through ADR-0016 and remain in
 | [0045](decisions/0045-schema-versioning.md) | Schema revision policy | Accepted |
 | [0046](decisions/0046-quic-pooling.md) | QUIC connection pooling | Accepted |
 | [0047](decisions/0047-xhttp-xmux.md) | XHTTP XMUX connection reuse | Accepted |
+| [0048](decisions/0048-tuic-multi-user.md) | TUIC v5 multi-user inbound | Accepted |
