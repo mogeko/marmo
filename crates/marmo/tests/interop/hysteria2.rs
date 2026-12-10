@@ -125,6 +125,7 @@ async fn wait_for_quic(server: SocketAddr) {
                 handshake_timeout: Some(Duration::from_millis(500)),
                 congestion: None,
                 brutal_rate: None,
+                keep_alive: None,
             },
         )
         .expect("probe endpoint");

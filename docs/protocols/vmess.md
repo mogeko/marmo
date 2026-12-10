@@ -23,7 +23,8 @@ resolved against a local Xray 26.11.9 peer and is marked "observed" below.
   with 16 streams each (ADR-0031). gRPC uses `POST /{service_name}/Tun` with
   `content-type: application/grpc`, five-byte gRPC messages carrying a
   protobuf `Hunk { bytes data = 1; }`, and trailers; only gun mode is
-  implemented, and `TunMulti` is P3-13 (ADR-0038).
+  implemented, and `TunMulti` is P3-13 (ADR-0038). XHTTP over H2/H3 uses the
+  same transport object and XMUX policy as VLESS (ADR-0047).
 - One UUID per listener, matching the VLESS inbound. No multi-user, alterId,
   dynamic-port, or legacy-header options are exposed.
 - A bounded replay filter keyed by the encrypted auth ID (120 s, 4,096 entries

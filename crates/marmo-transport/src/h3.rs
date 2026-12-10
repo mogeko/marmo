@@ -6,6 +6,7 @@
 
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::task::{Context, Poll};
 
 use bytes::{Buf, Bytes};
@@ -223,6 +224,7 @@ struct ClientInner {
     sender: Mutex<h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>>,
     task: JoinHandle<()>,
     _connection: QuicConnection,
+    requests: AtomicU32,
 }
 
 impl Drop for ClientInner {
@@ -232,6 +234,30 @@ impl Drop for ClientInner {
 }
 
 impl H3ClientConnection {
+    /// HTTP requests started on this connection.
+    #[must_use]
+    pub fn requests(&self) -> u32 {
+        self.inner.requests.load(Ordering::Relaxed)
+    }
+
+    fn count_request(&self) {
+        let mut current = self.inner.requests.load(Ordering::Relaxed);
+        loop {
+            if current == u32::MAX {
+                return;
+            }
+            match self.inner.requests.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return,
+                Err(next) => current = next,
+            }
+        }
+    }
+
     /// Opens one XHTTP request stream and returns the duplex byte stream.
     pub async fn open_stream(&self) -> Result<BoxStream, H3Error> {
         if self.inner.options.xhttp.mode() == XhttpMode::StreamUp {
@@ -341,6 +367,7 @@ impl H3ClientConnection {
             )
             .body(())
             .map_err(|error| H3Error::Request(error.to_string()))?;
+        self.count_request();
         let mut stream = {
             let mut sender = self.inner.sender.lock().await;
             sender
@@ -373,6 +400,7 @@ impl H3ClientConnection {
     }
 
     async fn open_request(&self, request: Request<()>) -> Result<BoxStream, H3Error> {
+        self.count_request();
         let mut stream = {
             let mut sender = self.inner.sender.lock().await;
             sender
@@ -425,6 +453,7 @@ impl H3Client {
                 sender: Mutex::new(sender),
                 task,
                 _connection: connection,
+                requests: AtomicU32::new(0),
             }),
         })
     }
@@ -909,6 +938,7 @@ mod tests {
                 handshake_timeout: None,
                 congestion: None,
                 brutal_rate: None,
+                keep_alive: None,
             },
         )
         .expect("client");
@@ -920,7 +950,9 @@ mod tests {
         .connect(connection)
         .await
         .expect("h3");
+        assert_eq!(h3.requests(), 0);
         let mut stream = h3.open_stream().await.expect("stream");
+        assert_eq!(h3.requests(), 1);
         stream.write_all(b"ping").await.expect("write");
         let mut buffer = [0_u8; 4];
         stream.read_exact(&mut buffer).await.expect("read");
@@ -984,6 +1016,7 @@ mod tests {
                 handshake_timeout: None,
                 congestion: None,
                 brutal_rate: None,
+                keep_alive: None,
             },
         )
         .expect("client");
@@ -996,6 +1029,7 @@ mod tests {
         .await
         .expect("h3");
         let mut stream = h3.open_stream().await.expect("stream");
+        assert_eq!(h3.requests(), 2);
         stream.write_all(b"ping").await.expect("write");
         let mut buffer = [0_u8; 4];
         stream.read_exact(&mut buffer).await.expect("read");
@@ -1059,6 +1093,7 @@ mod tests {
                 handshake_timeout: None,
                 congestion: None,
                 brutal_rate: None,
+                keep_alive: None,
             },
         )
         .expect("client");
@@ -1138,6 +1173,7 @@ mod tests {
                 handshake_timeout: None,
                 congestion: None,
                 brutal_rate: None,
+                keep_alive: None,
             },
         )
         .expect("client");
@@ -1216,6 +1252,7 @@ mod tests {
                 handshake_timeout: None,
                 congestion: None,
                 brutal_rate: None,
+                keep_alive: None,
             },
         )
         .expect("client");

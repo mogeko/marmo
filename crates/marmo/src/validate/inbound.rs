@@ -458,6 +458,12 @@ pub(super) fn validate_inbound_transport(
     };
     let base = format!("inbounds[{index}].transport");
     validate_transport_shape(transport, &base)?;
+    if transport.xmux.is_some() {
+        return Err(fail(
+            format!("{base}.xmux"),
+            "only applies to an xhttp outbound",
+        ));
+    }
     if !tls_required && transport.network == StreamNetwork::Tcp {
         return Ok(());
     }

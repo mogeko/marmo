@@ -37,6 +37,7 @@ the program name. Set `MARMO_INTEROP_LOG=1` to forward reference output.
 | INT-9 | XHTTP H3 stream-one | Xray-core | `tests/interop/vless.rs` | Done |
 | INT-10 | XHTTP stream-up (H2/H3) | Xray-core | `tests/interop/vless.rs` | Done |
 | INT-11 | XHTTP packet-up (H2/H3) | Xray-core | `tests/interop/vless.rs` | Done |
+| INT-12 | XHTTP XMUX (H2/H3) | Xray-core | `tests/interop/vless.rs` | Done |
 
 These are maintenance items for already-implemented protocols. They are not
 roadmap gate items and never run in CI.
@@ -243,7 +244,8 @@ ECDSA certificate over loopback and `mode: "stream-one"` on the Xray client:
 - Xray 26.11.9 sends a padded `Referer`; a request without `x_padding` is
   rejected by the marmo inbound.
 - Only `stream-one` was exercised in this section; stream-up and packet-up have
-  their own sections. `auto` and XMUX are P3-18/P3-17 and were not tested.
+  their own sections. `auto` is P3-18 and was not tested; XMUX is covered
+  below.
 
 The tests are ignored by default:
 `cargo test -p marmo --test interop xhttp -- --ignored --nocapture`.
@@ -257,12 +259,32 @@ ECDSA certificate over loopback and ALPN `h3`:
 - marmo VLESS XHTTP H3 outbound -> Xray server: TCP and XUDP passed.
 - Xray VMess XHTTP H3 client -> marmo inbound: TCP passed.
 - marmo VMess XHTTP H3 outbound -> Xray server: TCP passed.
-- The marmo inbound is UDP-only and the outbound keeps one QUIC connection.
-- XMUX, `stream-up`, and `packet-up` are P3-15 through P3-17 and were not
-  tested.
+- The marmo inbound is UDP-only; the outbound uses the bounded H3 pool, with
+  three connections by default.
+- `stream-up` and `packet-up` have their own sections; XMUX is covered below.
 
 The tests are ignored by default:
 `cargo test -p marmo --test interop xhttp_h3 -- --ignored --nocapture`.
+
+## XHTTP XMUX
+
+Checked 2026-12-07 against Xray 26.11.9 on macOS arm64, using the fixture
+ECDSA certificate over loopback and `transport.xmux` on the marmo outbound:
+
+- marmo VLESS XHTTP H2 outbound -> Xray server with
+  `maxConnections: 1`: eight concurrent TCP sessions passed and the snapshot
+  reported exactly one XHTTP connection opened.
+- marmo VLESS XHTTP H3 outbound -> Xray server with
+  `maxConnections: 1`: eight concurrent TCP sessions passed and the snapshot
+  reported exactly one XHTTP connection opened.
+- The outbound defaults follow Xray: three connections, 600..900 requests,
+  1800..3000 seconds, and 45/10-second H2/H3 keepalive. The local safety cap is
+  16 connections and 256 sessions.
+- The server does not consume XMUX; an inbound rejects the field. Packet-up
+  mid-session POST migration is P3-19 and was not exercised.
+
+The tests are ignored by default:
+`cargo test -p marmo --test interop xmux -- --ignored --nocapture`.
 
 ## XHTTP stream-up
 
@@ -277,7 +299,7 @@ ECDSA certificate over loopback and `mode: "stream-up"`:
 - marmo VMess XHTTP stream-up outbound -> Xray server: H2 and H3 TCP passed.
 - The marmo inbound bounds unfinished sessions, pairs POST/GET by path session
   ID, and writes POST keep-alive padding.
-- `packet-up` and XMUX are P3-16/P3-17 and were not tested.
+- `packet-up` is P3-16 and XMUX is covered below.
 
 The tests are ignored by default:
 `cargo test -p marmo --test interop stream_up -- --ignored --nocapture`.
@@ -295,7 +317,7 @@ ECDSA certificate over loopback and `mode: "packet-up"`:
 - marmo VMess XHTTP packet-up outbound -> Xray server: H2 and H3 TCP passed.
 - The marmo server bounds POSTs to 1,000,000 bytes, reorders at most 30 posts
   and 8 MiB per session, and rejects duplicate sequences.
-- `auto` and XMUX are P3-18/P3-17 and were not tested.
+- `auto` is P3-18 and was not tested; XMUX is covered above.
 
 The tests are ignored by default:
 `cargo test -p marmo --test interop packet_up -- --ignored --nocapture`.
@@ -316,8 +338,9 @@ The shared codec is documented in [`vless.md`](vless.md) and
 
 - No live third-party servers are used.
 - HTTP/2 reference interop depends on V2Ray or older Xray builds.
-- TUN is out of scope for this record. XHTTP `auto` and XMUX are P3-18/P3-17
-  and are not covered.
+- TUN is out of scope for this record. XHTTP `auto` is P3-18 and is not
+  covered. XMUX is covered above; packet-up mid-session POST migration is
+  P3-19 and is not covered.
 - gRPC reference interop covers gun mode only; `TunMulti` is P3-13.
 - SOCKS5 half-close through reference clients is not a reliable interop
   signal; reference-to-reference control also loses the reply after a client

@@ -13,8 +13,8 @@ use tokio::time::timeout;
 use super::connection::QuicConnection;
 use super::{
     DEFAULT_HANDSHAKE_TIMEOUT, INCOMING_BUFFER, INCOMING_BUFFER_TOTAL, MAX_QUIC_CONNECTIONS,
-    MAX_QUIC_INCOMING, QuicClientOptions, QuicCongestion, QuicError, QuicServerOptions,
-    transport_config, validate_alpn, verify_alpn,
+    MAX_QUIC_CONNECTIONS_LIMIT, MAX_QUIC_INCOMING, QuicClientOptions, QuicCongestion, QuicError,
+    QuicServerOptions, transport_config, validate_alpn, verify_alpn,
 };
 use crate::tls::{self, TlsClientOptions, TlsServerOptions};
 
@@ -40,11 +40,28 @@ pub struct QuicClientEndpoint {
 }
 
 impl QuicClientEndpoint {
-    /// Binds one UDP socket and builds the client TLS and transport
-    /// configuration.
+    /// Binds one UDP socket with the default four-connection client limit.
     ///
     /// The call must run inside a tokio runtime.
     pub fn bind(local: SocketAddr, options: QuicClientOptions<'_>) -> Result<Self, QuicError> {
+        Self::bind_with_limit(local, options, MAX_QUIC_CONNECTIONS)
+    }
+
+    /// Binds one UDP socket with an explicit client connection limit.
+    ///
+    /// The limit bounds concurrent QUIC connections from this endpoint. It is
+    /// intended for a carrier pool whose connection target is larger than the
+    /// default; the caller still owns the pool's own cap.
+    ///
+    /// The call must run inside a tokio runtime.
+    pub fn bind_with_limit(
+        local: SocketAddr, options: QuicClientOptions<'_>, max_connections: usize,
+    ) -> Result<Self, QuicError> {
+        if max_connections == 0 || max_connections > MAX_QUIC_CONNECTIONS_LIMIT {
+            return Err(QuicError::Config(format!(
+                "client connection limit must be between 1 and {MAX_QUIC_CONNECTIONS_LIMIT}"
+            )));
+        }
         validate_alpn(options.alpn)?;
         let tls = tls::build_client_config(&TlsClientOptions {
             server_name: options.server_name,
@@ -61,6 +78,7 @@ impl QuicClientEndpoint {
         let mut config = ClientConfig::new(Arc::new(crypto));
         config.transport_config(transport_config(
             options.idle_timeout,
+            options.keep_alive,
             options.congestion,
             brutal.clone(),
         )?);
@@ -76,7 +94,7 @@ impl QuicClientEndpoint {
                 .map(|protocol| protocol.as_bytes().to_vec())
                 .collect(),
             handshake_timeout: handshake_timeout(options.handshake_timeout)?,
-            connections: Arc::new(Semaphore::new(MAX_QUIC_CONNECTIONS)),
+            connections: Arc::new(Semaphore::new(max_connections)),
             brutal,
         })
     }
@@ -172,6 +190,7 @@ impl QuicServerEndpoint {
         config
             .transport_config(transport_config(
                 options.idle_timeout,
+                None,
                 options.congestion,
                 brutal.clone(),
             )?)

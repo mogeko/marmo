@@ -874,6 +874,7 @@ async fn h2_client(server: SocketAddr) -> marmo_transport::H2ClientConnection {
         path: "/h2".into(),
         tls: true,
         mode: marmo_transport::h2::H2Mode::Tunnel,
+        keep_alive: None,
     })
     .handshake(stream)
     .await

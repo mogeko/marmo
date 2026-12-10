@@ -5,6 +5,11 @@ API stability; APIs and behavior may change between minor releases.
 
 ## Unreleased
 
+- Add XHTTP XMUX connection reuse (ADR-0047): `transport.xmux` follows Xray's
+  field names, integer/`"from-to"` ranges, defaults, and H2/H3 keepalive, with
+  a 16-connection and 256-session safety cap. H3 now uses the shared
+  `SessionPool`; XHTTP connection counters are exposed in `MetricsSnapshot`.
+  Packet-up mid-session POST migration is tracked as P3-19.
 - Add bounded QUIC connection pooling for TUIC and Hysteria2 outbounds
   (ADR-0046): `mux.mode = "auto"` or `"transport"` enables up to four
   authenticated connections per outbound with least-loaded selection,

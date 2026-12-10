@@ -29,6 +29,8 @@ pub use stream::{QuicRecvStream, QuicSendStream, QuicStream};
 const MAX_QUIC_STREAMS: u32 = 64;
 /// Maximum QUIC connections owned by one client endpoint.
 const MAX_QUIC_CONNECTIONS: usize = 4;
+/// Hard upper bound for an explicit client connection limit.
+pub(crate) const MAX_QUIC_CONNECTIONS_LIMIT: usize = 64;
 /// Maximum handshake attempts queued by a server endpoint.
 const MAX_QUIC_INCOMING: usize = 64;
 /// Default connection idle timeout.
@@ -79,6 +81,8 @@ pub struct QuicClientOptions<'a> {
     pub client_private_key: Option<&'a str>,
     /// Connection idle timeout; `None` uses 30 seconds.
     pub idle_timeout: Option<Duration>,
+    /// Keepalive PING interval; `None` disables it.
+    pub keep_alive: Option<Duration>,
     /// Handshake deadline; `None` uses 10 seconds.
     pub handshake_timeout: Option<Duration>,
     /// Congestion controller; `None` uses CUBIC.
@@ -98,6 +102,7 @@ impl QuicClientOptions<'_> {
             client_certificate: None,
             client_private_key: None,
             idle_timeout: None,
+            keep_alive: None,
             handshake_timeout: None,
             congestion: None,
             brutal_rate: None,
@@ -120,6 +125,7 @@ impl std::fmt::Debug for QuicClientOptions<'_> {
                 &self.client_private_key.as_ref().map(|_| "<redacted>"),
             )
             .field("idle_timeout", &self.idle_timeout)
+            .field("keep_alive", &self.keep_alive)
             .field("handshake_timeout", &self.handshake_timeout)
             .field("congestion", &self.congestion)
             .field("brutal_rate", &self.brutal_rate)
@@ -212,7 +218,7 @@ fn idle_timeout(value: Option<Duration>) -> Result<IdleTimeout, QuicError> {
 }
 
 fn transport_config(
-    value: Option<Duration>, congestion: Option<QuicCongestion>,
+    value: Option<Duration>, keep_alive: Option<Duration>, congestion: Option<QuicCongestion>,
     brutal_rate: Option<Arc<AtomicU64>>,
 ) -> Result<Arc<TransportConfig>, QuicError> {
     let mut config = TransportConfig::default();
@@ -225,7 +231,7 @@ fn transport_config(
         .send_window(SEND_WINDOW)
         .datagram_receive_buffer_size(Some(DATAGRAM_BUFFER))
         .datagram_send_buffer_size(DATAGRAM_BUFFER)
-        .keep_alive_interval(None);
+        .keep_alive_interval(keep_alive);
     let factory: Arc<dyn quinn::congestion::ControllerFactory + Send + Sync> =
         match congestion.unwrap_or_default() {
             QuicCongestion::Cubic => Arc::new(quinn::congestion::CubicConfig::default()),

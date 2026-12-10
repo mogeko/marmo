@@ -29,6 +29,7 @@ use super::error::{BindError, BuildError};
 use crate::config::{
     Bandwidth, CongestionControl, HealthCheck, Hysteria2Congestion, Masquerade, Mux, SecretString,
     Strategy, StreamNetwork, StreamTransport, UdpRelayMode, XhttpMode as ConfigXhttpMode,
+    XmuxPolicy,
 };
 use crate::direct::Dialer;
 use crate::limits::RuntimeLimits;
@@ -474,6 +475,7 @@ pub(crate) enum OutboundConfig {
         ws: Option<WsClientOptions>,
         h2: Option<H2ClientOptions>,
         h3: Option<H3ClientOptions>,
+        xmux: Option<XmuxPolicy>,
     },
     Vmess {
         server: Endpoint,
@@ -484,6 +486,7 @@ pub(crate) enum OutboundConfig {
         ws: Option<WsClientOptions>,
         h2: Option<H2ClientOptions>,
         h3: Option<H3ClientOptions>,
+        xmux: Option<XmuxPolicy>,
     },
     Selector {
         nodes: Vec<String>,
@@ -536,7 +539,7 @@ pub(crate) struct OutboundTlsConfig {
 impl OutboundTlsConfig {
     pub(crate) fn quic_options(
         &self, idle_timeout: Option<Duration>, congestion: QuicCongestion,
-        brutal_rate: Option<Arc<std::sync::atomic::AtomicU64>>,
+        brutal_rate: Option<Arc<std::sync::atomic::AtomicU64>>, keep_alive: Option<Duration>,
     ) -> QuicClientOptions<'_> {
         QuicClientOptions {
             server_name: &self.server_name,
@@ -545,6 +548,7 @@ impl OutboundTlsConfig {
             client_certificate: self.client_certificate.as_deref(),
             client_private_key: self.client_private_key.as_deref(),
             idle_timeout,
+            keep_alive,
             handshake_timeout: Some(self.handshake_timeout),
             congestion: Some(congestion),
             brutal_rate,
@@ -646,6 +650,7 @@ impl OutboundSpec {
                 ws,
                 h2,
                 h3,
+                xmux,
             } => {
                 let (layers, h3_tls) = if h3.is_some() {
                     (Vec::new(), tls.map(Arc::new))
@@ -670,6 +675,8 @@ impl OutboundSpec {
                     h3_runtime: OnceLock::new(),
                     h2_pool: OnceLock::new(),
                     pool: OnceLock::new(),
+                    xmux,
+                    metrics: Arc::clone(metrics),
                     dialer: dialer.clone(),
                 })
             }
@@ -682,6 +689,7 @@ impl OutboundSpec {
                 ws,
                 h2,
                 h3,
+                xmux,
             } => {
                 let (layers, h3_tls) = if h3.is_some() {
                     (Vec::new(), tls.map(Arc::new))
@@ -707,6 +715,8 @@ impl OutboundSpec {
                     h3_runtime: OnceLock::new(),
                     h2_pool: OnceLock::new(),
                     pool: OnceLock::new(),
+                    xmux,
+                    metrics: Arc::clone(metrics),
                     dialer: dialer.clone(),
                 })
             }
@@ -762,6 +772,7 @@ pub(super) type ClientTransport = (
     Option<WsClientOptions>,
     Option<H2ClientOptions>,
     Option<H3ClientOptions>,
+    Option<XmuxPolicy>,
 );
 
 pub(super) fn server_transport(
@@ -860,10 +871,10 @@ pub(super) fn client_transport(
     tag: &str,
 ) -> Result<ClientTransport, BuildError> {
     let Some(transport) = transport else {
-        return Ok((None, None, None));
+        return Ok((None, None, None, None));
     };
     match transport.network {
-        StreamNetwork::Tcp => Ok((None, None, None)),
+        StreamNetwork::Tcp => Ok((None, None, None, None)),
         StreamNetwork::Ws => Ok((
             Some(WsClientOptions {
                 host: transport_host(transport, tls, server, tag, "ws")?,
@@ -871,6 +882,7 @@ pub(super) fn client_transport(
                 subprotocols: transport.subprotocols.clone().unwrap_or_default(),
                 compression: transport.compression,
             }),
+            None,
             None,
             None,
         )),
@@ -881,7 +893,9 @@ pub(super) fn client_transport(
                 path: transport.path.clone(),
                 tls: tls.is_some(),
                 mode: H2Mode::Tunnel,
+                keep_alive: None,
             }),
+            None,
             None,
         )),
         StreamNetwork::Grpc => {
@@ -898,7 +912,9 @@ pub(super) fn client_transport(
                     path: transport.path.clone(),
                     tls: tls.is_some(),
                     mode: H2Mode::Grpc(options),
+                    keep_alive: None,
                 }),
+                None,
                 None,
             ))
         }
@@ -916,6 +932,7 @@ pub(super) fn client_transport(
                     }
                 })?;
             let host = transport_host(transport, tls, server, tag, "xhttp")?;
+            let xmux = XmuxPolicy::resolve(transport.xmux);
             if tls.is_some_and(|tls| tls.alpn.as_deref().is_some_and(is_h3_alpn)) {
                 return Ok((
                     None,
@@ -924,6 +941,7 @@ pub(super) fn client_transport(
                         host,
                         xhttp: options,
                     }),
+                    Some(xmux),
                 ));
             }
             Ok((
@@ -933,8 +951,10 @@ pub(super) fn client_transport(
                     path: options.path().to_owned(),
                     tls: tls.is_some(),
                     mode: H2Mode::Xhttp(options),
+                    keep_alive: xmux.h2_keep_alive(),
                 }),
                 None,
+                Some(xmux),
             ))
         }
     }

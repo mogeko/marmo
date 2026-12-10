@@ -16,11 +16,12 @@ mod secret;
 mod typed;
 
 pub(crate) use raw::{RawConfig, RawInbound, RawInboundProtocol, RawOutbound, RawOutboundProtocol};
+pub(crate) use schema::XmuxPolicy;
 pub use schema::{
     Bandwidth, ClientAuth, CongestionControl, Dns, DnsProtocol, DnsServer, DnsTls, HealthCheck,
     Hysteria2Congestion, InboundTls, Limits, Masquerade, MasqueradeKind, Mux, MuxMode, MuxUdp,
     Process, Route, Rule, SniffProtocol, Sniffing, Strategy, StreamNetwork, StreamTransport, Tls,
-    UdpRelayMode, VmessSecurity, XhttpMode,
+    UdpRelayMode, VmessSecurity, XhttpMode, Xmux, XmuxRange,
 };
 pub use secret::SecretString;
 pub use typed::{Inbound, Outbound};

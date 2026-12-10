@@ -27,7 +27,8 @@ use crate::direct::Dialer;
 use crate::hysteria2::read_tcp_response;
 use crate::metrics::{MetricEvent, Metrics};
 use crate::mux::pool::{
-    Backpressure, Selection, SessionConnection, SessionDialer, SessionPool, SessionPoolConfig,
+    Backpressure, ReusePolicy, Selection, SessionConnection, SessionDialer, SessionPool,
+    SessionPoolConfig,
 };
 use crate::outbound::datagram::{BoxDatagram, Datagram, DatagramError};
 use crate::outbound::{Connected, Outbound};
@@ -84,12 +85,12 @@ impl Outbound for Hysteria2Outbound {
         let rate = Arc::new(AtomicU64::new(self.bandwidth.up_bps));
         let options = self
             .tls
-            .quic_options(None, self.congestion, Some(Arc::clone(&rate)));
+            .quic_options(None, self.congestion, Some(Arc::clone(&rate)), None);
         let endpoint = QuicClientEndpoint::bind(SocketAddr::from(([0_u16; 8], 0)), options)
             .or_else(|_| {
-                let options = self
-                    .tls
-                    .quic_options(None, self.congestion, Some(Arc::clone(&rate)));
+                let options =
+                    self.tls
+                        .quic_options(None, self.congestion, Some(Arc::clone(&rate)), None);
                 QuicClientEndpoint::bind(SocketAddr::from(([0, 0, 0, 0], 0)), options)
             });
         let Ok(endpoint) = endpoint else {
@@ -146,6 +147,7 @@ fn pool_config(connections: usize) -> SessionPoolConfig {
         max_in_flight: connections * 64,
         backpressure: Backpressure::Wait,
         selection: Selection::LeastLoaded,
+        reuse: ReusePolicy::default(),
     }
 }
 

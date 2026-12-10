@@ -534,7 +534,7 @@ impl InstanceBuilder {
                     mux,
                     ..
                 } => {
-                    let (ws, h2, h3) =
+                    let (ws, h2, h3, xmux) =
                         client_transport(transport.as_ref(), tls.as_ref(), server, tag)?;
                     let default_alpn =
                         transport_default_alpn(ws.as_ref(), h2.as_ref(), h3.as_ref());
@@ -559,6 +559,7 @@ impl InstanceBuilder {
                         ws,
                         h2,
                         h3,
+                        xmux,
                     }
                 }
                 ConfigOutbound::Vmess {
@@ -570,7 +571,7 @@ impl InstanceBuilder {
                     security,
                     ..
                 } => {
-                    let (ws, h2, h3) =
+                    let (ws, h2, h3, xmux) =
                         client_transport(transport.as_ref(), tls.as_ref(), server, tag)?;
                     let default_alpn =
                         transport_default_alpn(ws.as_ref(), h2.as_ref(), h3.as_ref());
@@ -600,6 +601,7 @@ impl InstanceBuilder {
                         ws,
                         h2,
                         h3,
+                        xmux,
                     }
                 }
                 ConfigOutbound::Selector {

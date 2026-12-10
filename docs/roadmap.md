@@ -79,8 +79,8 @@ connection plane and `mux` configuration under ADR-0043/ADR-0044.
 
 ## Phase 3 — QUIC, TUIC, Hysteria2, gRPC, XHTTP
 
-**Status: in progress.** P3-1 through P3-6, P3-8, P3-14, P3-15, and P3-16 are
-complete. P3-7 and P3-9 through P3-13 are Phase 3 follow-ups; P3-17 and P3-18
+**Status: in progress.** P3-1 through P3-6, P3-8, and P3-14 through P3-17 are
+complete. P3-7 and P3-9 through P3-13 are Phase 3 follow-ups; P3-18 and P3-19
 are XHTTP follow-ups and are not gate items.
 
 | ID | Item | Status | Depends on | Exit criteria | Estimate |
@@ -101,8 +101,9 @@ are XHTTP follow-ups and are not gate items.
 | P3-14 | XHTTP `h3` stream-one | Done | P3-6, P3-2 | QUIC endpoint reuse, exact `h3` ALPN, UDP-only inbound, VLESS/VMess interop, bounded bodies (ADR-0040) | 2–3 d |
 | P3-15 | XHTTP stream-up | Done | P3-6, P3-14 | H2 and H3 upload POST + download GET, path session IDs, bounded session table/TTL, keep-alives, Xray interop (ADR-0041) | 5–6 d |
 | P3-16 | XHTTP packet-up | Done | P3-6, P3-14 | H2 and H3 sequential POST framing with session and sequence, bounded reorder buffer, `scMaxEachPostBytes`, CDN interop; auto is P3-18 (ADR-0042) | 5–6 d |
-| P3-17 | XHTTP XMUX connection reuse | Planned (conditional) | P3-6; P3-14 for h3 | Bounded `maxConcurrency`, `maxConnections`, `cMaxReuseTimes`, `hMaxRequestTimes`, `hMaxReusableSecs`, `hKeepAlivePeriod`; H2/H3 outbound integration; no unbounded connections; Xray interop; only on a measured reuse or CDN requirement | 3–5 d |
+| P3-17 | XHTTP XMUX connection reuse | Done | P3-6; P3-14 for h3 | Xray-compatible `transport.xmux` defaults and ranges, bounded `maxConcurrency`, `maxConnections`, `cMaxReuseTimes`, `hMaxRequestTimes`, `hMaxReusableSecs`, `hKeepAlivePeriod`; H2/H3 outbound integration; no unbounded connections; Xray interop; packet-up migration is P3-19 (ADR-0047) | 4–6 d |
 | P3-18 | XHTTP `auto` mode | Planned (conditional) | P3-15, P3-16 | Client `auto` resolution and server dispatch across stream-one, stream-up, and packet-up over H2/H3, session-kind conflict rules, Xray interop; only if drop-in auto compatibility is required | 3–5 d |
+| P3-19 | XHTTP packet-up POST migration | Planned (follow-up) | P3-16, P3-17 | Migrate packet-up POSTs to a fresh physical connection when `hMaxRequestTimes` is exhausted without breaking the download stream; bounded; Xray interop | 1–2 d |
 
 XHTTP is newer than ADR-0002: current Xray releases removed HTTP/2 in favour
 of XHTTP, so it is the compatibility transport to add after the H2 work. P3-6
@@ -113,11 +114,13 @@ item. It reuses the existing H2 manager and pool.
 UDP-only listener, and is not required by the Phase 3 gate. `stream-up` (P3-15)
 and `packet-up` (P3-16) are implemented over both H2 and H3. `auto` (P3-18) is
 a separate conditional follow-up: it must dispatch all three server modes and
-resolve the client's H2/H3 defaults. `XMUX` is P3-17: bounded connection-reuse
-policy for H2 and H3, also conditional on a measured reuse or CDN requirement.
-Phase 4 does not depend on P3-17 or P3-18. `downloadSettings`, custom headers,
-and other Xray `extra` settings remain out of scope until a separate measured
-need.
+resolve the client's H2/H3 defaults. P3-17 is closed: `transport.xmux` provides
+bounded connection-reuse policy for H2 and H3, aligned with Xray's field names,
+ranges, defaults, and keepalive behavior (ADR-0047), with every connection and
+session hard-capped. P3-19 is the packet-up POST migration split out of P3-17
+because it crosses the HTTP adapter/pool boundary. Phase 4 does not depend on P3-17,
+P3-18, or P3-19. `downloadSettings`, custom headers, and other Xray `extra`
+settings remain out of scope until a separate measured need.
 
 TUIC v5 is the current protocol version; v4 is the obsolete, incompatible
 generation and is not planned (a new ADR and an embedder requirement would be
@@ -139,9 +142,9 @@ through P3-12, and is not a Phase 3 gate item. Phase 4 does not depend on it.
 **Phase 3 gate:** QUIC adapter bounded and cancellable; TUIC and Hysteria2
 interop against self-hosted reference implementations; gRPC gun
 framing/trailer tests (P3-13 multi-mode is not a gate item); XHTTP ADR and H2
-stream-one interop (P3-14 h3, P3-15 stream-up, P3-16 packet-up, P3-17 XMUX,
-and P3-18 auto are not gate items); fuzz/decoder coverage where a new codec
-exists; docs updated.
+stream-one interop, plus P3-14 h3, P3-15 stream-up, P3-16 packet-up, and P3-17
+XMUX, are complete; P3-18 auto and P3-19 migration are not gate items;
+fuzz/decoder coverage where a new codec exists; docs updated.
 
 Open question: Hysteria2's Brutal congestion controller must fit `quinn`'s
 controller trait, or the design needs an ADR before implementation.
@@ -177,7 +180,7 @@ P1 core (net, config, relay, limits)
   +--> P2-3 TLS -----+--> P2-4 WS/H2 --+--> P2-12 H2 pooling
   |                                    +--> P3-5 gRPC --> P3-13 gRPC TunMulti
   |                                    +--> P3-6 XHTTP stream-one
-  |                                           |--> P3-14 XHTTP h3 --> P3-17 XHTTP XMUX (conditional)
+  |                                           |--> P3-14 XHTTP h3 --> P3-17 XHTTP XMUX (ADR-0047) --> P3-19 packet-up POST migration
   |                                           |--> P3-15 XHTTP stream-up (conditional)
   |                                           +--> P3-16 XHTTP packet-up --> P3-18 XHTTP auto (conditional)
   +--> P2-5 selectors/health
@@ -207,9 +210,11 @@ P1 core (net, config, relay, limits)
 3. P3-5, P3-6, P3-14, P3-15, and P3-16 are closed: gRPC ships gun mode over
    the H2 manager, XHTTP `stream-one` ships over H2 and H3, `stream-up` ships
    over both transports with session pairing, and `packet-up` ships with bounded
-   reorder buffering. XMUX is P3-17 and is conditional on measured reuse or CDN
-   behavior. `auto` is P3-18 and depends on both P3-15 and P3-16.
-   P3-13 `TunMulti` follows the gun baseline and is not a gate item.
+   reorder buffering. P3-17 is closed: XMUX follows Xray's field names, ranges,
+   defaults, and keepalive with hard connection and session caps (ADR-0047).
+   `auto` is P3-18 and depends on both P3-15 and P3-16. P3-19 follows P3-17 for
+   packet-up POST migration. P3-13 `TunMulti` follows the gun baseline and is
+   not a gate item.
 4. P3-7 follows the P3-3 baseline; it raises the user ceiling without changing
    the TUIC wire format. P3-8 adds bounded QUIC connection pooling to TUIC and
    Hysteria2 (ADR-0046).

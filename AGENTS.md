@@ -21,8 +21,9 @@ selection.
   `marmo-proto`, `marmo-net`, and `marmo-transport`.
 - The Rust implementation is the only implementation. The release line is
   `master`; unreleased changes may land on short-lived topic branches.
-- Config schema is version 3; TLS credentials are inline PEM (ADR-0023), and
-  outbound reuse uses the `mux` object (ADR-0044, ADR-0045).
+- Config schema is version 3; TLS credentials are inline PEM (ADR-0023);
+  outbound reuse uses the `mux` object (ADR-0044, ADR-0045) and
+  `transport.xmux` for XHTTP (ADR-0047).
 - Runnable examples live in `crates/marmo/examples/`; fuzz targets in `fuzz/`.
 - `docs/protocols/` records wire formats and interop; `docs/security/audit.md`
   records the threat model and open obligations.

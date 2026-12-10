@@ -27,7 +27,8 @@ use crate::config::{Mux, MuxMode, SecretString, UdpRelayMode};
 use crate::direct::Dialer;
 use crate::metrics::{MetricEvent, Metrics};
 use crate::mux::pool::{
-    Backpressure, Selection, SessionConnection, SessionDialer, SessionPool, SessionPoolConfig,
+    Backpressure, ReusePolicy, Selection, SessionConnection, SessionDialer, SessionPool,
+    SessionPoolConfig,
 };
 use crate::outbound::datagram::{BoxDatagram, Datagram, DatagramError};
 use crate::outbound::{Connected, Outbound};
@@ -93,10 +94,10 @@ impl Outbound for TuicOutbound {
         if self.pool.get().is_some() {
             return Vec::new();
         }
-        let options = self.tls.quic_options(None, self.congestion, None);
+        let options = self.tls.quic_options(None, self.congestion, None, None);
         let endpoint = QuicClientEndpoint::bind(SocketAddr::from(([0_u16; 8], 0)), options)
             .or_else(|_| {
-                let options = self.tls.quic_options(None, self.congestion, None);
+                let options = self.tls.quic_options(None, self.congestion, None, None);
                 QuicClientEndpoint::bind(SocketAddr::from(([0, 0, 0, 0], 0)), options)
             });
         let Ok(endpoint) = endpoint else {
@@ -151,6 +152,7 @@ fn pool_config(connections: usize) -> SessionPoolConfig {
         max_in_flight: connections * 64,
         backpressure: Backpressure::Wait,
         selection: Selection::LeastLoaded,
+        reuse: ReusePolicy::default(),
     }
 }
 

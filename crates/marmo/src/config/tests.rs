@@ -481,3 +481,138 @@ fn parses_json_and_typed_accessors_agree() {
     assert_eq!(config.outbounds()[1].tag(), "group");
     assert_eq!(config.inbounds()[0].tag(), "in-vless");
 }
+
+#[test]
+fn xmux_ranges_round_trip() {
+    let xmux = Xmux {
+        max_connections: Some(XmuxRange::range(1, 3)),
+        max_concurrency: None,
+        c_max_reuse_times: Some(XmuxRange::exact(64)),
+        h_max_request_times: Some(XmuxRange::range(600, 900)),
+        h_max_reusable_secs: Some(XmuxRange::range(1800, 3000)),
+        h_keep_alive_period: Some(30),
+    };
+    let text = serde_json::to_string(&xmux).expect("serialize");
+    assert_eq!(
+        text,
+        r#"{"maxConnections":"1-3","cMaxReuseTimes":64,"hMaxRequestTimes":"600-900","hMaxReusableSecs":"1800-3000","hKeepAlivePeriod":30}"#
+    );
+    let parsed: Xmux = serde_json::from_str(&text).expect("deserialize");
+    assert_eq!(parsed, xmux);
+    assert_eq!(XmuxRange::range(3, 1), XmuxRange::range(1, 3));
+}
+
+#[test]
+fn parses_xmux_transport_into_typed_outbound() {
+    let config = Config::from_json(
+        r#"{
+          "outbounds": [{
+            "tag": "vl", "protocol": "vless", "server": "example.com:443",
+            "uuid": "00000000-0000-0000-0000-000000000001",
+            "tls": { "sni": "example.com", "alpn": ["h2"],
+                     "required_alpn": "h2" },
+            "transport": {
+              "network": "xhttp", "path": "/xhttp",
+              "xmux": {
+                "maxConnections": "1-3",
+                "cMaxReuseTimes": 64,
+                "hMaxRequestTimes": "600-900",
+                "hMaxReusableSecs": "1800-3000",
+                "hKeepAlivePeriod": 30
+              }
+            }
+          }]
+        }"#,
+    )
+    .expect("parse");
+    let Outbound::Vless {
+        transport: Some(transport),
+        ..
+    } = &config.outbounds()[0]
+    else {
+        panic!("expected VLESS transport");
+    };
+    let xmux = transport.xmux.expect("xmux");
+    assert_eq!(xmux.max_connections, Some(XmuxRange::range(1, 3)));
+    assert_eq!(xmux.max_concurrency, None);
+    assert_eq!(xmux.c_max_reuse_times, Some(XmuxRange::exact(64)));
+    assert_eq!(xmux.h_max_request_times, Some(XmuxRange::range(600, 900)));
+    assert_eq!(xmux.h_max_reusable_secs, Some(XmuxRange::range(1800, 3000)));
+    assert_eq!(xmux.h_keep_alive_period, Some(30));
+}
+
+#[test]
+fn resolves_xmux_defaults_and_bounds() {
+    let defaults = XmuxPolicy::resolve(None);
+    assert_eq!(defaults.sample_connections(), 3);
+    assert_eq!(defaults.sample_concurrency(), 0);
+    assert_eq!(
+        defaults.h_max_request_times,
+        Some(XmuxRange::range(600, 900))
+    );
+    assert_eq!(
+        defaults.h_max_reusable_secs,
+        Some(XmuxRange::range(1800, 3000))
+    );
+    assert_eq!(
+        defaults.h2_keep_alive(),
+        Some(std::time::Duration::from_secs(45))
+    );
+    assert_eq!(
+        defaults.h3_keep_alive(),
+        Some(std::time::Duration::from_secs(10))
+    );
+
+    let explicit = XmuxPolicy::resolve(Some(Xmux {
+        h_keep_alive_period: Some(-1),
+        ..Xmux::default()
+    }));
+    assert_eq!(explicit.sample_connections(), 0);
+    assert_eq!(explicit.h_max_request_times, None);
+    assert_eq!(explicit.h2_keep_alive(), None);
+    assert_eq!(explicit.h3_keep_alive(), None);
+}
+
+#[test]
+fn builder_preserves_xmux_transport() {
+    let transport = StreamTransport {
+        network: StreamNetwork::Xhttp,
+        path: "/xhttp".into(),
+        xmux: Some(Xmux {
+            max_connections: Some(XmuxRange::exact(2)),
+            ..Xmux::default()
+        }),
+        ..StreamTransport::default()
+    };
+    let mut tls = Tls::default();
+    tls.sni = Some("example.com".into());
+    tls.alpn = Some(vec!["h2".into()]);
+    tls.required_alpn = Some("h2".into());
+    let outbound = Outbound::Vless {
+        tag: "vl".into(),
+        server: "example.com:443".parse().expect("server"),
+        uuid: marmo_proto::vless::Uuid::parse("00000000-0000-0000-0000-000000000001")
+            .expect("uuid"),
+        tls: Some(tls),
+        transport: Some(transport),
+        mux: Mux::default(),
+    };
+    let config = ConfigBuilder::new()
+        .outbound(Outbound::Direct {
+            tag: "direct".into(),
+        })
+        .outbound(outbound)
+        .build()
+        .expect("build");
+    let Outbound::Vless {
+        transport: Some(transport),
+        ..
+    } = &config.outbounds()[1]
+    else {
+        panic!("expected VLESS transport");
+    };
+    assert_eq!(
+        transport.xmux.and_then(|xmux| xmux.max_connections),
+        Some(XmuxRange::exact(2))
+    );
+}

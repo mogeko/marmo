@@ -82,8 +82,8 @@ Everything else is future work (§19):
 | HTTP CONNECT outbound | — |
 | Shadowsocks 2022 TCP/UDP | — |
 | Trojan inbound/outbound (TLS, TCP/UDP, fallback) | — |
-| VLESS inbound/outbound (TCP/TLS/WS/H2/gRPC/XHTTP, TCP/UoT/XUDP, Mux.Cool) | gRPC multi-mode (P3-13), XHTTP XMUX/auto (P3-17..P3-18) |
-| VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2/gRPC/XHTTP) | gRPC multi-mode (P3-13), XHTTP XMUX/auto (P3-17..P3-18) |
+| VLESS inbound/outbound (TCP/TLS/WS/H2/gRPC/XHTTP, TCP/UoT/XUDP, Mux.Cool) | gRPC multi-mode (P3-13), XHTTP `auto` (P3-18), packet-up POST migration (P3-19) |
+| VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2/gRPC/XHTTP) | gRPC multi-mode (P3-13), XHTTP `auto` (P3-18), packet-up POST migration (P3-19) |
 | TLS 1.3 client/server, ALPN, mTLS | `http_head` probes, jitter, backoff |
 | QUIC endpoint, stream, and datagram adapters (`quinn`) | TUIC/Hysteria2 follow-ups (P3-7..P3-12) |
 | TUIC v5 inbound/outbound over QUIC | TUIC multi-user (P3-7) |
@@ -346,21 +346,31 @@ QUIC follows the same root-connection shape (ADR-0035):
 `marmo-transport::quic` owns one UDP endpoint per outbound node or inbound
 listener, and each connection multiplexes bidirectional streams,
 unidirectional streams, and datagrams. The adapter applies fixed bounds rather
-than `quinn`'s defaults: four client connections per endpoint, 64 streams per
-direction per connection, 30 s idle, 256 KiB stream and 1 MiB connection
-windows, 256 KiB datagram buffers, and a 64-entry server incoming queue with a
-1 MiB total handshake buffer. TUIC implements its protocol framing in `marmo`
-over these primitives; Hysteria2 does the same. TUIC and Hysteria2 use one
-`SessionPool` per outbound (ADR-0046): `mux.mode = "off"` keeps one
+than `quinn`'s defaults: four client connections per endpoint by default (an
+explicit XHTTP pool may raise the endpoint limit to its pool cap, never above
+64), 64 streams per direction per connection, 30 s idle, 256 KiB stream and
+1 MiB connection windows, 256 KiB datagram buffers, and a 64-entry server
+incoming queue with a 1 MiB total handshake buffer. TUIC implements its
+protocol framing in `marmo` over these primitives; Hysteria2 does the same.
+TUIC and Hysteria2 use one `SessionPool` per outbound (ADR-0046): `mux.mode = "off"` keeps one
 connection, `auto`/`transport` allow four, and selection is least-loaded. Each
 carrier owns its authentication, UDP association namespace, reply dispatcher,
 TUIC heartbeat or Hysteria2 H3 guard, and 64-session budget. XHTTP
 `stream-one` is an H2 mode under ADR-0039 and an H3 mode
 under ADR-0040; the H3 path is a UDP-only QUIC listener and reuses the same
-QUIC endpoint with one outbound connection per H3 node. XHTTP `stream-up` adds
-a bounded per-inbound session table for upload/download pairing; H2 and H3
-share the table rules but use their own request adapters. XMUX (P3-17) will
-enable bounded XHTTP connection reuse through the same pool.
+QUIC endpoint. XHTTP `stream-up` adds a bounded per-inbound session table for
+upload/download pairing; H2 and H3 share the table rules but use their own
+request adapters. XMUX (ADR-0047) uses the same `SessionPool` for H2 and H3:
+absent or all-zero `xmux` follows Xray's defaults (three connections,
+600..900 requests, 1800..3000 seconds, 45/10-second keepalive), an explicit
+object is bounded to 16 connections and 256 sessions, and retirement honours
+reuse, request, and age limits. XHTTP XMUX selects randomly among eligible
+connections; non-XHTTP carriers keep round-robin or least-loaded. H2 keepalive
+tracks transport-level read activity, sends a PING after the configured idle
+interval, and closes the connection when the 15-second PONG window expires.
+Byte-level tracking is a safe superset of Go's frame-level read-idle because
+the `h2` crate exposes no frame hook; QUIC uses
+`TransportConfig::keep_alive_interval`.
 
 TUIC v5 is the first protocol over that endpoint (ADR-0036). A TUIC inbound is
 a UDP-only QUIC listener; `BoundInbound` carries either a TCP listener or a QUIC
@@ -411,7 +421,7 @@ Mux.Cool is a protocol carrier; HTTP/2, QUIC, and XHTTP are transport
 carriers. [ADR-0043](decisions/0043-unified-mux.md) records the model and
 [ADR-0044](decisions/0044-mux-config.md) records the `mux` object and schema
 revision 3 under [ADR-0045](decisions/0045-schema-versioning.md). QUIC pooling
-(P3-8, ADR-0046) uses the same pool; XMUX (P3-17) will reuse it.
+(P3-8, ADR-0046) and XMUX (P3-17, ADR-0047) use the same pool.
 
 ### 8.4 Inbound and metadata
 
@@ -705,7 +715,8 @@ and interop suite. `Future` means it is not part of the current release.
 | Others | `off` | protocol-native |
 
 `mux` is accepted on VLESS, VMess, TUIC, and Hysteria2. For VLESS/VMess,
-`transport` is limited to H2 and gRPC; XHTTP pooling is P3-17. TUIC and
+`transport` is limited to H2 and gRPC; XHTTP reuse is configured by
+`transport.xmux` (ADR-0047), not by `mux.mode`. TUIC and
 Hysteria2 use the QUIC pool from ADR-0046: `off` is one connection and
 `auto`/`transport` is up to four, with protocol-native UDP carriage. `protocol`
 and `udp: "xudp"` are rejected over XHTTP. Because HTTP/2 and gRPC are
@@ -733,14 +744,17 @@ is in-tree framing over the same HTTP/2 manager,
 gun mode only (`POST /{serviceName}/Tun`, protobuf `Hunk` messages), under
 ADR-0038; `TunMulti` is P3-13. XHTTP `stream-one` is implemented over TLS + h2
 under ADR-0039 and over QUIC/H3 under ADR-0040. The H3 inbound is UDP-only; its
-outbound keeps one QUIC connection and reconnects after failure. XHTTP
-`stream-up` is implemented over both H2 and H3 under ADR-0041: an upload POST
+outbound uses the `SessionPool` (three connections by default, or `xmux`).
+XHTTP `stream-up` is implemented over both H2 and H3 under ADR-0041: an upload POST
 and download GET pair by a path session ID, with a bounded per-inbound session
 table, 30-second unpaired TTL, and POST keep-alive padding. XHTTP `packet-up`
 is implemented over both transports under ADR-0042: sequential POSTs are
 bounded to 1,000,000 bytes and reordered with a 30-post / 8 MiB per-session
 limit. `auto` (P3-18) remains a follow-up that dispatches all three modes and
-resolves H2/H3 client defaults. XMUX (P3-17) is a follow-up.
+resolves H2/H3 client defaults. XMUX is implemented for XHTTP outbounds under
+ADR-0047: `transport.xmux` follows Xray's field names, ranges, defaults, and
+keepalive, with hard connection and session caps. Packet-up POST migration is
+P3-19.
 VMess implements
 the AEAD header only; legacy CFB is not planned. Its inbound terminates
 Mux.Cool for TCP and UDP sessions; the outbound uses direct UDP by default and
@@ -1014,6 +1028,10 @@ crate-private. `tower` compatibility is not promised.
   one QUIC connection, `auto`/`transport` enables the four-connection pool
   (ADR-0046); `protocol` and explicit `udp` are rejected. TUIC keeps
   `udp_relay_mode` and Hysteria2 keeps its datagram carriage.
+- XHTTP outbounds accept `transport.xmux`; missing or all-zero values follow
+  Xray's defaults, and every explicit policy is capped at 16 physical
+  connections and 256 in-flight sessions (ADR-0047). An inbound rejects the
+  field.
 - Global `limits` (`max_connections`, `handshake_timeout_s`,
   `idle_timeout_s`, `uplink_only_s`, `downlink_only_s`) are validated when the
   `Config` is built and exposed as `RuntimeLimits` with `Duration` values. UDP
@@ -1131,8 +1149,8 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
   dependency. Per-connection spans and structured logs are planned as P5-4.
 - Counters currently cover accepted/active/rejected/closed connections,
   task panics, per-carrier stream and association counters (HTTP/2, HTTP/3,
-  TUIC, and Hysteria2; all draw from the shared session budget), TUIC and
-  Hysteria2 pooled-connection opened/active/closed counters, bytes per
+  TUIC, and Hysteria2; all draw from the shared session budget), TUIC,
+  Hysteria2, and XHTTP pooled-connection opened/active/closed counters, bytes per
   direction, handshake and relay timeouts, UDP sessions, health
   probes/failures, DNS queries/cache hits/fallbacks/failures, and TUIC and
   Hysteria2 stream/UDP-session counters. XHTTP stream-up and packet-up
@@ -1193,7 +1211,7 @@ The current release line is `0.0.4`. The dependency-ordered work list is in
 | --- | --- |
 | QUIC, TUIC, Hysteria2 | `quinn` |
 | gRPC transport | `h2` (in-tree framing, gun mode; P3-13 multi-mode) |
-| XHTTP transport | `h2`; `quinn` H3; XMUX (P3-17); auto (P3-18) |
+| XHTTP transport | `h2`; `quinn` H3; XMUX (ADR-0047); auto (P3-18) |
 | Rule sets, GEOIP/GEOSITE | injected `DomainSet`/`IpSet` |
 | Process rules | injected `ProcessResolver` |
 | `http_head` health checks, jitter, backoff | `tokio::time` |
@@ -1211,6 +1229,7 @@ The current release line is `0.0.4`. The dependency-ordered work list is in
 | Ecosystem churn in `rustls`/`quinn`/`h2` | adapters isolate versions; pin minor ranges |
 | TUIC full-cone direct replies | only authenticated associations; 128 associations and 128 destinations per association; routed outbounds keep source filtering |
 | TUIC/Hysteria2 stream ceiling | four-connection pool; 64 sessions per connection, least-loaded (ADR-0046) |
+| XHTTP XMUX unbounded growth | explicit 16-connection and 256-session caps; packet-up request-budget overshoot is bounded per session and tracked as P3-19 (ADR-0047) |
 | Hysteria2 HTTP/3 dependency and handoff | h3/h3-quinn adapter is isolated; a handoff test proves the QUIC connection survives auth |
 | Hysteria2 Brutal approximation | fixed-rate window is documented as approximate; P3-9 tracks quic-go parity |
 | Hysteria2 masquerade fingerprinting | static string or 404 in P3-4; P3-12 adds injected file/proxy content |
@@ -1265,3 +1284,4 @@ initial implementation are ADR-0001 through ADR-0016 and remain in
 | [0044](decisions/0044-mux-config.md) | Mux and UDP configuration | Accepted |
 | [0045](decisions/0045-schema-versioning.md) | Schema revision policy | Accepted |
 | [0046](decisions/0046-quic-pooling.md) | QUIC connection pooling | Accepted |
+| [0047](decisions/0047-xhttp-xmux.md) | XHTTP XMUX connection reuse | Accepted |

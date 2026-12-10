@@ -1392,3 +1392,82 @@ fn vless_xudp_interop_with_xray() {
         udp_task.shutdown().await;
     });
 }
+
+fn with_xmux(config: String, xmux: &str) -> String {
+    config.replace(
+        r#""transport": { "network": "xhttp", "path": "/xhttp" }"#,
+        &format!(r#""transport": {{ "network": "xhttp", "path": "/xhttp", "xmux": {xmux} }}"#),
+    )
+}
+
+#[test]
+#[ignore = "requires a local xray binary"]
+fn vless_xhttp_xmux_outbound_interop_with_xray() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (tcp_echo, tcp_task) = tcp_echo().await;
+        let port = free_port();
+        let xray = start_xray(&xray_vless_xhttp_server(port), port).await;
+        let server = SocketAddr::from(([127, 0, 0, 1], port));
+        let instance = MarmoInstance::start(&with_xmux(
+            marmo_xhttp_outbound(server),
+            r#"{ "maxConnections": 1 }"#,
+        ))
+        .await;
+        let proxy = instance.address();
+
+        let mut tasks = Vec::new();
+        for _ in 0..8 {
+            tasks.push(tokio::spawn(async move {
+                tcp_through_socks(proxy, tcp_echo).await;
+            }));
+        }
+        for task in tasks {
+            task.await.expect("join");
+        }
+        assert_eq!(instance.metrics().xhttp_connections_opened, 1);
+
+        instance.stop().await;
+        drop(xray);
+        tcp_task.shutdown().await;
+    });
+}
+
+#[test]
+#[ignore = "requires a local xray binary"]
+fn vless_xhttp_h3_xmux_outbound_interop_with_xray() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (tcp_echo, tcp_task) = tcp_echo().await;
+        let port = free_port();
+        let xray = start_xray_h3(&xray_vless_xhttp_h3_server(port), port).await;
+        let server = SocketAddr::from(([127, 0, 0, 1], port));
+        let instance = MarmoInstance::start(&with_xmux(
+            marmo_xhttp_h3_outbound(server),
+            r#"{ "maxConnections": 1 }"#,
+        ))
+        .await;
+        let proxy = instance.address();
+
+        let mut tasks = Vec::new();
+        for _ in 0..8 {
+            tasks.push(tokio::spawn(async move {
+                tcp_through_socks(proxy, tcp_echo).await;
+            }));
+        }
+        for task in tasks {
+            task.await.expect("join");
+        }
+        assert_eq!(instance.metrics().xhttp_connections_opened, 1);
+
+        instance.stop().await;
+        drop(xray);
+        tcp_task.shutdown().await;
+    });
+}
