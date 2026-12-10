@@ -1,5 +1,6 @@
 //! Compiled inbound and outbound state shared by the lifecycle.
 
+use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::atomic::AtomicU64;
@@ -152,19 +153,24 @@ impl Context {
     }
 }
 
-/// One TUIC inbound credential.
+/// TUIC inbound credentials, keyed by UUID.
 #[derive(Clone)]
-pub(crate) struct TuicUser {
-    pub(crate) uuid: Arc<Uuid>,
-    pub(crate) password: Arc<SecretString>,
+pub(crate) struct TuicCredentials {
+    entries: HashMap<Uuid, SecretString>,
 }
 
-impl TuicUser {
-    pub(crate) fn new(uuid: Uuid, password: SecretString) -> Self {
-        Self {
-            uuid: Arc::new(uuid),
-            password: Arc::new(password),
+impl TuicCredentials {
+    pub(crate) fn new(entries: impl IntoIterator<Item = (Uuid, SecretString)>) -> Self {
+        let entries: Vec<_> = entries.into_iter().collect();
+        let mut table = HashMap::with_capacity(entries.len());
+        for (uuid, password) in entries {
+            table.insert(uuid, password);
         }
+        Self { entries: table }
+    }
+
+    pub(crate) fn lookup(&self, uuid: &Uuid) -> Option<&SecretString> {
+        self.entries.get(uuid)
     }
 }
 
@@ -200,7 +206,7 @@ pub(crate) enum InboundKind {
         fallback: Option<Endpoint>,
     },
     Tuic {
-        user: Arc<TuicUser>,
+        credentials: Arc<TuicCredentials>,
         tls: Arc<InboundTlsConfig>,
         congestion: QuicCongestion,
         auth_timeout: Duration,
@@ -250,7 +256,7 @@ pub(crate) enum InboundConfig {
         fallback: Option<Endpoint>,
     },
     Tuic {
-        user: Arc<TuicUser>,
+        credentials: Arc<TuicCredentials>,
         tls: InboundTlsConfig,
         congestion: QuicCongestion,
         auth_timeout: Duration,
@@ -352,12 +358,12 @@ impl InboundConfig {
                 fallback,
             },
             Self::Tuic {
-                user,
+                credentials,
                 tls,
                 congestion,
                 auth_timeout,
             } => InboundKind::Tuic {
-                user,
+                credentials,
                 tls: Arc::new(tls),
                 congestion,
                 auth_timeout,

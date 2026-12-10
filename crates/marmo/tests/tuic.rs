@@ -19,6 +19,7 @@ use tokio::time::timeout;
 const SERVER_CERT: &str = include_str!("../../marmo-transport/tests/fixtures/tls/server.pem");
 const SERVER_KEY: &str = include_str!("../../marmo-transport/tests/fixtures/tls/server.key");
 const UUID: &str = "123e4567-e89b-12d3-a456-426614174000";
+const UUID_TWO: &str = "123e4567-e89b-12d3-a456-426614174001";
 
 static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -51,6 +52,30 @@ async fn server_with_auth_timeout(auth_timeout: u16) -> (SocketAddr, MarmoInstan
     (instance.address(), instance)
 }
 
+async fn server_with_users(users: serde_json::Value) -> (SocketAddr, MarmoInstance) {
+    let instance = MarmoInstance::start_udp(
+        &json!({
+            "limits": { "max_connections": 16, "handshake_timeout_s": 10, "idle_timeout_s": 10 },
+            "inbounds": [{
+                "tag": "tuic-in",
+                "protocol": "tuic",
+                "listen": "127.0.0.1:0",
+                "users": users,
+                "auth_timeout_s": 3,
+                "tls": {
+                    "certificate": SERVER_CERT,
+                    "private_key": SERVER_KEY,
+                    "alpn": ["h3"]
+                }
+            }],
+            "route": { "final": "direct" }
+        })
+        .to_string(),
+    )
+    .await;
+    (instance.address(), instance)
+}
+
 async fn client(server: SocketAddr, mode: &str) -> (SocketAddr, MarmoInstance) {
     client_with_mux(server, mode, None).await
 }
@@ -58,12 +83,18 @@ async fn client(server: SocketAddr, mode: &str) -> (SocketAddr, MarmoInstance) {
 async fn client_with_mux(
     server: SocketAddr, mode: &str, mux: Option<&str>,
 ) -> (SocketAddr, MarmoInstance) {
+    client_with_credential(server, mode, UUID, "secret", mux).await
+}
+
+async fn client_with_credential(
+    server: SocketAddr, mode: &str, uuid: &str, password: &str, mux: Option<&str>,
+) -> (SocketAddr, MarmoInstance) {
     let mut outbound = json!({
         "tag": "tuic",
         "protocol": "tuic",
         "server": server.to_string(),
-        "uuid": UUID,
-        "password": "secret",
+        "uuid": uuid,
+        "password": password,
         "udp_relay_mode": mode,
         "tls": { "insecure": true, "alpn": ["h3"] }
     });
@@ -171,8 +202,8 @@ async fn quic_client(server: SocketAddr) -> (QuicClientEndpoint, QuicConnection)
     (endpoint, connection)
 }
 
-async fn send_auth(connection: &QuicConnection, password: &str) {
-    let uuid = Uuid::parse(UUID).expect("uuid");
+async fn send_auth_as(connection: &QuicConnection, uuid: &str, password: &str) {
+    let uuid = Uuid::parse(uuid).expect("uuid");
     let mut token = [0_u8; 32];
     connection
         .export_keying_material(&mut token, uuid.as_bytes(), password.as_bytes())
@@ -181,6 +212,10 @@ async fn send_auth(connection: &QuicConnection, password: &str) {
     let mut stream = connection.open_uni().await.expect("auth stream");
     stream.write_all(&message).await.expect("auth write");
     stream.shutdown().await.expect("auth shutdown");
+}
+
+async fn send_auth(connection: &QuicConnection, password: &str) {
+    send_auth_as(connection, UUID, password).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -205,6 +240,111 @@ async fn rejects_bad_credentials_and_auth_timeout() {
     drop(connection);
     endpoint.close();
     drop(endpoint);
+    server_instance.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn authenticates_two_users_on_one_listener() {
+    let _guard = TEST_LOCK.lock().await;
+    let echo = TcpListener::bind(("127.0.0.1", 0)).await.expect("echo");
+    let echo_address = echo.local_addr().expect("echo address");
+    let echo_task = TestTask::spawn("echo", async move {
+        loop {
+            let Ok((mut stream, _)) = echo.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buffer = [0_u8; 1024];
+                loop {
+                    match stream.read(&mut buffer).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => {
+                            if stream.write_all(&buffer[..read]).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    let (server_address, server_instance) = server_with_users(json!([
+        { "uuid": UUID, "password": "secret" },
+        { "uuid": UUID_TWO, "password": "other" }
+    ]))
+    .await;
+    let (first_address, first_instance) =
+        client_with_credential(server_address, "native", UUID, "secret", None).await;
+    let (second_address, second_instance) =
+        client_with_credential(server_address, "native", UUID_TWO, "other", None).await;
+
+    let first = async {
+        let mut stream = socks5_connect(first_address, echo_address).await;
+        stream.write_all(b"one").await.expect("first write");
+        let mut buffer = [0_u8; 3];
+        stream.read_exact(&mut buffer).await.expect("first read");
+        assert_eq!(&buffer, b"one");
+    };
+    let second = async {
+        let mut stream = socks5_connect(second_address, echo_address).await;
+        stream.write_all(b"two").await.expect("second write");
+        let mut buffer = [0_u8; 3];
+        stream.read_exact(&mut buffer).await.expect("second read");
+        assert_eq!(&buffer, b"two");
+    };
+    tokio::join!(first, second);
+
+    first_instance.stop().await;
+    second_instance.stop().await;
+    server_instance.stop().await;
+    echo_task.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rejects_cross_user_and_unknown_credentials() {
+    let _guard = TEST_LOCK.lock().await;
+    let (server_address, server_instance) = server_with_users(json!([
+        { "uuid": UUID, "password": "secret" },
+        { "uuid": UUID_TWO, "password": "other" }
+    ]))
+    .await;
+
+    let (endpoint, connection) = quic_client(server_address).await;
+    send_auth_as(&connection, UUID, "other").await;
+    timeout(Duration::from_secs(2), connection.wait_closed())
+        .await
+        .expect("cross-user credentials did not close the connection");
+    drop(connection);
+    endpoint.close();
+    drop(endpoint);
+
+    let (endpoint, connection) = quic_client(server_address).await;
+    send_auth_as(
+        &connection,
+        "00000000-0000-0000-0000-000000000099",
+        "secret",
+    )
+    .await;
+    timeout(Duration::from_secs(2), connection.wait_closed())
+        .await
+        .expect("unknown UUID did not close the connection");
+    drop(connection);
+    endpoint.close();
+    drop(endpoint);
+
+    let (endpoint, connection) = quic_client(server_address).await;
+    send_auth_as(&connection, UUID_TWO, "other").await;
+    assert!(
+        timeout(Duration::from_millis(500), connection.wait_closed())
+            .await
+            .is_err(),
+        "the valid second user was rejected"
+    );
+    drop(connection);
+    endpoint.close();
+    drop(endpoint);
+
     server_instance.stop().await;
 }
 

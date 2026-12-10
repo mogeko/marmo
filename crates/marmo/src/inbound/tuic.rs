@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::UdpRelayMode;
 use crate::deadline::Deadline;
-use crate::instance::{Context, TuicUser};
+use crate::instance::{Context, TuicCredentials};
 use crate::metrics::MetricEvent;
 use crate::outbound::datagram::{BoxDatagram, DatagramError, DirectDatagram};
 use crate::routing::{Action, Metadata};
@@ -47,11 +47,12 @@ const MAX_PENDING_UNI: usize = 8;
 /// Serves one accepted TUIC QUIC connection.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve_connection(
-    connection: QuicConnection, context: Arc<Context>, inbound: Arc<str>, user: Arc<TuicUser>,
-    auth_timeout: Duration, sniffing: Option<Policy>, token: CancellationToken,
+    connection: QuicConnection, context: Arc<Context>, inbound: Arc<str>,
+    credentials: Arc<TuicCredentials>, auth_timeout: Duration, sniffing: Option<Policy>,
+    token: CancellationToken,
 ) {
     let source = Endpoint::from(connection.remote_address());
-    let pending = match timeout(auth_timeout, authenticate(&connection, &user)).await {
+    let pending = match timeout(auth_timeout, authenticate(&connection, &credentials)).await {
         Ok(Ok(pending)) => pending,
         Ok(Err(())) => {
             connection.close(0, b"authentication failed");
@@ -169,7 +170,9 @@ struct PendingUni {
     stream: QuicRecvStream,
 }
 
-async fn authenticate(connection: &QuicConnection, user: &TuicUser) -> Result<Vec<PendingUni>, ()> {
+async fn authenticate(
+    connection: &QuicConnection, credentials: &TuicCredentials,
+) -> Result<Vec<PendingUni>, ()> {
     let mut pending = Vec::new();
     loop {
         let mut stream = connection.accept_uni().await.map_err(|_| ())?;
@@ -190,16 +193,13 @@ async fn authenticate(connection: &QuicConnection, user: &TuicUser) -> Result<Ve
         let Some(authenticate) = decode_authenticate(&message).map_err(|_| ())? else {
             return Err(());
         };
-        if authenticate.uuid() != user.uuid.as_ref() {
+        let uuid = authenticate.uuid();
+        let Some(password) = credentials.lookup(uuid) else {
             return Err(());
-        }
+        };
         let mut expected = [0_u8; 32];
         connection
-            .export_keying_material(
-                &mut expected,
-                user.uuid.as_bytes(),
-                user.password.expose().as_bytes(),
-            )
+            .export_keying_material(&mut expected, uuid.as_bytes(), password.expose().as_bytes())
             .map_err(|_| ())?;
         if !token_matches(&expected, authenticate.token()) {
             return Err(());

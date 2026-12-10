@@ -86,6 +86,7 @@ fn parses_tuic_inbound_and_outbound() {
     }"#;
     let config = Config::from_json(text).expect("parse");
     let Inbound::Tuic {
+        users,
         congestion_control,
         auth_timeout_s,
         ..
@@ -93,6 +94,12 @@ fn parses_tuic_inbound_and_outbound() {
     else {
         panic!("expected tuic inbound");
     };
+    assert_eq!(users.len(), 1);
+    assert_eq!(
+        users[0].uuid.to_string(),
+        "00000000-0000-0000-0000-000000000001"
+    );
+    assert_eq!(users[0].password.expose(), "secret");
     assert_eq!(*congestion_control, CongestionControl::Cubic);
     assert_eq!(*auth_timeout_s, 3);
     let Outbound::Tuic {
@@ -107,6 +114,40 @@ fn parses_tuic_inbound_and_outbound() {
     assert_eq!(*congestion_control, CongestionControl::Bbr);
     assert_eq!(*udp_relay_mode, UdpRelayMode::Quic);
     assert_eq!(*heartbeat_s, 5);
+}
+
+#[test]
+fn parses_tuic_multi_user_inbound() {
+    let text = r#"{
+      "inbounds": [{
+        "tag": "tuic-in",
+        "protocol": "tuic",
+        "listen": "127.0.0.1:443",
+        "users": [
+          { "uuid": "00000000-0000-0000-0000-000000000001", "password": "one" },
+          { "uuid": "00000000-0000-0000-0000-000000000002", "password": "two" }
+        ],
+        "tls": {
+          "certificate": "-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----",
+          "private_key": "-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"
+        }
+      }]
+    }"#;
+    let config = Config::from_json(text).expect("parse");
+    let Inbound::Tuic { users, .. } = &config.inbounds()[0] else {
+        panic!("expected tuic inbound");
+    };
+    assert_eq!(users.len(), 2);
+    assert_eq!(
+        users[0].uuid.to_string(),
+        "00000000-0000-0000-0000-000000000001"
+    );
+    assert_eq!(users[0].password.expose(), "one");
+    assert_eq!(
+        users[1].uuid.to_string(),
+        "00000000-0000-0000-0000-000000000002"
+    );
+    assert_eq!(users[1].password.expose(), "two");
 }
 
 #[test]
