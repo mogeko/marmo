@@ -38,14 +38,40 @@ raw password as the context:
 TOKEN = TLS-Exporter(label = UUID[16], context = password)
 ```
 
-The server verifies the UUID and compares the token in constant time. An
-unknown UUID, a mismatch, or a missing `Authenticate` within `auth_timeout_s`
-closes the whole QUIC connection. The password never crosses the wire.
+The server looks up the credential by UUID, derives the expected token, and
+compares it in constant time. An unknown UUID, a mismatch, or a missing
+`Authenticate` within `auth_timeout_s` closes the whole QUIC connection. The
+password never crosses the wire.
 
 A relay task that arrives before authentication is held; it must not be
 processed until the token verifies. marmo retains at most 8 pre-auth
 unidirectional streams and relies on QUIC flow-control buffers for
 pre-auth datagrams.
+
+## Multi-user
+
+A TUIC inbound accepts either the legacy single `uuid` + `password` pair or a
+`users` array of at most 1024 entries:
+
+```json
+{
+  "users": [
+    { "uuid": "…", "password": "…" },
+    { "uuid": "…", "password": "…" }
+  ]
+}
+```
+
+- Supplying both forms, or neither, is a validation error. Each entry requires
+  a valid UUID and a non-empty password; duplicate UUIDs are rejected.
+- The server looks up the UUID in a preallocated map, derives the exporter
+  token with that credential's password, and compares the token in constant
+  time. Unknown UUIDs and mismatches close the connection.
+- The table is an immutable build-time snapshot. marmo does not manage,
+  persist, reload, or expose per-user state; the embedder materializes the
+  array and rebuilds the instance to change it (ADR-0048).
+- Passwords must be raw shared secrets because they are the exporter context;
+  they cannot be stored hashed. They are zeroized on drop and never logged.
 
 ## TCP
 
@@ -143,6 +169,7 @@ least-loaded; the pool allows 64 sessions per connection and 256 in flight.
 ## Interop
 
 Loopback tests cover TCP, native UDP, quic-mode UDP, fragmentation, full-cone
-replies, bad credentials, and authentication timeout. Reference interop is
-recorded in [`interop.md`](interop.md); the ignored harness is
-`crates/marmo/tests/interop/tuic.rs` and is not a CI job.
+replies, bad credentials, authentication timeout, and multi-user credentials
+(two users on one listener, cross-credential rejection, and unknown UUIDs).
+Reference interop is recorded in [`interop.md`](interop.md); the ignored
+harness is `crates/marmo/tests/interop/tuic.rs` and is not a CI job.

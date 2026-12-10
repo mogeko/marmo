@@ -85,8 +85,8 @@ Everything else is future work (§19):
 | VLESS inbound/outbound (TCP/TLS/WS/H2/gRPC/XHTTP, TCP/UoT/XUDP, Mux.Cool) | gRPC multi-mode (P3-13), XHTTP `auto` (P3-18), packet-up POST migration (P3-19) |
 | VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2/gRPC/XHTTP) | gRPC multi-mode (P3-13), XHTTP `auto` (P3-18), packet-up POST migration (P3-19) |
 | TLS 1.3 client/server, ALPN, mTLS | `http_head` probes, jitter, backoff |
-| QUIC endpoint, stream, and datagram adapters (`quinn`) | TUIC/Hysteria2 follow-ups (P3-7..P3-12) |
-| TUIC v5 inbound/outbound over QUIC | TUIC multi-user (P3-7) |
+| QUIC endpoint, stream, and datagram adapters (`quinn`) | Hysteria2 follow-ups (P3-9..P3-12) |
+| TUIC v5 inbound/outbound over QUIC | — |
 | Hysteria2 inbound/outbound over QUIC | Brutal parity, Salamander, multi-user, injected masquerade (P3-9..P3-12) |
 | manual/RR/random/fallback/least-latency, TCP probes, root-level H2 pooling | — |
 | domain/suffix/keyword/CIDR/port/range/inbound rules; injected domain/IP sets | TUN, transparent proxying |
@@ -377,7 +377,10 @@ a UDP-only QUIC listener; `BoundInbound` carries either a TCP listener or a QUIC
 endpoint, and `BoundAddr.network` reports `Udp`. One accepted QUIC connection
 counts against `max_connections`; each TUIC TCP stream and UDP association is
 bounded separately. `tls.alpn` defaults to `h3` when absent, and the
-`congestion_control` option selects CUBIC, NewReno, or BBR.
+`congestion_control` option selects CUBIC, NewReno, or BBR. Credentials are a
+bounded table of at most 1024 `uuid`/`password` entries (ADR-0048); the legacy
+single-user pair remains accepted and normalizes to one entry. Duplicate UUIDs
+are rejected, and the table is built once in `build()`.
 
 Hysteria2 authenticates with one HTTP/3 `POST /auth` request through the
 `marmo-transport::h3` adapter (`h3` + `h3-quinn`), keeps the HTTP/3 state alive
@@ -558,7 +561,8 @@ stream is reset without closing the shared connection (ADR-0031).
   authenticated direct association uses a full-cone socket that accepts
   replies from any source, while routed outbounds keep their own source
   policy. Fragments are reassembled under fixed count, size, and timeout
-  bounds.
+  bounds. Each connection authenticates one credential from the inbound's
+  bounded table, which is immutable for the instance lifetime.
 - Hysteria2 uses a per-connection UDP session table capped at 128 sessions.
   Each association takes a session permit from the shared budget. With
   `mux.mode = "auto"` or `"transport"`, up to four authenticated connections
@@ -725,8 +729,8 @@ the reuse explicit.
 
 The QUIC endpoint, stream, and datagram adapter is implemented and tested
 (ADR-0035). TUIC v5 uses it for TCP, native UDP, and quic-mode UDP (ADR-0036);
-connection pooling is implemented (P3-8, ADR-0046), and TUIC multi-user is a
-follow-up (P3-7). Hysteria2
+connection pooling is implemented (P3-8, ADR-0046), and multi-user credentials
+are implemented (P3-7, ADR-0048). Hysteria2
 uses HTTP/3 authentication and QUIC datagrams (ADR-0037); Brutal parity,
 Salamander, multi-user authentication, and the injected masquerade provider are
 follow-ups (P3-9..P3-12).
@@ -1028,6 +1032,11 @@ crate-private. `tower` compatibility is not promised.
   one QUIC connection, `auto`/`transport` enables the four-connection pool
   (ADR-0046); `protocol` and explicit `udp` are rejected. TUIC keeps
   `udp_relay_mode` and Hysteria2 keeps its datagram carriage.
+- A TUIC inbound takes either the legacy `uuid` + `password` pair or a `users`
+  array of at most 1024 `{uuid, password}` entries, never both. Each entry
+  needs a valid UUID and a non-empty password; duplicate UUIDs are rejected.
+  The runtime table is a preallocated `HashMap` keyed by UUID and is shared by
+  every connection on the inbound (ADR-0048).
 - XHTTP outbounds accept `transport.xmux`; missing or all-zero values follow
   Xray's defaults, and every explicit policy is capped at 16 physical
   connections and 256 in-flight sessions (ADR-0047). An inbound rejects the
@@ -1110,9 +1119,11 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
   idle timeout, server connection refusal, endpoint close, and `wait_idle`.
   QUIC framing is `quinn`'s, so P3-2 adds no decoder or fuzz target.
 - TUIC tests cover TCP relay, native and quic-mode UDP, fragmentation,
-  full-cone replies, bad credentials, authentication timeout, and config
-  validation. The TUIC codec has a fuzz target in the CI smoke; reference
-  interop is recorded in `docs/protocols/interop.md`.
+  full-cone replies, bad credentials, authentication timeout, multi-user
+  authentication (two users on one listener, cross-credential rejection, and
+  unknown UUIDs), and config validation. The TUIC codec has a fuzz target in
+  the CI smoke; reference interop is recorded in
+  `docs/protocols/interop.md`.
 - Hysteria2 tests cover HTTP/3 auth success and failure, static masquerade,
   TCP, UDP, fragmentation, and config validation. The Hysteria2 codec has a
   fuzz target; reference interop is recorded in `docs/protocols/interop.md`.
@@ -1158,9 +1169,10 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
   halves are not counted. Rule-hit and dropped-datagram counters are planned
   with P5-4.
 - Optional `MetricsSink` for embedders; no Prometheus dependency in the core.
-- The library records no payloads, credentials, SNI, or DNS query names. A
-  `MetricsSink` implementation is trusted embedder code and must preserve the
-  same policy.
+- The library records no payloads, credentials, SNI, or DNS query names.
+  Credentials are not metric labels and the credential table is never exposed
+  through metrics. A `MetricsSink` implementation is trusted embedder code and
+  must preserve the same policy.
 
 ## 18. Security
 
@@ -1172,8 +1184,8 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
   separate fixed bounds at initialization. A carrier that receives the wrong
   target shape returns a typed error; a pool never grows past its configured
   connection, session, or in-flight limits.
-- Owned secret material is zeroized and password/UUID comparisons are constant
-  time; `unsafe` is
+- Owned secret material is zeroized; password comparisons and UUID equality
+  checks are constant time. `unsafe` is
   `forbid`-denied in `marmo-proto` and `marmo` and requires a written
   justification in `marmo-transport`.
 - Dependency surface is part of the security surface: pinned lockfile, the
@@ -1183,6 +1195,13 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
   must not leave a half-authenticated session reachable. TUIC holds relay tasks
   until the TLS-exporter token verifies and closes the whole QUIC connection on
   an authentication failure or timeout.
+- TUIC multi-user credentials are an immutable, bounded table (1024 entries)
+  keyed by UUID. Duplicate UUIDs are rejected, each password is a
+  `SecretString` zeroized on drop, and the exporter token is compared in
+  constant time. The raw password is required because it is the exporter
+  context, so the library cannot hash it; sourcing and storing secrets remain
+  the embedder's responsibility. Changing users requires rebuilding the
+  `Instance` (ADR-0048).
 - TUIC's full-cone direct path accepts UDP replies from any source for an
   authenticated association. This is the intended protocol behavior, bounded by
   the association and destination caps; routed outbounds keep source filtering.
@@ -1227,6 +1246,7 @@ The current release line is `0.0.4`. The dependency-ordered work list is in
 | License-change consent | both copyright holders must agree; ADR-0020 records the decision |
 | Tokio lock-in | accepted in ADR-0017; codecs and policy remain runtime-free |
 | Ecosystem churn in `rustls`/`quinn`/`h2` | adapters isolate versions; pin minor ranges |
+| TUIC inbound credentials | 1024 per inbound; duplicate UUIDs rejected (ADR-0048) |
 | TUIC full-cone direct replies | only authenticated associations; 128 associations and 128 destinations per association; routed outbounds keep source filtering |
 | TUIC/Hysteria2 stream ceiling | four-connection pool; 64 sessions per connection, least-loaded (ADR-0046) |
 | XHTTP XMUX unbounded growth | explicit 16-connection and 256-session caps; packet-up request-budget overshoot is bounded per session and tracked as P3-19 (ADR-0047) |
