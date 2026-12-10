@@ -1036,7 +1036,9 @@ crate-private. `tower` compatibility is not promised.
   array of at most 1024 `{uuid, password}` entries, never both. Each entry
   needs a valid UUID and a non-empty password; duplicate UUIDs are rejected.
   The runtime table is a preallocated `HashMap` keyed by UUID and is shared by
-  every connection on the inbound (ADR-0048).
+  every connection on the inbound. The library does not manage, persist, or
+  reload users; the embedder supplies the array and rebuilds the instance to
+  change it (ADR-0048).
 - XHTTP outbounds accept `transport.xmux`; missing or all-zero values follow
   Xray's defaults, and every explicit policy is capped at 16 physical
   connections and 256 in-flight sessions (ADR-0047). An inbound rejects the
