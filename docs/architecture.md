@@ -366,8 +366,11 @@ absent or all-zero `xmux` follows Xray's defaults (three connections,
 object is bounded to 16 connections and 256 sessions, and retirement honours
 reuse, request, and age limits. XHTTP XMUX selects randomly among eligible
 connections; non-XHTTP carriers keep round-robin or least-loaded. H2 keepalive
-drives `h2::PingPong` every configured interval because the crate has no
-read-idle hook; QUIC uses `TransportConfig::keep_alive_interval`.
+tracks transport-level read activity, sends a PING after the configured idle
+interval, and closes the connection when the 15-second PONG window expires.
+Byte-level tracking is a safe superset of Go's frame-level read-idle because
+the `h2` crate exposes no frame hook; QUIC uses
+`TransportConfig::keep_alive_interval`.
 
 TUIC v5 is the first protocol over that endpoint (ADR-0036). A TUIC inbound is
 a UDP-only QUIC listener; `BoundInbound` carries either a TCP listener or a QUIC

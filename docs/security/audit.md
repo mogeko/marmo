@@ -63,7 +63,9 @@ auto).
   cap.
 - **XHTTP XMUX.** XMUX is client-side only. The XHTTP outbound caps physical
   connections at 16 and in-flight sessions at 256; per-connection retirement
-  uses bounded reuse, request, and age limits; H2/H3 keepalive is optional.
+  uses bounded reuse, request, and age limits. H2 keepalive uses byte-level
+  read-idle activity and a 15-second PONG timeout that closes the connection;
+  H3 keepalive uses periodic QUIC PINGs.
   The server does not consume XMUX fields: an inbound rejects them, and the
   server's own connection and stream budgets remain authoritative. A
   multi-request session may exceed `hMaxRequestTimes` by its own request
