@@ -154,7 +154,6 @@ impl Context {
 }
 
 /// TUIC inbound credentials, keyed by UUID.
-#[derive(Clone)]
 pub(crate) struct TuicCredentials {
     entries: HashMap<Uuid, SecretString>,
 }
