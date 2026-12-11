@@ -87,7 +87,7 @@ Everything else is future work (§19):
 | TLS 1.3 client/server, ALPN, mTLS | `http_head` probes, jitter, backoff |
 | QUIC endpoint, stream, and datagram adapters (`quinn`) | Hysteria2 follow-ups (P3-9..P3-12) |
 | TUIC v5 inbound/outbound over QUIC | — |
-| Hysteria2 inbound/outbound over QUIC | Brutal parity, Salamander, multi-user, injected masquerade (P3-9..P3-12) |
+| Hysteria2 inbound/outbound over QUIC | Brutal parity, Salamander, injected masquerade (P3-9..P3-12) |
 | manual/RR/random/fallback/least-latency, TCP probes, root-level H2 pooling | — |
 | domain/suffix/keyword/CIDR/port/range/inbound rules; injected domain/IP sets | TUN, transparent proxying |
 | process rules via an injected `ProcessResolver` | Windows-specific process matching |
@@ -385,9 +385,12 @@ are rejected, and the table is built once in `build()`.
 Hysteria2 authenticates with one HTTP/3 `POST /auth` request through the
 `marmo-transport::h3` adapter (`h3` + `h3-quinn`), keeps the HTTP/3 state alive
 while the same QUIC connection carries TCP streams and datagrams, and falls
-back to a static string or 404 for unauthenticated requests. Its `congestion`
-option adds a bounded fixed-rate Brutal-compatible controller on top of BBR,
-CUBIC, and NewReno.
+back to a static string or 404 for unauthenticated requests. It accepts either
+one opaque `password` or a bounded table of up to 1024 `{id, password}`
+entries; multi-user clients send `id:password`, IDs are matched ASCII
+case-insensitively, and failures take the same masquerade path (ADR-0049). Its
+`congestion` option adds a bounded fixed-rate Brutal-compatible controller on
+top of BBR, CUBIC, and NewReno.
 
 `Dialer` and `Transport` are builders, not per-operation vtables. A stream
 layer implements `Layer` once; the stack is composed at startup and the hot
@@ -569,8 +572,10 @@ stream is reset without closing the shared connection (ADR-0031).
   share the instance session budget; a server with UDP disabled returns
   `Unsupported` without pruning the carrier. Session IDs are 32-bit and
   carried in QUIC datagrams; fragments are bounded to 64 per packet, 64 KiB of
-  reassembly, 5 s, and 64 incomplete packets. An authenticated direct session
-  uses the same bounded full-cone socket as TUIC.
+  reassembly, 5 s, and 64 incomplete packets. Each connection authenticates
+  one credential from the inbound's bounded table, which is immutable for the
+  instance lifetime. An authenticated direct session uses the same bounded
+  full-cone socket as TUIC.
 - SOCKS5, Trojan, VLESS, and VMess UDP associations are per-stream rather than
   table entries. A Mux.Cool UDP session additionally takes a session permit; a
   plain TCP association is bounded by its connection permit. Routing runs per
@@ -731,9 +736,10 @@ The QUIC endpoint, stream, and datagram adapter is implemented and tested
 (ADR-0035). TUIC v5 uses it for TCP, native UDP, and quic-mode UDP (ADR-0036);
 connection pooling is implemented (P3-8, ADR-0046), and multi-user credentials
 are implemented (P3-7, ADR-0048). Hysteria2
-uses HTTP/3 authentication and QUIC datagrams (ADR-0037); Brutal parity,
-Salamander, multi-user authentication, and the injected masquerade provider are
-follow-ups (P3-9..P3-12).
+uses HTTP/3 authentication and QUIC datagrams (ADR-0037); multi-user
+authentication is implemented (P3-11, ADR-0049), and Brutal parity,
+Salamander, and the injected masquerade provider are follow-ups (P3-9, P3-10,
+P3-12).
 
 VLESS supports TCP, simple UoT over every transport, and XUDP over TCP, TLS,
 WebSocket, HTTP/2, and gRPC (XUDP is rejected over XHTTP), with the strict
@@ -1039,6 +1045,12 @@ crate-private. `tower` compatibility is not promised.
   every connection on the inbound. The library does not manage, persist, or
   reload users; the embedder supplies the array and rebuilds the instance to
   change it (ADR-0048).
+- A Hysteria2 inbound takes either one opaque `password` or a `users` array of
+  at most 1024 `{id, password}` entries, never both. IDs are non-empty ASCII,
+  cannot contain `:`, and are matched case-insensitively; passwords may contain
+  `:` and are compared exactly. Duplicate IDs after case folding are rejected.
+  The runtime table is a preallocated `HashMap` keyed by the lowercase ID
+  (ADR-0049).
 - XHTTP outbounds accept `transport.xmux`; missing or all-zero values follow
   Xray's defaults, and every explicit policy is capped at 16 physical
   connections and 256 in-flight sessions (ADR-0047). An inbound rejects the
@@ -1127,8 +1139,11 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
   the CI smoke; reference interop is recorded in
   `docs/protocols/interop.md`.
 - Hysteria2 tests cover HTTP/3 auth success and failure, static masquerade,
-  TCP, UDP, fragmentation, and config validation. The Hysteria2 codec has a
-  fuzz target; reference interop is recorded in `docs/protocols/interop.md`.
+  TCP, UDP, fragmentation, multi-user authentication (two users on one
+  listener, case-insensitive IDs, cross-credential rejection, unknown IDs, and
+  passwords containing `:`), and config validation. The Hysteria2 codec has a
+  fuzz target; reference interop is recorded in
+  `docs/protocols/interop.md`.
 - XHTTP H2 and H3 tests cover stream-one echo, stream-up POST/GET pairing,
   packet-up reordering and bounds, half-close, concurrent sessions, large
   payloads, missing/oversized padding, bad request metadata, session
@@ -1209,9 +1224,14 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
   the association and destination caps; routed outbounds keep source filtering.
 - Hysteria2 authentication is one HTTP/3 request with a constant-time
   credential comparison; proxy streams/datagrams are refused until it
-  succeeds. Static masquerade content is inline and bounded, and HTTP/3 field
-  sections/headers are bounded by the adapter. The full-cone direct policy is
-  the same as TUIC.
+  succeeds. The inbound table is an immutable, bounded snapshot of at most
+  1024 `{id, password}` entries keyed by ASCII-lowercased ID; duplicate IDs are
+  rejected, secrets zeroize on drop, and unknown IDs, wrong passwords, and
+  malformed `id:password` values all take the same masquerade path. The raw
+  shared secret is required for comparison and the library does not own a
+  verifier or external auth backend (ADR-0049). Static masquerade content is
+  inline and bounded, and HTTP/3 field sections/headers are bounded by the
+  adapter. The full-cone direct policy is the same as TUIC.
 - DNS answers are untrusted input. The resolver bounds the address list,
   in-flight queries, cache entries, and the total deadline; TLS verification
   uses the platform store or an explicit inline CA, and plaintext fallback is
@@ -1249,6 +1269,7 @@ The current release line is `0.0.4`. The dependency-ordered work list is in
 | Tokio lock-in | accepted in ADR-0017; codecs and policy remain runtime-free |
 | Ecosystem churn in `rustls`/`quinn`/`h2` | adapters isolate versions; pin minor ranges |
 | TUIC inbound credentials | 1024 per inbound; duplicate UUIDs rejected (ADR-0048) |
+| Hysteria2 inbound credentials | 1024 per inbound; duplicate IDs rejected; IDs ASCII and case-insensitive (ADR-0049) |
 | TUIC full-cone direct replies | only authenticated associations; 128 associations and 128 destinations per association; routed outbounds keep source filtering |
 | TUIC/Hysteria2 stream ceiling | four-connection pool; 64 sessions per connection, least-loaded (ADR-0046) |
 | XHTTP XMUX unbounded growth | explicit 16-connection and 256-session caps; packet-up request-budget overshoot is bounded per session and tracked as P3-19 (ADR-0047) |
@@ -1308,3 +1329,4 @@ initial implementation are ADR-0001 through ADR-0016 and remain in
 | [0046](decisions/0046-quic-pooling.md) | QUIC connection pooling | Accepted |
 | [0047](decisions/0047-xhttp-xmux.md) | XHTTP XMUX connection reuse | Accepted |
 | [0048](decisions/0048-tuic-multi-user.md) | TUIC v5 multi-user inbound | Accepted |
+| [0049](decisions/0049-hysteria2-multi-user.md) | Hysteria2 multi-user authentication | Accepted |

@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use marmo_net::Endpoint;
+use marmo_proto::hysteria2::auth_matches;
 use marmo_proto::shadowsocks::{Key, Method};
 use marmo_proto::trojan::PasswordHash;
 use marmo_proto::vless::Uuid;
@@ -28,9 +29,9 @@ use zeroize::Zeroize;
 
 use super::error::{BindError, BuildError};
 use crate::config::{
-    Bandwidth, CongestionControl, HealthCheck, Hysteria2Congestion, Masquerade, Mux, SecretString,
-    Strategy, StreamNetwork, StreamTransport, UdpRelayMode, XhttpMode as ConfigXhttpMode,
-    XmuxPolicy,
+    Bandwidth, CongestionControl, HealthCheck, Hysteria2Auth, Hysteria2Congestion, Masquerade, Mux,
+    SecretString, Strategy, StreamNetwork, StreamTransport, UdpRelayMode,
+    XhttpMode as ConfigXhttpMode, XmuxPolicy,
 };
 use crate::direct::Dialer;
 use crate::limits::RuntimeLimits;
@@ -173,6 +174,45 @@ impl TuicCredentials {
     }
 }
 
+/// Hysteria2 inbound authentication state.
+pub(crate) enum Hysteria2AuthState {
+    Password(SecretString),
+    Users(HashMap<String, SecretString>),
+}
+
+impl Hysteria2AuthState {
+    pub(crate) fn new(auth: &Hysteria2Auth) -> Self {
+        match auth {
+            Hysteria2Auth::Password(password) => Self::Password(password.clone()),
+            Hysteria2Auth::Users(users) => {
+                let mut table = HashMap::with_capacity(users.len());
+                for user in users {
+                    table.insert(user.id.to_ascii_lowercase(), user.password.clone());
+                }
+                Self::Users(table)
+            }
+        }
+    }
+
+    pub(crate) fn authenticate(&self, auth: &str) -> bool {
+        match self {
+            Self::Password(password) => auth_matches(password.expose(), auth),
+            Self::Users(users) => {
+                let Some((id, password)) = auth.split_once(':') else {
+                    return false;
+                };
+                if id.is_empty() {
+                    return false;
+                }
+                let Some(expected) = users.get(&id.to_ascii_lowercase()) else {
+                    return false;
+                };
+                auth_matches(expected.expose(), password)
+            }
+        }
+    }
+}
+
 pub(crate) fn quic_congestion(value: CongestionControl) -> QuicCongestion {
     match value {
         CongestionControl::Cubic => QuicCongestion::Cubic,
@@ -211,7 +251,7 @@ pub(crate) enum InboundKind {
         auth_timeout: Duration,
     },
     Hysteria2 {
-        password: Arc<SecretString>,
+        auth: Arc<Hysteria2AuthState>,
         tls: Arc<InboundTlsConfig>,
         congestion: QuicCongestion,
         udp: bool,
@@ -261,7 +301,7 @@ pub(crate) enum InboundConfig {
         auth_timeout: Duration,
     },
     Hysteria2 {
-        password: Arc<SecretString>,
+        auth: Arc<Hysteria2AuthState>,
         tls: InboundTlsConfig,
         congestion: QuicCongestion,
         udp: bool,
@@ -368,13 +408,13 @@ impl InboundConfig {
                 auth_timeout,
             },
             Self::Hysteria2 {
-                password,
+                auth,
                 tls,
                 congestion,
                 udp,
                 masquerade,
             } => InboundKind::Hysteria2 {
-                password,
+                auth,
                 tls: Arc::new(tls),
                 congestion,
                 udp,

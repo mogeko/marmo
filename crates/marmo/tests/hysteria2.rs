@@ -55,16 +55,53 @@ async fn server_with_udp(udp: bool) -> (SocketAddr, MarmoInstance) {
     (instance.address(), instance)
 }
 
+async fn server_with_users(users: serde_json::Value) -> (SocketAddr, MarmoInstance) {
+    let instance = MarmoInstance::start_udp(
+        &json!({
+            "limits": { "max_connections": 16, "handshake_timeout_s": 10, "idle_timeout_s": 10 },
+            "inbounds": [{
+                "tag": "hy2-in",
+                "protocol": "hysteria2",
+                "listen": "127.0.0.1:0",
+                "users": users,
+                "congestion": "bbr",
+                "udp": true,
+                "masquerade": {
+                    "type": "string",
+                    "content": "hello",
+                    "status_code": 200,
+                    "headers": { "content-type": "text/plain" }
+                },
+                "tls": {
+                    "certificate": SERVER_CERT,
+                    "private_key": SERVER_KEY,
+                    "alpn": ["h3"]
+                }
+            }],
+            "route": { "final": "direct" }
+        })
+        .to_string(),
+    )
+    .await;
+    (instance.address(), instance)
+}
+
 async fn client(server: SocketAddr) -> (SocketAddr, MarmoInstance) {
     client_with_mux(server, None).await
 }
 
 async fn client_with_mux(server: SocketAddr, mux: Option<&str>) -> (SocketAddr, MarmoInstance) {
+    client_with_credential(server, PASSWORD, mux).await
+}
+
+async fn client_with_credential(
+    server: SocketAddr, credential: &str, mux: Option<&str>,
+) -> (SocketAddr, MarmoInstance) {
     let mut outbound = json!({
         "tag": "hy2",
         "protocol": "hysteria2",
         "server": server.to_string(),
-        "password": PASSWORD,
+        "password": credential,
         "congestion": "bbr",
         "bandwidth": { "up_bps": 0, "down_bps": 0 },
         "tls": { "sni": "localhost", "insecure": true, "alpn": ["h3"] }
@@ -149,6 +186,76 @@ async fn authenticates_and_serves_static_masquerade() {
     drop(guard);
     drop(connection);
     endpoint.close();
+    server_instance.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn authenticates_two_users_on_one_listener() {
+    let _guard = TEST_LOCK.lock().await;
+    let (echo, echo_task) = tcp_echo().await;
+    let (server_address, server_instance) = server_with_users(json!([
+        { "id": "alice", "password": "one" },
+        { "id": "bob", "password": "two" }
+    ]))
+    .await;
+    let (alice_address, alice_instance) =
+        client_with_credential(server_address, "alice:one", None).await;
+    let (bob_address, bob_instance) = client_with_credential(server_address, "bob:two", None).await;
+
+    let alice = async {
+        let mut stream = socks5_connect(alice_address, echo).await;
+        stream.write_all(b"one").await.expect("first write");
+        let mut buffer = [0_u8; 3];
+        stream.read_exact(&mut buffer).await.expect("first read");
+        assert_eq!(&buffer, b"one");
+    };
+    let bob = async {
+        let mut stream = socks5_connect(bob_address, echo).await;
+        stream.write_all(b"two").await.expect("second write");
+        let mut buffer = [0_u8; 3];
+        stream.read_exact(&mut buffer).await.expect("second read");
+        assert_eq!(&buffer, b"two");
+    };
+    tokio::join!(alice, bob);
+
+    alice_instance.stop().await;
+    bob_instance.stop().await;
+    server_instance.stop().await;
+    echo_task.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rejects_cross_user_and_unknown_credentials() {
+    let _guard = TEST_LOCK.lock().await;
+    let (server_address, server_instance) = server_with_users(json!([
+        { "id": "Alice", "password": "one" },
+        { "id": "carol", "password": "a:b" }
+    ]))
+    .await;
+
+    for (auth, expected) in [
+        ("alice:one", 233),
+        ("ALICE:one", 233),
+        ("carol:a:b", 233),
+        ("alice:wrong", 200),
+        ("unknown:one", 200),
+        ("alice", 200),
+        ("carol:a", 200),
+    ] {
+        let (endpoint, connection) = auth_client(server_address).await;
+        let (response, guard) = h3::request(connection.clone(), auth_request(auth))
+            .await
+            .expect("request");
+        assert_eq!(
+            response.status().as_u16(),
+            expected,
+            "unexpected status for auth {auth}"
+        );
+        drop(guard);
+        drop(connection);
+        endpoint.close();
+    }
+
     server_instance.stop().await;
 }
 

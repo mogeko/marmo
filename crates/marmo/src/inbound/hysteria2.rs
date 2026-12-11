@@ -10,7 +10,7 @@ use bytes::Bytes;
 use http::{HeaderName, HeaderValue, StatusCode};
 use marmo_net::{Endpoint, Network};
 use marmo_proto::hysteria2::{
-    MAX_FRAGMENTS, MAX_UDP_PAYLOAD, TCP_STATUS_ERROR, TCP_STATUS_OK, UdpMessage, auth_matches,
+    MAX_FRAGMENTS, MAX_UDP_PAYLOAD, TCP_STATUS_ERROR, TCP_STATUS_OK, UdpMessage,
     decode_udp_message, encode_tcp_response, encode_udp_message,
 };
 use marmo_transport::h3::{self, H3Reply, H3Response};
@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::Masquerade;
 use crate::deadline::Deadline;
 use crate::hysteria2::read_tcp_request;
-use crate::instance::Context;
+use crate::instance::{Context, Hysteria2AuthState};
 use crate::metrics::MetricEvent;
 use crate::outbound::datagram::{BoxDatagram, DatagramError, DirectDatagram};
 use crate::routing::{Action, Metadata};
@@ -38,13 +38,13 @@ const REASSEMBLY_TIMEOUT: Duration = Duration::from_secs(5);
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve_connection(
     connection: QuicConnection, context: Arc<Context>, inbound: Arc<str>,
-    password: Arc<crate::config::SecretString>, udp: bool, masquerade: Option<Masquerade>,
+    auth: Arc<Hysteria2AuthState>, udp: bool, masquerade: Option<Masquerade>,
     brutal_rate: Arc<AtomicU64>, token: CancellationToken,
 ) {
     let authenticated = Arc::new(AtomicBool::new(false));
     let auth = {
         let authenticated = Arc::clone(&authenticated);
-        let password = password.expose().to_owned();
+        let auth = Arc::clone(&auth);
         let masquerade = masquerade.clone();
         let rate_connection = connection.clone();
         let brutal_rate = Arc::clone(&brutal_rate);
@@ -54,7 +54,7 @@ pub(crate) async fn serve_connection(
                     .headers()
                     .get("hysteria-auth")
                     .and_then(|value| value.to_str().ok())
-                    .is_some_and(|value| auth_matches(&password, value));
+                    .is_some_and(|value| auth.authenticate(value));
             if success {
                 authenticated.store(true, Ordering::Release);
                 if let Some(rate) = request

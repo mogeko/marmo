@@ -151,6 +151,38 @@ fn parses_tuic_multi_user_inbound() {
 }
 
 #[test]
+fn parses_hysteria2_multi_user_inbound() {
+    let text = r#"{
+      "inbounds": [{
+        "tag": "hy2-in",
+        "protocol": "hysteria2",
+        "listen": "127.0.0.1:443",
+        "users": [
+          { "id": "alice", "password": "one" },
+          { "id": "bob", "password": "a:b" }
+        ],
+        "tls": {
+          "certificate": "-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----",
+          "private_key": "-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"
+        }
+      }]
+    }"#;
+    let config = Config::from_json(text).expect("parse");
+    let Inbound::Hysteria2 {
+        auth: Hysteria2Auth::Users(users),
+        ..
+    } = &config.inbounds()[0]
+    else {
+        panic!("expected hysteria2 multi-user inbound");
+    };
+    assert_eq!(users.len(), 2);
+    assert_eq!(users[0].id, "alice");
+    assert_eq!(users[0].password.expose(), "one");
+    assert_eq!(users[1].id, "bob");
+    assert_eq!(users[1].password.expose(), "a:b");
+}
+
+#[test]
 fn parses_hysteria2_inbound_and_outbound() {
     let text = r#"{
       "inbounds": [{
@@ -183,6 +215,7 @@ fn parses_hysteria2_inbound_and_outbound() {
     }"#;
     let config = Config::from_json(text).expect("parse");
     let Inbound::Hysteria2 {
+        auth,
         congestion,
         udp,
         masquerade,
@@ -191,6 +224,7 @@ fn parses_hysteria2_inbound_and_outbound() {
     else {
         panic!("expected hysteria2 inbound");
     };
+    assert!(matches!(auth, Hysteria2Auth::Password(password) if password.expose() == "secret"));
     assert_eq!(*congestion, Hysteria2Congestion::Brutal);
     assert!(!udp);
     assert_eq!(

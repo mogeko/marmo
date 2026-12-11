@@ -58,6 +58,7 @@ cargo test -p marmo --test interop vless:: -- --ignored --nocapture
 cargo test -p marmo --test interop vmess:: -- --ignored --nocapture
 ```
 
+Harness reruns on 2026-12-11 used Hysteria 2.14.0 for Hysteria2 multi-user.
 Harness reruns on 2026-12-10 used sing-box 1.14.7 for TUIC multi-user.
 Harness reruns on 2026-12-05 used sing-box 1.14.7, Hysteria 2.14.0,
 shadowsocks-rust 1.25.0, Xray-core 26.11.9, curl 8.7.1, V2Ray 5.53.0, and
@@ -93,7 +94,7 @@ CONNECT, and SOCKS5 CONNECT.
 | VMess | Xray-core | 26.11.9 | both | TCP, TLS + WebSocket | yes | yes | yes | pass |
 | Mux.Cool | Xray-core | 26.11.9 | both | carried by VLESS and VMess | yes | yes | yes | pass |
 | TUIC v5 | sing-box | 1.14.7 | both | QUIC + TLS, native/quic UDP, multi-user | yes | yes | outbound pool | pass |
-| Hysteria2 | Hysteria | 2.14.0 | both | HTTP/3 auth, QUIC datagrams | yes | yes | outbound pool | pass |
+| Hysteria2 | Hysteria | 2.14.0 | both | HTTP/3 auth, QUIC datagrams, multi-user | yes | yes | outbound pool | pass |
 
 ## HTTP/1 and SOCKS5
 
@@ -213,6 +214,13 @@ the marmo client:
 - Checked 2026-12-07: `mux.mode = "auto"` with the four-connection pool
   relayed TCP and UDP to the same Hysteria2 server over one reused
   authenticated connection.
+- Checked 2026-12-11 for multi-user authentication:
+  - two official Hysteria clients, configured with `alice:one` and `bob:two`,
+    relayed TCP through one marmo Hysteria2 inbound with a two-entry `users`
+    table;
+  - a marmo Hysteria2 outbound using `bob:two` relayed TCP and UDP to an
+    official Hysteria server with `auth.type: userpass` and the same two
+    users.
 - The reference binary and its configuration were temporary and are not
   committed.
 - Half-close was not part of this SOCKS5 matrix: a reference-to-reference

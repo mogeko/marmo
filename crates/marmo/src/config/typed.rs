@@ -5,7 +5,7 @@ use marmo_proto::shadowsocks::Method as SsMethod;
 use marmo_proto::vless::Uuid;
 
 use super::raw::{
-    RawConfig, RawInbound, RawInboundProtocol, RawOutbound, RawOutboundProtocol, RawTuicUser,
+    RawConfig, RawInbound, RawInboundProtocol, RawInboundUser, RawOutbound, RawOutboundProtocol,
 };
 use super::secret::SecretString;
 use super::{
@@ -22,6 +22,25 @@ pub struct TuicUser {
     pub uuid: Uuid,
     /// Authentication password; redacted and zeroized.
     pub password: SecretString,
+}
+
+/// One Hysteria2 inbound credential.
+#[derive(Clone, PartialEq)]
+pub struct Hysteria2User {
+    /// Authentication ID, matched ASCII case-insensitively.
+    pub id: String,
+    /// Authentication password; redacted and zeroized.
+    pub password: SecretString,
+}
+
+/// Hysteria2 inbound authentication.
+#[derive(Clone, PartialEq)]
+#[non_exhaustive]
+pub enum Hysteria2Auth {
+    /// One opaque `Hysteria-Auth` string.
+    Password(SecretString),
+    /// `id:password` credentials.
+    Users(Vec<Hysteria2User>),
 }
 
 /// A validated inbound listener.
@@ -101,8 +120,8 @@ pub enum Inbound {
         tag: String,
         /// Bound UDP listen endpoint.
         listen: Endpoint,
-        /// Authentication string; redacted and zeroized.
-        password: SecretString,
+        /// Authentication mode.
+        auth: Hysteria2Auth,
         /// TLS termination settings.
         tls: InboundTls,
         /// QUIC congestion controller.
@@ -278,7 +297,7 @@ impl Inbound {
                 .map(|(user_index, user)| {
                     let path = format!("inbounds[{index}].users[{user_index}]");
                     Ok::<_, ConfigError>(TuicUser {
-                        uuid: conversion_uuid_text(Some(&user.uuid), format!("{path}.uuid"))?,
+                        uuid: conversion_uuid_text(user.uuid.as_deref(), format!("{path}.uuid"))?,
                         password: conversion_secret_text(
                             Some(&user.password),
                             format!("{path}.password"),
@@ -311,17 +330,51 @@ impl Inbound {
     fn hysteria2_from_raw(
         raw: &RawInbound, index: usize, tag: String, listen: Endpoint,
     ) -> Result<Self, ConfigError> {
-        let password = conversion_secret_text(
-            raw.password.as_deref(),
-            format!("inbounds[{index}].password"),
-        )?;
+        let auth = match (raw.password.as_deref(), raw.users.as_deref()) {
+            (Some(_), Some(_)) => {
+                return Err(conversion_error(
+                    format!("inbounds[{index}].users"),
+                    "must not be combined with password",
+                ));
+            }
+            (Some(password), None) => Hysteria2Auth::Password(conversion_secret_text(
+                Some(password),
+                format!("inbounds[{index}].password"),
+            )?),
+            (None, Some(users)) => Hysteria2Auth::Users(
+                users
+                    .iter()
+                    .enumerate()
+                    .map(|(user_index, user)| {
+                        let path = format!("inbounds[{index}].users[{user_index}]");
+                        let id = user
+                            .id
+                            .as_deref()
+                            .ok_or_else(|| conversion_error(format!("{path}.id"), "required"))?;
+                        Ok::<_, ConfigError>(Hysteria2User {
+                            id: id.to_owned(),
+                            password: conversion_secret_text(
+                                Some(&user.password),
+                                format!("{path}.password"),
+                            )?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            (None, None) => {
+                return Err(conversion_error(
+                    format!("inbounds[{index}]"),
+                    "requires password or users",
+                ));
+            }
+        };
         let tls = raw.tls.clone().ok_or_else(|| {
             conversion_error(format!("inbounds[{index}].tls"), "required for hysteria2")
         })?;
         Ok(Self::Hysteria2 {
             tag,
             listen,
-            password,
+            auth,
             tls,
             congestion: raw.congestion.unwrap_or_default(),
             udp: raw.udp.unwrap_or(true),
@@ -400,8 +453,9 @@ impl Inbound {
                 raw.users = Some(
                     users
                         .iter()
-                        .map(|user| RawTuicUser {
-                            uuid: user.uuid.to_string(),
+                        .map(|user| RawInboundUser {
+                            uuid: Some(user.uuid.to_string()),
+                            id: None,
                             password: user.password.expose().to_owned(),
                         })
                         .collect(),
@@ -411,7 +465,7 @@ impl Inbound {
                 raw.auth_timeout_s = Some(*auth_timeout_s);
             }
             Self::Hysteria2 {
-                password,
+                auth,
                 tls,
                 congestion,
                 udp,
@@ -419,7 +473,23 @@ impl Inbound {
                 ..
             } => {
                 raw.protocol = RawInboundProtocol::Hysteria2;
-                raw.password = Some(password.expose().to_owned());
+                match auth {
+                    Hysteria2Auth::Password(password) => {
+                        raw.password = Some(password.expose().to_owned());
+                    }
+                    Hysteria2Auth::Users(users) => {
+                        raw.users = Some(
+                            users
+                                .iter()
+                                .map(|user| RawInboundUser {
+                                    uuid: None,
+                                    id: Some(user.id.clone()),
+                                    password: user.password.expose().to_owned(),
+                                })
+                                .collect(),
+                        );
+                    }
+                }
                 raw.tls = Some(tls.clone());
                 raw.congestion = Some(*congestion);
                 raw.udp = Some(*udp);

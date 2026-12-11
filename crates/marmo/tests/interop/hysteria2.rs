@@ -38,11 +38,47 @@ fn marmo_inbound() -> String {
     )
 }
 
+fn marmo_inbound_with_users(users: &[(&str, &str)]) -> String {
+    let users = users
+        .iter()
+        .map(|(id, password)| format!(r#"{{ "id": "{id}", "password": "{password}" }}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        r#"{{
+          "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
+          "inbounds": [{{
+            "tag": "hy2-in",
+            "protocol": "hysteria2",
+            "listen": "127.0.0.1:0",
+            "users": [{users}],
+            "congestion": "bbr",
+            "udp": true,
+            "tls": {{
+              "certificate": {},
+              "private_key": {},
+              "alpn": ["h3"]
+            }}
+          }}],
+          "outbounds": [{{ "tag": "direct", "protocol": "direct" }}],
+          "route": {{ "final": "direct" }}
+        }}"#,
+        json_string(SERVER_CERT_PEM),
+        json_string(SERVER_KEY_PEM)
+    )
+}
+
 fn marmo_outbound(server: SocketAddr) -> String {
     marmo_outbound_with_mux(server, None)
 }
 
 fn marmo_outbound_with_mux(server: SocketAddr, mux: Option<&str>) -> String {
+    marmo_outbound_with_credential(server, PASSWORD, mux)
+}
+
+fn marmo_outbound_with_credential(
+    server: SocketAddr, credential: &str, mux: Option<&str>,
+) -> String {
     let mux = mux
         .map(|mode| format!(r#", "mux": {{ "mode": "{mode}" }}"#))
         .unwrap_or_default();
@@ -56,7 +92,7 @@ fn marmo_outbound_with_mux(server: SocketAddr, mux: Option<&str>) -> String {
             "tag": "hy2",
             "protocol": "hysteria2",
             "server": "{server}",
-            "password": "{PASSWORD}",
+            "password": "{credential}",
             "congestion": "bbr",
             "bandwidth": {{ "up_bps": 0, "down_bps": 0 }}{mux},
             "tls": {{ "sni": "localhost", "insecure": true, "alpn": ["h3"] }}
@@ -86,10 +122,40 @@ masquerade:
     )
 }
 
+fn hysteria_server_with_users(port: u16, users: &[(&str, &str)]) -> String {
+    let users = users
+        .iter()
+        .map(|(id, password)| format!("    {id}: {password}\n"))
+        .collect::<String>();
+    format!(
+        r#"listen: 127.0.0.1:{port}
+tls:
+  cert: {SERVER_CERT_PATH}
+  key: {SERVER_KEY_PATH}
+auth:
+  type: userpass
+  userpass:
+{users}masquerade:
+  type: string
+  string:
+    content: hello
+    statusCode: 200
+    headers:
+      content-type: text/plain
+"#
+    )
+}
+
 fn hysteria_client(socks_port: u16, server: SocketAddr) -> String {
+    hysteria_client_with_credential(socks_port, server, PASSWORD)
+}
+
+fn hysteria_client_with_credential(
+    socks_port: u16, server: SocketAddr, credential: &str,
+) -> String {
     format!(
         r#"server: 127.0.0.1:{}
-auth: {PASSWORD}
+auth: "{credential}"
 tls:
   sni: localhost
   insecure: true
@@ -164,6 +230,81 @@ async fn hysteria_client_relays_tcp() {
     instance.stop().await;
     drop(reference);
     echo_task.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires a local hysteria binary"]
+async fn hysteria_clients_authenticate_two_users() {
+    let (echo, echo_task) = tcp_echo().await;
+    let instance = MarmoInstance::start(&marmo_inbound_with_users(&[
+        ("alice", "one"),
+        ("bob", "two"),
+    ]))
+    .await;
+    let address = instance.address();
+
+    let first_port = free_port();
+    let second_port = free_port();
+    let first = spawn_hysteria(
+        &hysteria_client_with_credential(first_port, address, "alice:one"),
+        "client",
+    );
+    let second = spawn_hysteria(
+        &hysteria_client_with_credential(second_port, address, "bob:two"),
+        "client",
+    );
+    let first_socks = SocketAddr::from(([127, 0, 0, 1], first_port));
+    let second_socks = SocketAddr::from(([127, 0, 0, 1], second_port));
+    wait_for_tcp(first_socks).await;
+    wait_for_tcp(second_socks).await;
+
+    let mut client = socks5_connect(first_socks, echo).await;
+    client.write_all(b"first").await.expect("first write");
+    let mut buffer = [0_u8; 5];
+    client.read_exact(&mut buffer).await.expect("first read");
+    assert_eq!(&buffer, b"first");
+
+    let mut client = socks5_connect(second_socks, echo).await;
+    client.write_all(b"second").await.expect("second write");
+    let mut buffer = [0_u8; 6];
+    client.read_exact(&mut buffer).await.expect("second read");
+    assert_eq!(&buffer, b"second");
+
+    instance.stop().await;
+    drop(first);
+    drop(second);
+    echo_task.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires a local hysteria binary"]
+async fn marmo_outbound_authenticates_second_user_to_hysteria() {
+    let (tcp_echo, tcp_task) = tcp_echo().await;
+    let (udp_echo, udp_task) = udp_echo().await;
+    let port = free_port();
+    let reference = spawn_hysteria(
+        &hysteria_server_with_users(port, &[("alice", "one"), ("bob", "two")]),
+        "server",
+    );
+    let server = SocketAddr::from(([127, 0, 0, 1], port));
+    wait_for_quic(server).await;
+    let instance =
+        MarmoInstance::start(&marmo_outbound_with_credential(server, "bob:two", None)).await;
+    let proxy = instance.address();
+
+    let mut client = socks5_connect(proxy, tcp_echo).await;
+    client.write_all(b"second").await.expect("write");
+    let mut buffer = [0_u8; 6];
+    client.read_exact(&mut buffer).await.expect("read");
+    assert_eq!(&buffer, b"second");
+
+    let payload = socks5_udp_echo(proxy, udp_echo, b"multi-user udp").await;
+    assert_eq!(payload, b"multi-user udp");
+
+    instance.stop().await;
+    drop(reference);
+    tcp_task.shutdown().await;
+    udp_task.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

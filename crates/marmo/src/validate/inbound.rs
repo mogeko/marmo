@@ -31,16 +31,26 @@ pub(super) fn validate_inbounds(inbounds: &[RawInbound]) -> Result<(), ConfigErr
         }
 
         validate_sniffing(inbound.sniffing.as_ref(), index)?;
+        if inbound.users.is_some()
+            && !matches!(
+                inbound.protocol,
+                RawInboundProtocol::Tuic | RawInboundProtocol::Hysteria2
+            )
+        {
+            return Err(fail(
+                format!("inbounds[{index}].users"),
+                "only applies to tuic and hysteria2",
+            ));
+        }
         if inbound.protocol != RawInboundProtocol::Tuic
-            && (inbound.users.is_some()
-                || inbound.congestion_control.is_some()
+            && (inbound.congestion_control.is_some()
                 || inbound.udp_relay_mode.is_some()
                 || inbound.auth_timeout_s.is_some()
                 || inbound.heartbeat_s.is_some())
         {
             return Err(fail(
                 format!("inbounds[{index}]"),
-                "users, congestion_control, udp_relay_mode, auth_timeout_s, and heartbeat_s only apply to tuic",
+                "congestion_control, udp_relay_mode, auth_timeout_s, and heartbeat_s only apply to tuic",
             ));
         }
         if inbound.protocol != RawInboundProtocol::Hysteria2
@@ -236,8 +246,15 @@ pub(super) fn validate_tuic_inbound(inbound: &RawInbound, index: usize) -> Resul
         let mut seen = HashSet::with_capacity(users.len());
         for (user_index, user) in users.iter().enumerate() {
             let path = format!("inbounds[{index}].users[{user_index}]");
-            let uuid = Uuid::parse(&user.uuid)
-                .map_err(|_| fail(format!("{path}.uuid"), "invalid UUID"))?;
+            if user.id.is_some() {
+                return Err(fail(format!("{path}.id"), "does not apply to tuic"));
+            }
+            let uuid = user
+                .uuid
+                .as_deref()
+                .ok_or_else(|| fail(format!("{path}.uuid"), "required for tuic"))?;
+            let uuid =
+                Uuid::parse(uuid).map_err(|_| fail(format!("{path}.uuid"), "invalid UUID"))?;
             if user.password.is_empty() {
                 return Err(fail(format!("{path}.password"), "must not be empty"));
             }
@@ -311,17 +328,67 @@ pub(super) fn validate_hysteria2_inbound(
             "hysteria2 does not take method, uuid, transport, fallback, sniffing, or bandwidth",
         ));
     }
-    let password = inbound.password.as_deref().ok_or_else(|| {
-        fail(
-            format!("inbounds[{index}].password"),
-            "required for hysteria2",
-        )
-    })?;
-    if password.is_empty() {
-        return Err(fail(
-            format!("inbounds[{index}].password"),
-            "must not be empty",
-        ));
+    match (inbound.password.as_deref(), inbound.users.as_deref()) {
+        (Some(_), Some(_)) => {
+            return Err(fail(
+                format!("inbounds[{index}].users"),
+                "must not be combined with password",
+            ));
+        }
+        (Some(password), None) => {
+            if password.is_empty() {
+                return Err(fail(
+                    format!("inbounds[{index}].password"),
+                    "must not be empty",
+                ));
+            }
+        }
+        (None, Some(users)) => {
+            if users.is_empty() {
+                return Err(fail(
+                    format!("inbounds[{index}].users"),
+                    "must not be empty",
+                ));
+            }
+            if users.len() > MAX_HYSTERIA2_USERS {
+                return Err(fail(
+                    format!("inbounds[{index}].users"),
+                    format!("must contain at most {MAX_HYSTERIA2_USERS} entries"),
+                ));
+            }
+            let mut seen = HashSet::with_capacity(users.len());
+            for (user_index, user) in users.iter().enumerate() {
+                let path = format!("inbounds[{index}].users[{user_index}]");
+                if user.uuid.is_some() {
+                    return Err(fail(format!("{path}.uuid"), "does not apply to hysteria2"));
+                }
+                let id = user
+                    .id
+                    .as_deref()
+                    .ok_or_else(|| fail(format!("{path}.id"), "required for hysteria2"))?;
+                if id.is_empty() {
+                    return Err(fail(format!("{path}.id"), "must not be empty"));
+                }
+                if !id.is_ascii() {
+                    return Err(fail(format!("{path}.id"), "must be ASCII"));
+                }
+                if id.contains(':') {
+                    return Err(fail(format!("{path}.id"), "must not contain ':'"));
+                }
+                if user.password.is_empty() {
+                    return Err(fail(format!("{path}.password"), "must not be empty"));
+                }
+                if !seen.insert(id.to_ascii_lowercase()) {
+                    return Err(fail(format!("{path}.id"), "duplicate ID"));
+                }
+            }
+        }
+        (None, None) => {
+            return Err(fail(
+                format!("inbounds[{index}].password"),
+                "required for hysteria2 unless users is set",
+            ));
+        }
     }
     let tls = inbound
         .tls
