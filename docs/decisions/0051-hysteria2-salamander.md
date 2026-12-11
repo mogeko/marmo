@@ -282,3 +282,23 @@ P3-20 decision gate is therefore met: P3-10 is more than 10% below the
 reference and below 90% of plain QUIC. P3-20 should establish whether bounded
 GSO/GRO batching narrows the gap; the benchmark is recorded in
 [`docs/protocols/interop.md`](../../protocols/interop.md).
+
+## Amendment 2 (2026-12-11)
+
+The first benchmark in Amendment 1 was built with Cargo's debug profile and is
+superseded; BLAKE2b and the surrounding packet path are not representative
+without optimization. The release-build measurement (64 MiB TCP download,
+macOS arm64, median of three) is:
+
+| Path | Plain (MiB/s) | Salamander (MiB/s) | Ratio |
+| --- | ---: | ---: | ---: |
+| marmo -> marmo | 194.6 | 159.6 | 82% |
+| marmo -> Hysteria 2.14.0 | 175.2 | 144.0 | 82% |
+| Hysteria 2.14.0 -> marmo | 177.8 | 143.4 | 81% |
+| Hysteria 2.14.0 -> Hysteria 2.14.0 | 144.9 | 124.2 | 86% |
+
+P3-10 is about 18% below plain QUIC but above the Hysteria Salamander
+reference. The reference-alignment part of the P3-20 gate passes; P3-20 remains
+a candidate only if bounded GSO/GRO batching can recover at least 5% of the
+remaining plain-path gap. The decision remains at the P3-10 exit review, with
+the release benchmark as the input.

@@ -253,23 +253,24 @@ the marmo client:
 ### Salamander throughput
 
 Benchmarked 2026-12-11 on macOS arm64 over loopback with a 64 MiB TCP
-download, four runs per path and the median of the last three. Values are
-MiB/s; the plain and Salamander paths used the same topology.
+download in a **release build**, four runs per path and the median of the last
+three. Values are MiB/s; the plain and Salamander paths used the same topology.
 
 | Path | Plain | Salamander | Salamander / plain |
 | --- | ---: | ---: | ---: |
-| marmo outbound -> marmo inbound | 62.2 | 28.0 | 45% |
-| marmo outbound -> Hysteria 2.14.0 | 149.1 | 33.3 | 22% |
-| Hysteria 2.14.0 client -> marmo inbound | 60.0 | 27.3 | 46% |
-| Hysteria 2.14.0 -> Hysteria 2.14.0 | 138.7 | 124.3 | 90% |
+| marmo outbound -> marmo inbound | 194.6 | 159.6 | 82% |
+| marmo outbound -> Hysteria 2.14.0 | 175.2 | 144.0 | 82% |
+| Hysteria 2.14.0 client -> marmo inbound | 177.8 | 143.4 | 81% |
+| Hysteria 2.14.0 -> Hysteria 2.14.0 | 144.9 | 124.2 | 86% |
 
-The P3-20 decision gate is met: P3-10 Salamander is more than 10% below the
-Hysteria reference and below 90% of plain QUIC on this platform. The gap is
-consistent with losing GSO/GRO batching plus per-datagram hashing; P3-20
-should establish whether bounded segment-aware batching recovers it. The
-benchmark is the ignored
+P3-10 is roughly 18% below plain QUIC but **above** the Hysteria Salamander
+reference on this platform (144.0 vs 124.2 MiB/s in the mixed direction). The
+reference-alignment part of the P3-20 gate therefore passes; the remaining
+question is whether bounded GSO/GRO batching can recover at least 5% of the
+plain gap. The benchmark is the ignored
 `hysteria2::benchmark_salamander_throughput` test; it is not a CI job and does
-not assert timing.
+not assert timing. A debug-build run of the same test is not representative and
+was discarded.
 
 ## gRPC
 

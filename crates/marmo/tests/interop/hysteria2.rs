@@ -822,8 +822,10 @@ async fn bench_download(proxy: SocketAddr, source: SocketAddr, label: &str) {
     println!("{label:<32} {median:>10.1} MiB/s");
 }
 
+// Run with `cargo test --release ...`; debug-build hashing is not
+// representative of the release path.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "benchmark; requires a local hysteria binary"]
+#[ignore = "benchmark; requires a local hysteria binary and --release"]
 async fn benchmark_salamander_throughput() {
     let (source, source_task) = download_source(BENCH_BYTES).await;
 
