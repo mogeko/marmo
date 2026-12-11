@@ -270,7 +270,10 @@ question is whether bounded GSO/GRO batching can recover at least 5% of the
 plain gap. The benchmark is the ignored
 `hysteria2::benchmark_salamander_throughput` test; it is not a CI job and does
 not assert timing. A debug-build run of the same test is not representative and
-was discarded.
+was discarded. The P3-20 segment-aware candidate is present on the
+`feat/p3-20-salamander-batching` branch; it does not change these macOS numbers
+because `quinn-udp` GSO is available on Linux/Windows, not macOS. Linux
+validation is still pending.
 
 ## gRPC
 

@@ -302,3 +302,14 @@ reference. The reference-alignment part of the P3-20 gate passes; P3-20 remains
 a candidate only if bounded GSO/GRO batching can recover at least 5% of the
 remaining plain-path gap. The decision remains at the P3-10 exit review, with
 the release benchmark as the input.
+
+## Amendment 3 (2026-12-11)
+
+The P3-20 candidate is implemented on `feat/p3-20-salamander-batching`:
+`ObfsSocket` now batches sends up to the inner socket's segment cap (hard
+capped at 64), obfuscates each segment with an independent salt, and handles a
+GRO batch on receive. The release benchmark on macOS is unchanged (about
+159 MiB/s for marmo-to-marmo Salamander) because `quinn-udp` enables GSO only
+on Linux and Windows; macOS cannot exercise the optimization. The P3-20 exit
+criterion remains Linux loopback validation, not a macOS result. P3-20 is not
+closed yet.
