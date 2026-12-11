@@ -5,6 +5,14 @@ API stability; APIs and behavior may change between minor releases.
 
 ## Unreleased
 
+- Add Hysteria2 multi-user authentication (ADR-0049): a Hysteria2 inbound
+  accepts either the existing opaque `password` or a bounded `users` array of
+  up to 1024 `{id, password}` entries. Multi-user clients send `id:password`;
+  IDs are ASCII case-insensitive, duplicates are rejected, passwords zeroize on
+  drop, and failed authentication keeps the masquerade path. **Breaking:**
+  `Inbound::Hysteria2` now carries `auth: Hysteria2Auth` instead of
+  `password`; JSON input remains backward compatible. Reference interop
+  against Hysteria 2.14.0 passed for two users in both directions.
 - Add TUIC multi-user inbound credentials (ADR-0048): a TUIC inbound accepts
   either the legacy `uuid` + `password` pair or a `users` array of up to 1024
   entries. Duplicate UUIDs are rejected, secrets zeroize on drop, and

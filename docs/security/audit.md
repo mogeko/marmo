@@ -96,10 +96,18 @@ auto).
   retain source filtering.
 - **Hysteria2.** Authentication is one HTTP/3 request with a constant-time
   credential comparison; no proxy stream or datagram is accepted before it.
-  The adapter bounds HTTP/3 fields and the static masquerade content/headers.
-  TCP addresses/padding/messages and UDP fragments/sessions are bounded;
-  authenticated direct sessions use the same full-cone policy as TUIC. No
-  library filesystem or reverse-proxy I/O is performed.
+  The inbound accepts one opaque password or a bounded table of at most 1024
+  `{id, password}` entries keyed by ASCII-lowercased ID; duplicate IDs are
+  rejected, secrets zeroize on drop, and unknown IDs, wrong passwords, and
+  malformed `id:password` values all take the same masquerade path. IDs are
+  identifiers, not secrets; the password comparison is constant-time. The
+  table is an immutable build-time snapshot, and the library stores raw shared
+  secrets because the auth string carries the password; a verifier or external
+  auth backend is not implemented (ADR-0049). The adapter bounds HTTP/3 fields
+  and the static masquerade content/headers. TCP addresses/padding/messages
+  and UDP fragments/sessions are bounded; authenticated direct sessions use
+  the same full-cone policy as TUIC. No library filesystem or reverse-proxy I/O
+  is performed.
 - **TUIC/Hysteria2 outbound pools (ADR-0046).** Each outbound holds at most
   four authenticated QUIC connections, each with a 64-session permit budget
   and a 256 in-flight pool budget. Authentication and UDP association/session
@@ -238,6 +246,11 @@ auto).
   secret because the TLS exporter needs the raw password, so the embedder must
   source and store it. The 1024-entry table is a library safety bound, not a
   protocol limit (ADR-0048).
+- Hysteria2 multi-user credentials are also a build-time snapshot and store
+  raw shared secrets; revoking a user requires rebuilding the `Instance`. A
+  password verifier is technically possible because the auth string carries
+  the password, but it is not implemented in P3-11 and remains a separate
+  credential-storage decision (ADR-0049).
 - Side channels were not measured.
 - Direct UDP paths reject replies from destinations they have not sent to, but
   an attacker able to spoof an allowed source IP/port can still inject a reply.
@@ -273,8 +286,9 @@ auto).
 6. Review TUIC authentication, the bounded multi-user credential table,
    gated relay tasks, fragment/association bounds, and the authenticated
    full-cone direct exception; rerun sing-box interop.
-7. Review Hysteria2 HTTP/3 auth/handoff, masquerade bounds, UDP session/fragment
-   bounds, and Brutal policy; rerun Hysteria reference interop.
+7. Review Hysteria2 HTTP/3 auth/handoff, the bounded multi-user table and
+   case-insensitive ID lookup, masquerade bounds, UDP session/fragment bounds,
+   and Brutal policy; rerun Hysteria reference interop.
 8. Review the DNS resolver: explicit upstreams, TLS trust, cache bounds,
    deadline, fallback policy, and the absence of query names in logs.
 9. Run `cargo audit` and `cargo deny --locked check licenses`; record the

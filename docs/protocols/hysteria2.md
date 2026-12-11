@@ -33,6 +33,38 @@ the configured static-string masquerade response, or `404` when none is
 configured. The HTTP/3 state is kept alive while the same QUIC connection
 carries proxy traffic.
 
+## Multi-user
+
+A Hysteria2 inbound accepts either one opaque `password` or a `users` array of
+at most 1024 entries:
+
+```json
+{
+  "users": [
+    { "id": "alice", "password": "…" },
+    { "id": "bob", "password": "…" }
+  ]
+}
+```
+
+- The two forms are mutually exclusive; supplying both or neither is a
+  validation error.
+- Multi-user clients send `id:password` in `Hysteria-Auth`. The server splits
+  at the first `:`, so passwords may contain further colons.
+- IDs are non-empty ASCII, cannot contain `:`, and are matched ASCII
+  case-insensitively. Duplicate IDs after case folding are rejected.
+- An unknown ID, a wrong password, or a missing colon takes the same
+  masquerade path; only a successful match returns `233 HyOK`.
+- The table is an immutable build-time snapshot. marmo does not manage,
+  persist, reload, or expose per-user state; the embedder materializes the
+  array and rebuilds the instance to change it (ADR-0049).
+- The inbound stores the raw shared secret because the auth string carries the
+  password; a password verifier is not implemented. At-rest protection remains
+  the embedder's responsibility.
+
+For a `userpass` server, an outbound sets its opaque `password` field to
+`id:password`; there is no separate outbound user field.
+
 ## TCP
 
 A TCP relay uses one bidirectional QUIC stream:
@@ -122,6 +154,8 @@ content.
 ## Interop
 
 Loopback tests cover HTTP/3 auth success and failure, static masquerade, TCP,
-UDP, and fragmentation. Reference interop is recorded in
+UDP, fragmentation, multi-user credentials (two users on one listener,
+case-insensitive IDs, cross-credential rejection, unknown IDs, and passwords
+containing `:`), and config validation. Reference interop is recorded in
 [`interop.md`](interop.md); the ignored harness is
 `crates/marmo/tests/interop/hysteria2.rs` and is not a CI job.
