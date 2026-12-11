@@ -257,6 +257,7 @@ pub(crate) enum InboundKind {
         udp: bool,
         masquerade: Option<Masquerade>,
         brutal_rate: Arc<AtomicU64>,
+        obfs: Option<crate::config::Obfs>,
     },
     Vless {
         uuid: Arc<Uuid>,
@@ -306,6 +307,7 @@ pub(crate) enum InboundConfig {
         congestion: QuicCongestion,
         udp: bool,
         masquerade: Option<Masquerade>,
+        obfs: Option<crate::config::Obfs>,
     },
     Vless {
         uuid: Arc<Uuid>,
@@ -346,9 +348,11 @@ impl InboundTlsConfig {
 }
 
 impl InboundTlsConfig {
-    pub(crate) fn quic_options(
-        &self, congestion: QuicCongestion, brutal_rate: Option<Arc<std::sync::atomic::AtomicU64>>,
-    ) -> QuicServerOptions<'_> {
+    pub(crate) fn quic_options<'a>(
+        &'a self, congestion: QuicCongestion,
+        brutal_rate: Option<Arc<std::sync::atomic::AtomicU64>>,
+        obfs: Option<marmo_transport::quic::ObfsOptions<'a>>,
+    ) -> QuicServerOptions<'a> {
         QuicServerOptions {
             certificate: &self.certificate,
             private_key: &self.private_key,
@@ -363,6 +367,7 @@ impl InboundTlsConfig {
             handshake_timeout: Some(self.handshake_timeout),
             congestion: Some(congestion),
             brutal_rate,
+            obfs,
         }
     }
 }
@@ -413,6 +418,7 @@ impl InboundConfig {
                 congestion,
                 udp,
                 masquerade,
+                obfs,
             } => InboundKind::Hysteria2 {
                 auth,
                 tls: Arc::new(tls),
@@ -420,6 +426,7 @@ impl InboundConfig {
                 udp,
                 masquerade,
                 brutal_rate: Arc::new(AtomicU64::new(0)),
+                obfs,
             },
             Self::Vless {
                 uuid,
@@ -511,6 +518,7 @@ pub(crate) enum OutboundConfig {
         congestion: QuicCongestion,
         bandwidth: Bandwidth,
         mux: Mux,
+        obfs: Option<crate::config::Obfs>,
     },
     Vless {
         server: Endpoint,
@@ -582,10 +590,11 @@ pub(crate) struct OutboundTlsConfig {
 }
 
 impl OutboundTlsConfig {
-    pub(crate) fn quic_options(
-        &self, idle_timeout: Option<Duration>, congestion: QuicCongestion,
+    pub(crate) fn quic_options<'a>(
+        &'a self, idle_timeout: Option<Duration>, congestion: QuicCongestion,
         brutal_rate: Option<Arc<std::sync::atomic::AtomicU64>>, keep_alive: Option<Duration>,
-    ) -> QuicClientOptions<'_> {
+        obfs: Option<marmo_transport::quic::ObfsOptions<'a>>,
+    ) -> QuicClientOptions<'a> {
         QuicClientOptions {
             server_name: &self.server_name,
             alpn: &self.alpn,
@@ -597,6 +606,7 @@ impl OutboundTlsConfig {
             handshake_timeout: Some(self.handshake_timeout),
             congestion: Some(congestion),
             brutal_rate,
+            obfs,
         }
     }
 }
@@ -676,6 +686,7 @@ impl OutboundSpec {
                 congestion,
                 bandwidth,
                 mux,
+                obfs,
             } => Arc::new(outbound::hysteria2::Hysteria2Outbound {
                 server,
                 password,
@@ -683,6 +694,7 @@ impl OutboundSpec {
                 congestion,
                 bandwidth,
                 mux,
+                obfs,
                 dialer: dialer.clone(),
                 metrics: Arc::clone(metrics),
                 pool: OnceLock::new(),

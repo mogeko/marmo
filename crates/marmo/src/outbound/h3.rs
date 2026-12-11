@@ -184,14 +184,14 @@ impl H3Transport {
         } = config;
         let keep_alive = xmux.and_then(XmuxPolicy::h3_keep_alive);
         let config = pool_config(xmux);
-        let quic = tls.quic_options(None, QuicCongestion::Cubic, None, keep_alive);
+        let quic = tls.quic_options(None, QuicCongestion::Cubic, None, keep_alive, None);
         let endpoint = QuicClientEndpoint::bind_with_limit(
             SocketAddr::from(([0, 0, 0, 0], 0)),
             quic,
             config.max_connections,
         )
         .or_else(|_| {
-            let quic = tls.quic_options(None, QuicCongestion::Cubic, None, keep_alive);
+            let quic = tls.quic_options(None, QuicCongestion::Cubic, None, keep_alive, None);
             QuicClientEndpoint::bind_with_limit(
                 SocketAddr::from(([0_u16; 8], 0)),
                 quic,

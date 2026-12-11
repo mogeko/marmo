@@ -5,12 +5,13 @@ use marmo_proto::shadowsocks::Method as SsMethod;
 use marmo_proto::vless::Uuid;
 
 use super::raw::{
-    RawConfig, RawInbound, RawInboundProtocol, RawInboundUser, RawOutbound, RawOutboundProtocol,
+    RawConfig, RawInbound, RawInboundProtocol, RawInboundUser, RawObfs, RawOutbound,
+    RawOutboundProtocol,
 };
 use super::secret::SecretString;
 use super::{
     Bandwidth, ConfigError, ConfigInner, CongestionControl, HealthCheck, Hysteria2Congestion,
-    InboundTls, Masquerade, Mux, Sniffing, Strategy, StreamNetwork, StreamTransport, Tls,
+    InboundTls, Masquerade, Mux, ObfsKind, Sniffing, Strategy, StreamNetwork, StreamTransport, Tls,
     UdpRelayMode, VmessSecurity,
 };
 use crate::mux::capability::MuxCapability;
@@ -41,6 +42,44 @@ pub enum Hysteria2Auth {
     Password(SecretString),
     /// `id:password` credentials.
     Users(Vec<Hysteria2User>),
+}
+
+/// Hysteria2 packet obfuscation.
+#[derive(Clone, PartialEq)]
+#[non_exhaustive]
+pub enum Obfs {
+    /// Salamander key/salt packet wrapper.
+    Salamander {
+        /// Pre-shared key; redacted and zeroized.
+        password: SecretString,
+    },
+}
+
+impl Obfs {
+    fn from_raw(raw: &RawObfs, path: String) -> Result<Self, ConfigError> {
+        match raw.kind {
+            ObfsKind::Salamander => Ok(Self::Salamander {
+                password: conversion_secret_text(Some(&raw.password), path)?,
+            }),
+        }
+    }
+
+    fn to_raw(&self) -> RawObfs {
+        match self {
+            Self::Salamander { password } => RawObfs {
+                kind: ObfsKind::Salamander,
+                password: password.expose().to_owned(),
+            },
+        }
+    }
+
+    pub(crate) fn transport_options(&self) -> marmo_transport::quic::ObfsOptions<'_> {
+        match self {
+            Self::Salamander { password } => marmo_transport::quic::ObfsOptions::Salamander {
+                password: password.expose().as_bytes(),
+            },
+        }
+    }
 }
 
 /// A validated inbound listener.
@@ -130,6 +169,8 @@ pub enum Inbound {
         udp: bool,
         /// Static HTTP/3 masquerade response.
         masquerade: Option<Masquerade>,
+        /// Optional packet obfuscation.
+        obfs: Option<Obfs>,
     },
     /// VLESS over TLS.
     Vless {
@@ -371,6 +412,11 @@ impl Inbound {
         let tls = raw.tls.clone().ok_or_else(|| {
             conversion_error(format!("inbounds[{index}].tls"), "required for hysteria2")
         })?;
+        let obfs = raw
+            .obfs
+            .as_ref()
+            .map(|obfs| Obfs::from_raw(obfs, format!("inbounds[{index}].obfs.password")))
+            .transpose()?;
         Ok(Self::Hysteria2 {
             tag,
             listen,
@@ -379,6 +425,7 @@ impl Inbound {
             congestion: raw.congestion.unwrap_or_default(),
             udp: raw.udp.unwrap_or(true),
             masquerade: raw.masquerade.clone(),
+            obfs,
         })
     }
 
@@ -420,6 +467,7 @@ impl Inbound {
             bandwidth: None,
             udp: None,
             masquerade: None,
+            obfs: None,
         };
         match self {
             Self::Socks5 { .. } => raw.protocol = RawInboundProtocol::Socks5,
@@ -470,6 +518,7 @@ impl Inbound {
                 congestion,
                 udp,
                 masquerade,
+                obfs,
                 ..
             } => {
                 raw.protocol = RawInboundProtocol::Hysteria2;
@@ -494,6 +543,7 @@ impl Inbound {
                 raw.congestion = Some(*congestion);
                 raw.udp = Some(*udp);
                 raw.masquerade = masquerade.clone();
+                raw.obfs = obfs.as_ref().map(Obfs::to_raw);
             }
             Self::Vless {
                 uuid,
@@ -610,6 +660,8 @@ pub enum Outbound {
         bandwidth: Bandwidth,
         /// Connection pooling.
         mux: Mux,
+        /// Optional packet obfuscation.
+        obfs: Option<Obfs>,
     },
     /// VLESS.
     Vless {
@@ -715,6 +767,11 @@ impl Outbound {
                 congestion: raw.congestion.unwrap_or_default(),
                 bandwidth: raw.bandwidth.unwrap_or_default(),
                 mux: crate::validate::resolve_quic_mux(raw.mux, index)?,
+                obfs: raw
+                    .obfs
+                    .as_ref()
+                    .map(|obfs| Obfs::from_raw(obfs, format!("outbounds[{index}].obfs.password")))
+                    .transpose()?,
             }),
             RawOutboundProtocol::Tuic => Ok(Self::Tuic {
                 tag: raw.tag.clone(),
@@ -815,6 +872,7 @@ impl Outbound {
                 congestion,
                 bandwidth,
                 mux,
+                obfs,
             } => {
                 let mut raw = Self::server_raw(tag, RawOutboundProtocol::Hysteria2, server);
                 raw.password = Some(password.expose().to_owned());
@@ -822,6 +880,7 @@ impl Outbound {
                 raw.congestion = Some(*congestion);
                 raw.bandwidth = Some(*bandwidth);
                 raw.mux = Some(*mux);
+                raw.obfs = obfs.as_ref().map(Obfs::to_raw);
                 raw
             }
             Self::Tuic {
@@ -923,6 +982,7 @@ impl Outbound {
             bandwidth: None,
             udp: None,
             masquerade: None,
+            obfs: None,
         }
     }
 

@@ -57,11 +57,12 @@ pub(super) fn validate_inbounds(inbounds: &[RawInbound]) -> Result<(), ConfigErr
             && (inbound.congestion.is_some()
                 || inbound.bandwidth.is_some()
                 || inbound.udp.is_some()
-                || inbound.masquerade.is_some())
+                || inbound.masquerade.is_some()
+                || inbound.obfs.is_some())
         {
             return Err(fail(
                 format!("inbounds[{index}]"),
-                "congestion, bandwidth, udp, and masquerade only apply to hysteria2",
+                "congestion, bandwidth, udp, masquerade, and obfs only apply to hysteria2",
             ));
         }
 
@@ -400,6 +401,7 @@ pub(super) fn validate_hysteria2_inbound(
     if let Some(masquerade) = inbound.masquerade.as_ref() {
         validate_masquerade(masquerade, &format!("inbounds[{index}].masquerade"))?;
     }
+    validate_obfs(inbound.obfs.as_ref(), index, "inbounds")?;
     Ok(())
 }
 
@@ -415,6 +417,19 @@ pub(super) fn validate_hysteria2_alpn(
             format!("{base}.alpn"),
             "hysteria2 requires 1..8 ALPN protocols",
         ));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_obfs(
+    obfs: Option<&RawObfs>, index: usize, direction: &str,
+) -> Result<(), ConfigError> {
+    let Some(obfs) = obfs else {
+        return Ok(());
+    };
+    let path = format!("{direction}[{index}].obfs.password");
+    if !(4..=1024).contains(&obfs.password.len()) {
+        return Err(fail(path, "must be between 4 and 1024 bytes"));
     }
     Ok(())
 }

@@ -17,6 +17,7 @@ use tokio::time::timeout;
 const SERVER_CERT: &str = include_str!("../../marmo-transport/tests/fixtures/tls/server.pem");
 const SERVER_KEY: &str = include_str!("../../marmo-transport/tests/fixtures/tls/server.key");
 const PASSWORD: &str = "hy2-secret";
+const OBFS_PASSWORD: &str = "obfs-secret";
 
 static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -25,32 +26,38 @@ async fn server() -> (SocketAddr, MarmoInstance) {
 }
 
 async fn server_with_udp(udp: bool) -> (SocketAddr, MarmoInstance) {
-    server_with(udp, "bbr").await
+    server_with(udp, "bbr", None).await
 }
 
-async fn server_with(udp: bool, congestion: &str) -> (SocketAddr, MarmoInstance) {
+async fn server_with(
+    udp: bool, congestion: &str, obfs: Option<&str>,
+) -> (SocketAddr, MarmoInstance) {
+    let mut inbound = json!({
+        "tag": "hy2-in",
+        "protocol": "hysteria2",
+        "listen": "127.0.0.1:0",
+        "password": PASSWORD,
+        "congestion": congestion,
+        "udp": udp,
+        "masquerade": {
+            "type": "string",
+            "content": "hello",
+            "status_code": 200,
+            "headers": { "content-type": "text/plain" }
+        },
+        "tls": {
+            "certificate": SERVER_CERT,
+            "private_key": SERVER_KEY,
+            "alpn": ["h3"]
+        }
+    });
+    if let Some(password) = obfs {
+        inbound["obfs"] = json!({ "type": "salamander", "password": password });
+    }
     let instance = MarmoInstance::start_udp(
         &json!({
             "limits": { "max_connections": 16, "handshake_timeout_s": 10, "idle_timeout_s": 10 },
-            "inbounds": [{
-                "tag": "hy2-in",
-                "protocol": "hysteria2",
-                "listen": "127.0.0.1:0",
-                "password": PASSWORD,
-                "congestion": congestion,
-                "udp": udp,
-                "masquerade": {
-                    "type": "string",
-                    "content": "hello",
-                    "status_code": 200,
-                    "headers": { "content-type": "text/plain" }
-                },
-                "tls": {
-                    "certificate": SERVER_CERT,
-                    "private_key": SERVER_KEY,
-                    "alpn": ["h3"]
-                }
-            }],
+            "inbounds": [inbound],
             "route": { "final": "direct" }
         })
         .to_string(),
@@ -101,12 +108,12 @@ async fn client_with_mux(server: SocketAddr, mux: Option<&str>) -> (SocketAddr, 
 async fn client_with_credential(
     server: SocketAddr, credential: &str, mux: Option<&str>,
 ) -> (SocketAddr, MarmoInstance) {
-    client_with_options(server, credential, mux, "bbr", 0, 0).await
+    client_with_options(server, credential, mux, "bbr", 0, 0, None).await
 }
 
 async fn client_with_options(
     server: SocketAddr, credential: &str, mux: Option<&str>, congestion: &str, up_bps: u64,
-    down_bps: u64,
+    down_bps: u64, obfs: Option<&str>,
 ) -> (SocketAddr, MarmoInstance) {
     let mut outbound = json!({
         "tag": "hy2",
@@ -119,6 +126,9 @@ async fn client_with_options(
     });
     if let Some(mode) = mux {
         outbound["mux"] = json!({ "mode": mode });
+    }
+    if let Some(password) = obfs {
+        outbound["obfs"] = json!({ "type": "salamander", "password": password });
     }
     let instance = MarmoInstance::start(
         &json!({
@@ -151,6 +161,7 @@ async fn auth_client(server: SocketAddr) -> (QuicClientEndpoint, QuicConnection)
             handshake_timeout: None,
             congestion: None,
             brutal_rate: None,
+            obfs: None,
             keep_alive: None,
         },
     )
@@ -342,7 +353,7 @@ async fn relays_tcp_with_brutal_bandwidth() {
         stream.write_all(&buffer).await.expect("write");
     });
 
-    let (server_address, server_instance) = server_with(true, "brutal").await;
+    let (server_address, server_instance) = server_with(true, "brutal", None).await;
     let (client_address, client_instance) = client_with_options(
         server_address,
         PASSWORD,
@@ -350,6 +361,7 @@ async fn relays_tcp_with_brutal_bandwidth() {
         "brutal",
         1_000_000,
         1_000_000,
+        None,
     )
     .await;
     let mut stream = socks5_connect(client_address, echo_address).await;
@@ -361,6 +373,54 @@ async fn relays_tcp_with_brutal_bandwidth() {
     client_instance.stop().await;
     server_instance.stop().await;
     echo_task.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relays_tcp_and_udp_with_salamander() {
+    let _guard = TEST_LOCK.lock().await;
+    let echo = TcpListener::bind(("127.0.0.1", 0)).await.expect("echo");
+    let echo_address = echo.local_addr().expect("address");
+    let echo_task = TestTask::spawn("echo", async move {
+        let (mut stream, _) = echo.accept().await.expect("accept");
+        let mut buffer = [0_u8; 1024];
+        loop {
+            match stream.read(&mut buffer).await {
+                Ok(0) | Err(_) => break,
+                Ok(read) => {
+                    if stream.write_all(&buffer[..read]).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let (udp_echo, udp_task) = udp_echo().await;
+
+    let (server_address, server_instance) = server_with(true, "bbr", Some(OBFS_PASSWORD)).await;
+    let (client_address, client_instance) = client_with_options(
+        server_address,
+        PASSWORD,
+        None,
+        "bbr",
+        0,
+        0,
+        Some(OBFS_PASSWORD),
+    )
+    .await;
+    let mut stream = socks5_connect(client_address, echo_address).await;
+    stream.write_all(b"obfs tcp").await.expect("write");
+    let mut buffer = [0_u8; 8];
+    stream.read_exact(&mut buffer).await.expect("read");
+    assert_eq!(&buffer, b"obfs tcp");
+    drop(stream);
+
+    let payload = socks5_udp_echo(client_address, udp_echo, b"obfs udp").await;
+    assert_eq!(payload, b"obfs udp");
+
+    client_instance.stop().await;
+    server_instance.stop().await;
+    echo_task.shutdown().await;
+    udp_task.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

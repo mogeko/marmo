@@ -111,6 +111,7 @@ fn builder_accepts_hysteria2_multi_user() {
             congestion: Hysteria2Congestion::Bbr,
             udp: true,
             masquerade: None,
+            obfs: None,
         })
         .outbound(Outbound::Direct {
             tag: "direct".into(),

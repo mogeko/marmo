@@ -546,6 +546,15 @@ pub enum MasqueradeKind {
     String,
 }
 
+/// Hysteria2 packet obfuscation kind.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObfsKind {
+    /// Salamander key/salt packet wrapper.
+    #[default]
+    Salamander,
+}
+
 /// TUIC UDP carriage mode.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]

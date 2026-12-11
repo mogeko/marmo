@@ -391,6 +391,7 @@ fn validates_hysteria2() {
             "tag":"hy","protocol":"hysteria2","listen":"127.0.0.1:443",
             "password":"secret","congestion":"brutal","udp":true,
             "masquerade":{"type":"string","content":"hello","status_code":200},
+            "obfs":{"type":"salamander","password":"obfs-secret"},
             "tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----","alpn":["h3"]}
         }]}"#;
     assert!(parse(good_inbound).is_ok());
@@ -410,9 +411,23 @@ fn validates_hysteria2() {
     let good_outbound = r#"{"outbounds":[{
             "tag":"hy","protocol":"hysteria2","server":"proxy.example:443","password":"secret",
             "congestion":"bbr","bandwidth":{"up_bps":1000,"down_bps":2000},
+            "obfs":{"type":"salamander","password":"obfs-secret"},
             "tls":{"alpn":["h3"]}
         }]}"#;
     assert!(parse(good_outbound).is_ok());
+
+    let short_obfs = r#"{"inbounds":[{
+            "tag":"hy","protocol":"hysteria2","listen":"127.0.0.1:443","password":"secret",
+            "obfs":{"type":"salamander","password":"abc"},
+            "tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"}
+        }]}"#;
+    assert_path(error(short_obfs), "inbounds[0].obfs.password");
+
+    let obfs_on_socks = r#"{"inbounds":[{
+            "tag":"socks","protocol":"socks5","listen":"127.0.0.1:1080",
+            "obfs":{"type":"salamander","password":"obfs-secret"}
+        }]}"#;
+    assert_path(error(obfs_on_socks), "inbounds[0]");
 
     let pooled_outbound = r#"{"outbounds":[{
             "tag":"hy","protocol":"hysteria2","server":"proxy.example:443","password":"secret",

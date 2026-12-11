@@ -15,16 +15,18 @@ mod schema;
 mod secret;
 mod typed;
 
-pub(crate) use raw::{RawConfig, RawInbound, RawInboundProtocol, RawOutbound, RawOutboundProtocol};
+pub(crate) use raw::{
+    RawConfig, RawInbound, RawInboundProtocol, RawObfs, RawOutbound, RawOutboundProtocol,
+};
 pub(crate) use schema::XmuxPolicy;
 pub use schema::{
     Bandwidth, ClientAuth, CongestionControl, Dns, DnsProtocol, DnsServer, DnsTls, HealthCheck,
     Hysteria2Congestion, InboundTls, Limits, Masquerade, MasqueradeKind, Mux, MuxMode, MuxUdp,
-    Process, Route, Rule, SniffProtocol, Sniffing, Strategy, StreamNetwork, StreamTransport, Tls,
-    UdpRelayMode, VmessSecurity, XhttpMode, Xmux, XmuxRange,
+    ObfsKind, Process, Route, Rule, SniffProtocol, Sniffing, Strategy, StreamNetwork,
+    StreamTransport, Tls, UdpRelayMode, VmessSecurity, XhttpMode, Xmux, XmuxRange,
 };
 pub use secret::SecretString;
-pub use typed::{Hysteria2Auth, Hysteria2User, Inbound, Outbound, TuicUser};
+pub use typed::{Hysteria2Auth, Hysteria2User, Inbound, Obfs, Outbound, TuicUser};
 
 /// Upper bound for a configuration document (4 MiB).
 pub const MAX_CONFIG_BYTES: usize = 4 * 1024 * 1024;
