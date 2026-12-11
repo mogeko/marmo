@@ -14,6 +14,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const PASSWORD: &str = "hysteria2-interop-secret";
 
 fn marmo_inbound() -> String {
+    marmo_inbound_with_congestion("bbr")
+}
+
+fn marmo_inbound_with_congestion(congestion: &str) -> String {
     format!(
         r#"{{
           "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
@@ -22,7 +26,7 @@ fn marmo_inbound() -> String {
             "protocol": "hysteria2",
             "listen": "127.0.0.1:0",
             "password": "{PASSWORD}",
-            "congestion": "bbr",
+            "congestion": "{congestion}",
             "udp": true,
             "tls": {{
               "certificate": {},
@@ -102,6 +106,27 @@ fn marmo_outbound_with_credential(
     )
 }
 
+fn marmo_outbound_brutal(server: SocketAddr) -> String {
+    format!(
+        r#"{{
+          "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
+          "inbounds": [
+            {{ "tag": "socks", "protocol": "socks5", "listen": "127.0.0.1:0" }}
+          ],
+          "outbounds": [{{
+            "tag": "hy2",
+            "protocol": "hysteria2",
+            "server": "{server}",
+            "password": "{PASSWORD}",
+            "congestion": "brutal",
+            "bandwidth": {{ "up_bps": 1000000, "down_bps": 1000000 }},
+            "tls": {{ "sni": "localhost", "insecure": true, "alpn": ["h3"] }}
+          }}],
+          "route": {{ "final": "hy2" }}
+        }}"#
+    )
+}
+
 fn hysteria_server(port: u16) -> String {
     format!(
         r#"listen: 127.0.0.1:{port}
@@ -163,6 +188,46 @@ socks5:
   listen: 127.0.0.1:{socks_port}
 "#,
         server.port()
+    )
+}
+
+fn hysteria_client_with_bandwidth(
+    socks_port: u16, server: SocketAddr, credential: &str, bandwidth: &str,
+) -> String {
+    format!(
+        r#"server: 127.0.0.1:{}
+auth: "{credential}"
+bandwidth:
+  up: {bandwidth}
+  down: {bandwidth}
+tls:
+  sni: localhost
+  insecure: true
+socks5:
+  listen: 127.0.0.1:{socks_port}
+"#,
+        server.port()
+    )
+}
+
+fn hysteria_server_ignore_bandwidth(port: u16) -> String {
+    format!(
+        r#"listen: 127.0.0.1:{port}
+ignoreClientBandwidth: true
+tls:
+  cert: {SERVER_CERT_PATH}
+  key: {SERVER_KEY_PATH}
+auth:
+  type: password
+  password: {PASSWORD}
+masquerade:
+  type: string
+  string:
+    content: hello
+    statusCode: 200
+    headers:
+      content-type: text/plain
+"#
     )
 }
 
@@ -431,6 +496,85 @@ async fn marmo_outbound_relays_fragmented_udp_to_hysteria() {
     let payload = vec![0xc3_u8; 3000];
     let echoed = socks5_udp_echo(proxy, echo, &payload).await;
     assert_eq!(echoed, payload);
+
+    instance.stop().await;
+    drop(reference);
+    echo_task.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires a local hysteria binary"]
+async fn marmo_outbound_brutal_relays_tcp_and_udp_to_hysteria() {
+    let (tcp_echo, tcp_task) = tcp_echo().await;
+    let (udp_echo, udp_task) = udp_echo().await;
+    let port = free_port();
+    let reference = spawn_hysteria(&hysteria_server(port), "server");
+    let server = SocketAddr::from(([127, 0, 0, 1], port));
+    wait_for_quic(server).await;
+    let instance = MarmoInstance::start(&marmo_outbound_brutal(server)).await;
+    let proxy = instance.address();
+
+    let mut client = socks5_connect(proxy, tcp_echo).await;
+    client.write_all(b"brutal tcp").await.expect("write");
+    let mut buffer = [0_u8; 10];
+    client.read_exact(&mut buffer).await.expect("read");
+    assert_eq!(&buffer, b"brutal tcp");
+
+    let payload = socks5_udp_echo(proxy, udp_echo, b"brutal udp").await;
+    assert_eq!(payload, b"brutal udp");
+
+    instance.stop().await;
+    drop(reference);
+    tcp_task.shutdown().await;
+    udp_task.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires a local hysteria binary"]
+async fn hysteria_client_brutal_relays_tcp_and_udp() {
+    let (tcp_echo, tcp_task) = tcp_echo().await;
+    let (udp_echo, udp_task) = udp_echo().await;
+    let instance = MarmoInstance::start(&marmo_inbound_with_congestion("brutal")).await;
+    let address = instance.address();
+    let socks_port = free_port();
+    let reference = spawn_hysteria(
+        &hysteria_client_with_bandwidth(socks_port, address, PASSWORD, "8 mbps"),
+        "client",
+    );
+    let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
+    wait_for_tcp(socks).await;
+
+    let mut client = socks5_connect(socks, tcp_echo).await;
+    client.write_all(b"brutal tcp").await.expect("write");
+    let mut buffer = [0_u8; 10];
+    client.read_exact(&mut buffer).await.expect("read");
+    assert_eq!(&buffer, b"brutal tcp");
+
+    let payload = socks5_udp_echo(socks, udp_echo, b"brutal udp").await;
+    assert_eq!(payload, b"brutal udp");
+
+    instance.stop().await;
+    drop(reference);
+    tcp_task.shutdown().await;
+    udp_task.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires a local hysteria binary"]
+async fn marmo_outbound_brutal_handles_hysteria_auto() {
+    let (echo, echo_task) = tcp_echo().await;
+    let port = free_port();
+    let reference = spawn_hysteria(&hysteria_server_ignore_bandwidth(port), "server");
+    let server = SocketAddr::from(([127, 0, 0, 1], port));
+    wait_for_quic(server).await;
+    let instance = MarmoInstance::start(&marmo_outbound_brutal(server)).await;
+    let proxy = instance.address();
+
+    let mut client = socks5_connect(proxy, echo).await;
+    client.write_all(b"auto tcp").await.expect("write");
+    let mut buffer = [0_u8; 8];
+    client.read_exact(&mut buffer).await.expect("read");
+    assert_eq!(&buffer, b"auto tcp");
 
     instance.stop().await;
     drop(reference);

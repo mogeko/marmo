@@ -13,7 +13,9 @@ API stability; APIs and behavior may change between minor releases.
   The inbound answers `hysteria-cc-rx: 0` instead of `auto`. The `quinn` pacer
   token-bucket shape remains approximate; exact pacer parity waits for an
   upstream hook. The rate handle remains endpoint-wide (ADR-0046), so a
-  multi-client inbound shares the most recent positive rate.
+  multi-client inbound shares the most recent positive rate. Reference interop
+  against Hysteria 2.14.0 passed for Brutal TCP/UDP, the `auto` fallback, and
+  the existing BBR/multi-user/pool cases.
 - Add Hysteria2 multi-user authentication (ADR-0049): a Hysteria2 inbound
   accepts either the existing opaque `password` or a bounded `users` array of
   up to 1024 `{id, password}` entries. Multi-user clients send `id:password`;
