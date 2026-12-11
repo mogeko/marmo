@@ -580,7 +580,9 @@ mod tests {
     #[test]
     fn selects_the_client_rate_from_cc_rx() {
         assert_eq!(select_brutal_rate(None, 10), 10);
+        assert_eq!(select_brutal_rate(None, 0), 0);
         assert_eq!(select_brutal_rate(Some("auto"), 10), 0);
+        assert_eq!(select_brutal_rate(Some("auto"), 0), 0);
         assert_eq!(select_brutal_rate(Some("AUTO"), 10), 0);
         assert_eq!(select_brutal_rate(Some("0"), 10), 10);
         assert_eq!(select_brutal_rate(Some("0"), 0), 0);
