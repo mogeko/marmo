@@ -3,8 +3,9 @@
 - Source: [`HyNetworks/hysteria/PROTOCOL.md`](https://github.com/HyNetworks/hysteria/blob/master/PROTOCOL.md),
   Hysteria 2.0.0 / protocol v4, consulted 2026-12-01.
 - Transport: QUIC (RFC 9000) with the unreliable datagram extension.
-- Scope: Hysteria2 only. Hysteria1, Salamander, port hopping, ACLs, sniffing,
-  and an in-library file/reverse-proxy masquerade are not part of P3-4.
+- Scope: Hysteria2 only. Hysteria1, port hopping, ACLs, and sniffing are out of
+  scope. Salamander is P3-10 (ADR-0051); an in-library file/reverse-proxy
+  masquerade remains out of scope for P3-4.
 
 ## Authentication
 
@@ -116,6 +117,35 @@ full packet when `in_flight + bytes >= window`. This matches the reference
 throughput envelope, not its token-bucket shape; exact pacer parity waits for
 an upstream `quinn` hook (ADR-0050). The rate handle is endpoint-wide
 (ADR-0046).
+
+## Salamander
+
+P3-10 adds the optional Salamander UDP wrapper (ADR-0051). It is disabled by
+default; enabling it requires the same pre-shared key on both peers:
+
+```json
+"obfs": {
+  "type": "salamander",
+  "password": "…"
+}
+```
+
+Each QUIC UDP datagram is sent as:
+
+```text
+[8-byte random salt][payload XOR BLAKE2b-256(PSK || salt)]
+```
+
+The key is 32 bytes and repeats over the payload. Packets of 8 bytes or fewer
+are invalid and are dropped. The password is 4–1024 raw bytes and is zeroized
+on drop. This is obfuscation, not encryption or authentication: TLS remains
+the confidentiality and identity boundary, and a wrong PSK simply fails the
+QUIC handshake.
+
+Salamander adds 8 bytes per datagram. marmo advertises a 1464-byte QUIC UDP
+payload and accepts a 1472-byte wire datagram; `quinn` GSO/GRO is disabled in
+P3-10, matching Hysteria's single-datagram obfuscation path. Bounded
+segment-aware batching is the conditional P3-20 follow-up.
 
 ## Bounds
 

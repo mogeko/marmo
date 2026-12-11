@@ -58,8 +58,8 @@ cargo test -p marmo --test interop vless:: -- --ignored --nocapture
 cargo test -p marmo --test interop vmess:: -- --ignored --nocapture
 ```
 
-Harness reruns on 2026-12-11 used Hysteria 2.14.0 for Hysteria2 multi-user and
-Brutal/CC-RX parity.
+Harness reruns on 2026-12-11 used Hysteria 2.14.0 for Hysteria2 multi-user,
+Brutal/CC-RX parity, and Salamander obfuscation.
 Harness reruns on 2026-12-10 used sing-box 1.14.7 for TUIC multi-user.
 Harness reruns on 2026-12-05 used sing-box 1.14.7, Hysteria 2.14.0,
 shadowsocks-rust 1.25.0, Xray-core 26.11.9, curl 8.7.1, V2Ray 5.53.0, and
@@ -95,7 +95,7 @@ CONNECT, and SOCKS5 CONNECT.
 | VMess | Xray-core | 26.11.9 | both | TCP, TLS + WebSocket | yes | yes | yes | pass |
 | Mux.Cool | Xray-core | 26.11.9 | both | carried by VLESS and VMess | yes | yes | yes | pass |
 | TUIC v5 | sing-box | 1.14.7 | both | QUIC + TLS, native/quic UDP, multi-user | yes | yes | outbound pool | pass |
-| Hysteria2 | Hysteria | 2.14.0 | both | HTTP/3 auth, QUIC datagrams, multi-user, Brutal/CC-RX | yes | yes | outbound pool | pass |
+| Hysteria2 | Hysteria | 2.14.0 | both | HTTP/3 auth, QUIC datagrams, multi-user, Brutal/CC-RX, Salamander | yes | yes | outbound pool | pass |
 
 ## HTTP/1 and SOCKS5
 
@@ -234,12 +234,43 @@ the marmo client:
     fallback instead of a zero rate;
   - all 12 Hysteria2 interop tests passed, including the nine pre-existing
     BBR, multi-user, pool, and UDP cases.
+- Checked 2026-12-11 for Salamander (ADR-0051):
+  - an official Hysteria 2.14.0 server with `obfs.type: salamander` and a
+    marmo Brutal-free outbound with the flat `obfs` object relayed TCP and UDP;
+  - an official Hysteria client with Salamander connected to a marmo inbound
+    with the matching `obfs` object and relayed TCP and UDP;
+  - all 14 Hysteria2 interop tests passed, including the 12 pre-existing
+    Brutal, BBR, multi-user, pool, and UDP cases and the two Salamander cases;
+  - the obfuscated path stayed on single-datagram GSO/GRO, matching the
+    reference wrapper.
 - The reference binary and its configuration were temporary and are not
   committed.
 - Half-close was not part of this SOCKS5 matrix: a reference-to-reference
   control (sing-box or Hysteria client to its own server) also closed the whole
   connection on the client FIN. Half-close is covered by the marmo loopback
   tests instead.
+
+### Salamander throughput
+
+Benchmarked 2026-12-11 on macOS arm64 over loopback with a 64 MiB TCP
+download in a **release build**, four runs per path and the median of the last
+three. Values are MiB/s; the plain and Salamander paths used the same topology.
+
+| Path | Plain | Salamander | Salamander / plain |
+| --- | ---: | ---: | ---: |
+| marmo outbound -> marmo inbound | 194.6 | 159.6 | 82% |
+| marmo outbound -> Hysteria 2.14.0 | 175.2 | 144.0 | 82% |
+| Hysteria 2.14.0 client -> marmo inbound | 177.8 | 143.4 | 81% |
+| Hysteria 2.14.0 -> Hysteria 2.14.0 | 144.9 | 124.2 | 86% |
+
+P3-10 is roughly 18% below plain QUIC but **above** the Hysteria Salamander
+reference on this platform (144.0 vs 124.2 MiB/s in the mixed direction). The
+reference-alignment part of the P3-20 gate therefore passes; the remaining
+question is whether bounded GSO/GRO batching can recover at least 5% of the
+plain gap. The benchmark is the ignored
+`hysteria2::benchmark_salamander_throughput` test; it is not a CI job and does
+not assert timing. A debug-build run of the same test is not representative and
+was discarded.
 
 ## gRPC
 

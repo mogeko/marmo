@@ -5,6 +5,16 @@ API stability; APIs and behavior may change between minor releases.
 
 ## Unreleased
 
+- Add Hysteria2 Salamander obfuscation (ADR-0051, P3-10): an optional `obfs`
+  object with `type: "salamander"` and a 4–1024-byte pre-shared key wraps every
+  QUIC UDP datagram as `[8-byte salt][BLAKE2b-256(PSK || salt) XOR payload]`.
+  The QUIC-visible payload is reduced to 1464 bytes, the endpoint keeps bounded
+  64 KiB send/receive buffers, and GSO/GRO is single-segment in P3-10. The
+  typed Hysteria2 inbound/outbound variants and `Quic*Options` gain breaking
+  `obfs` fields; JSON remains backward compatible with schema revision 3.
+  Reference interop against Hysteria 2.14.0 passed for Salamander TCP and UDP
+  in both directions. Bounded GSO/GRO batching is the conditional P3-20
+  follow-up.
 - Add Hysteria2 Brutal pacing parity (ADR-0050): the controller now uses an
   ACK-delay-compensated 1×–2× BDP window, five-slot ackRate loss compensation,
   and a BBR fallback when the rate is `0`. `Hysteria-CC-RX` selection follows

@@ -22,7 +22,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{Bandwidth, Mux, MuxMode, SecretString};
+use crate::config::{Bandwidth, Mux, MuxMode, Obfs, SecretString};
 use crate::direct::Dialer;
 use crate::hysteria2::read_tcp_response;
 use crate::metrics::{MetricEvent, Metrics};
@@ -46,6 +46,7 @@ pub(crate) struct Hysteria2Outbound {
     pub(crate) congestion: marmo_transport::quic::QuicCongestion,
     pub(crate) bandwidth: Bandwidth,
     pub(crate) mux: Mux,
+    pub(crate) obfs: Option<Obfs>,
     pub(crate) dialer: Dialer,
     pub(crate) metrics: Arc<Metrics>,
     pub(crate) pool: OnceLock<Arc<Hysteria2Pool>>,
@@ -83,14 +84,22 @@ impl Outbound for Hysteria2Outbound {
             return Vec::new();
         }
         let rate = Arc::new(AtomicU64::new(self.bandwidth.up_bps));
-        let options = self
-            .tls
-            .quic_options(None, self.congestion, Some(Arc::clone(&rate)), None);
+        let options = self.tls.quic_options(
+            None,
+            self.congestion,
+            Some(Arc::clone(&rate)),
+            None,
+            self.obfs.as_ref().map(Obfs::transport_options),
+        );
         let endpoint = QuicClientEndpoint::bind(SocketAddr::from(([0_u16; 8], 0)), options)
             .or_else(|_| {
-                let options =
-                    self.tls
-                        .quic_options(None, self.congestion, Some(Arc::clone(&rate)), None);
+                let options = self.tls.quic_options(
+                    None,
+                    self.congestion,
+                    Some(Arc::clone(&rate)),
+                    None,
+                    self.obfs.as_ref().map(Obfs::transport_options),
+                );
                 QuicClientEndpoint::bind(SocketAddr::from(([0, 0, 0, 0], 0)), options)
             });
         let Ok(endpoint) = endpoint else {

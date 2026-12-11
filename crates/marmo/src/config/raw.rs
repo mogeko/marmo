@@ -5,8 +5,8 @@ use zeroize::Zeroize;
 
 use super::{
     Bandwidth, ConfigError, CongestionControl, Dns, HealthCheck, Hysteria2Congestion, InboundTls,
-    Limits, MAX_CONFIG_BYTES, Masquerade, Mux, Process, Route, Sniffing, Strategy, StreamTransport,
-    Tls, UdpRelayMode, VmessSecurity,
+    Limits, MAX_CONFIG_BYTES, Masquerade, Mux, ObfsKind, Process, Route, Sniffing, Strategy,
+    StreamTransport, Tls, UdpRelayMode, VmessSecurity,
 };
 
 /// The strict JSON document.
@@ -92,6 +92,9 @@ pub(crate) struct RawInbound {
     /// Hysteria2 static masquerade response.
     #[serde(default)]
     pub masquerade: Option<Masquerade>,
+    /// Hysteria2 packet obfuscation.
+    #[serde(default)]
+    pub obfs: Option<RawObfs>,
 }
 
 impl Drop for RawInbound {
@@ -127,6 +130,23 @@ impl Drop for RawInboundUser {
         if let Some(id) = self.id.as_mut() {
             id.zeroize();
         }
+        self.password.zeroize();
+    }
+}
+
+/// Hysteria2 packet obfuscation configuration.
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawObfs {
+    /// Obfuscation kind.
+    #[serde(rename = "type")]
+    pub(crate) kind: ObfsKind,
+    /// Pre-shared key; zeroized on drop.
+    pub(crate) password: String,
+}
+
+impl Drop for RawObfs {
+    fn drop(&mut self) {
         self.password.zeroize();
     }
 }
@@ -218,6 +238,9 @@ pub(crate) struct RawOutbound {
     /// Hysteria2 static masquerade response.
     #[serde(default)]
     pub masquerade: Option<Masquerade>,
+    /// Hysteria2 packet obfuscation.
+    #[serde(default)]
+    pub obfs: Option<RawObfs>,
 }
 
 impl Drop for RawOutbound {

@@ -1,20 +1,22 @@
 //! QUIC client and server endpoints (ADR-0035).
 
+use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
-use quinn::{ClientConfig, Endpoint, ServerConfig, VarInt};
+use quinn::{AsyncUdpSocket, ClientConfig, Endpoint, EndpointConfig, ServerConfig, VarInt};
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
 use super::connection::QuicConnection;
+use super::obfs::{MAX_QUIC_PAYLOAD, ObfsSocket};
 use super::{
     DEFAULT_HANDSHAKE_TIMEOUT, INCOMING_BUFFER, INCOMING_BUFFER_TOTAL, MAX_QUIC_CONNECTIONS,
-    MAX_QUIC_CONNECTIONS_LIMIT, MAX_QUIC_INCOMING, QuicClientOptions, QuicCongestion, QuicError,
-    QuicServerOptions, transport_config, validate_alpn, verify_alpn,
+    MAX_QUIC_CONNECTIONS_LIMIT, MAX_QUIC_INCOMING, ObfsOptions, QuicClientOptions, QuicCongestion,
+    QuicError, QuicServerOptions, transport_config, validate_alpn, verify_alpn,
 };
 use crate::tls::{self, TlsClientOptions, TlsServerOptions};
 
@@ -83,7 +85,7 @@ impl QuicClientEndpoint {
             brutal.clone(),
         )?);
 
-        let mut endpoint = Endpoint::client(local).map_err(QuicError::Bind)?;
+        let mut endpoint = build_client_endpoint(local, options.obfs)?;
         endpoint.set_default_client_config(config);
         Ok(Self {
             inner: Arc::new(EndpointInner { endpoint }),
@@ -198,7 +200,7 @@ impl QuicServerEndpoint {
             .incoming_buffer_size(INCOMING_BUFFER)
             .incoming_buffer_size_total(INCOMING_BUFFER_TOTAL);
 
-        let endpoint = Endpoint::server(config, local).map_err(QuicError::Bind)?;
+        let endpoint = build_server_endpoint(local, config, options.obfs)?;
         Ok(Self {
             inner: Arc::new(EndpointInner { endpoint }),
             alpn: options
@@ -269,6 +271,70 @@ impl std::fmt::Debug for QuicServerEndpoint {
             .field("alpn", &self.alpn)
             .finish_non_exhaustive()
     }
+}
+
+fn build_client_endpoint(
+    local: SocketAddr, obfs: Option<ObfsOptions<'_>>,
+) -> Result<Endpoint, QuicError> {
+    let Some(obfs) = obfs else {
+        return Endpoint::client(local).map_err(QuicError::Bind);
+    };
+    let runtime = quinn::default_runtime()
+        .ok_or_else(|| QuicError::Bind(io::Error::other("no async runtime found")))?;
+    let socket = bind_client_socket(local)?;
+    let inner = runtime.wrap_udp_socket(socket).map_err(QuicError::Bind)?;
+    let socket = obfs_socket(inner, obfs)?;
+    let config = obfs_endpoint_config()?;
+    Endpoint::new_with_abstract_socket(config, None, socket, runtime).map_err(QuicError::Bind)
+}
+
+fn build_server_endpoint(
+    local: SocketAddr, server: ServerConfig, obfs: Option<ObfsOptions<'_>>,
+) -> Result<Endpoint, QuicError> {
+    let Some(obfs) = obfs else {
+        return Endpoint::server(server, local).map_err(QuicError::Bind);
+    };
+    let runtime = quinn::default_runtime()
+        .ok_or_else(|| QuicError::Bind(io::Error::other("no async runtime found")))?;
+    let socket = std::net::UdpSocket::bind(local).map_err(QuicError::Bind)?;
+    let inner = runtime.wrap_udp_socket(socket).map_err(QuicError::Bind)?;
+    let socket = obfs_socket(inner, obfs)?;
+    let config = obfs_endpoint_config()?;
+    Endpoint::new_with_abstract_socket(config, Some(server), socket, runtime)
+        .map_err(QuicError::Bind)
+}
+
+fn obfs_socket(
+    inner: Arc<dyn AsyncUdpSocket>, obfs: ObfsOptions<'_>,
+) -> Result<Arc<dyn AsyncUdpSocket>, QuicError> {
+    let ObfsOptions::Salamander { password } = obfs;
+    let socket =
+        ObfsSocket::new(inner, password).map_err(|error| QuicError::Config(error.to_string()))?;
+    Ok(Arc::new(socket))
+}
+
+fn obfs_endpoint_config() -> Result<EndpointConfig, QuicError> {
+    let mut config = EndpointConfig::default();
+    config
+        .max_udp_payload_size(MAX_QUIC_PAYLOAD)
+        .map_err(|error| QuicError::Config(error.to_string()))?;
+    Ok(config)
+}
+
+fn bind_client_socket(local: SocketAddr) -> Result<std::net::UdpSocket, QuicError> {
+    let socket = socket2::Socket::new(
+        socket2::Domain::for_address(local),
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )
+    .map_err(QuicError::Bind)?;
+    if local.is_ipv6() {
+        let _ = socket.set_only_v6(false);
+    }
+    socket.set_nonblocking(true).map_err(QuicError::Bind)?;
+    let address: socket2::SockAddr = local.into();
+    socket.bind(&address).map_err(QuicError::Bind)?;
+    Ok(socket.into())
 }
 
 fn handshake_timeout(value: Option<Duration>) -> Result<Duration, QuicError> {

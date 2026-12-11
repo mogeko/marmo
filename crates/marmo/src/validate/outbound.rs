@@ -45,11 +45,12 @@ pub(super) fn validate_outbounds(outbounds: &[RawOutbound]) -> Result<(), Config
             && (outbound.congestion.is_some()
                 || outbound.bandwidth.is_some()
                 || outbound.udp.is_some()
-                || outbound.masquerade.is_some())
+                || outbound.masquerade.is_some()
+                || outbound.obfs.is_some())
         {
             return Err(fail(
                 format!("outbounds[{index}]"),
-                "congestion, bandwidth, udp, and masquerade only apply to hysteria2",
+                "congestion, bandwidth, udp, masquerade, and obfs only apply to hysteria2",
             ));
         }
 
@@ -393,6 +394,7 @@ pub(super) fn validate_hysteria2(outbound: &RawOutbound, index: usize) -> Result
             "hysteria2 requires 1..8 ALPN protocols",
         ));
     }
+    super::inbound::validate_obfs(outbound.obfs.as_ref(), index, "outbounds")?;
     if outbound.congestion == Some(crate::config::Hysteria2Congestion::Brutal)
         && outbound
             .bandwidth

@@ -82,28 +82,34 @@ impl Instance {
             let quic = match &kind {
                 InboundKind::Tuic {
                     tls, congestion, ..
-                } => Some((tls, *congestion, None)),
+                } => Some((tls, *congestion, None, None)),
                 InboundKind::Hysteria2 {
                     tls,
                     congestion,
                     brutal_rate,
+                    obfs,
                     ..
-                } => Some((tls, *congestion, Some(Arc::clone(brutal_rate)))),
+                } => Some((
+                    tls,
+                    *congestion,
+                    Some(Arc::clone(brutal_rate)),
+                    obfs.as_ref().map(crate::config::Obfs::transport_options),
+                )),
                 InboundKind::Vless {
                     h3: Some(_), tls, ..
-                } => Some((tls, QuicCongestion::Cubic, None)),
+                } => Some((tls, QuicCongestion::Cubic, None, None)),
                 InboundKind::Vmess {
                     h3: Some(_),
                     tls: Some(tls),
                     ..
-                } => Some((tls, QuicCongestion::Cubic, None)),
+                } => Some((tls, QuicCongestion::Cubic, None, None)),
                 _ => None,
             };
-            if let Some((tls, congestion, brutal_rate)) = quic {
+            if let Some((tls, congestion, brutal_rate, obfs)) = quic {
                 let endpoint = marmo_transport::quic::QuicServerEndpoint::bind(
                     spec.listen,
                     (limits.max_connections as usize).max(1),
-                    tls.quic_options(congestion, brutal_rate),
+                    tls.quic_options(congestion, brutal_rate, obfs),
                 )
                 .map_err(|error| BindError::Inbound {
                     inbound: spec.tag.to_string(),
@@ -366,6 +372,7 @@ impl InstanceBuilder {
                     congestion,
                     udp,
                     masquerade,
+                    obfs,
                     ..
                 } => {
                     let mut tls = InboundTlsConfig::new(tls);
@@ -378,6 +385,7 @@ impl InstanceBuilder {
                         congestion: hysteria2_congestion(*congestion),
                         udp: *udp,
                         masquerade: masquerade.clone(),
+                        obfs: obfs.clone(),
                     }
                 }
                 Inbound::Vless {
@@ -520,6 +528,7 @@ impl InstanceBuilder {
                     congestion,
                     bandwidth,
                     mux,
+                    obfs,
                     ..
                 } => OutboundConfig::Hysteria2 {
                     server: server.clone(),
@@ -528,6 +537,7 @@ impl InstanceBuilder {
                     congestion: hysteria2_congestion(*congestion),
                     bandwidth: *bandwidth,
                     mux: *mux,
+                    obfs: obfs.clone(),
                 },
                 ConfigOutbound::Vless {
                     server,

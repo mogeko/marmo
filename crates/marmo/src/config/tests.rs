@@ -198,6 +198,7 @@ fn parses_hysteria2_inbound_and_outbound() {
           "status_code": 200,
           "headers": { "content-type": "text/plain" }
         },
+        "obfs": { "type": "salamander", "password": "obfs-secret" },
         "tls": {
           "certificate": "-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----",
           "private_key": "-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"
@@ -210,6 +211,7 @@ fn parses_hysteria2_inbound_and_outbound() {
         "password": "secret",
         "congestion": "bbr",
         "bandwidth": { "up_bps": 1000, "down_bps": 2000 },
+        "obfs": { "type": "salamander", "password": "obfs-secret" },
         "tls": { "alpn": ["h3"] }
       }]
     }"#;
@@ -219,6 +221,7 @@ fn parses_hysteria2_inbound_and_outbound() {
         congestion,
         udp,
         masquerade,
+        obfs,
         ..
     } = &config.inbounds()[0]
     else {
@@ -231,9 +234,14 @@ fn parses_hysteria2_inbound_and_outbound() {
         masquerade.as_ref().map(|value| value.content.as_str()),
         Some("hello")
     );
+    assert!(matches!(
+        obfs,
+        Some(Obfs::Salamander { password }) if password.expose() == "obfs-secret"
+    ));
     let Outbound::Hysteria2 {
         congestion,
         bandwidth,
+        obfs,
         ..
     } = &config.outbounds()[0]
     else {
@@ -242,6 +250,10 @@ fn parses_hysteria2_inbound_and_outbound() {
     assert_eq!(*congestion, Hysteria2Congestion::Bbr);
     assert_eq!(bandwidth.up_bps, 1000);
     assert_eq!(bandwidth.down_bps, 2000);
+    assert!(matches!(
+        obfs,
+        Some(Obfs::Salamander { password }) if password.expose() == "obfs-secret"
+    ));
 }
 
 #[test]
