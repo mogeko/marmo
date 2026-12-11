@@ -465,7 +465,7 @@ async fn serve_quic_inbound(
                                 let _guard = guard;
                                 match connection_kind {
                                     InboundKind::Tuic {
-                                        user,
+                                        credentials,
                                         auth_timeout,
                                         ..
                                     } => {
@@ -473,7 +473,7 @@ async fn serve_quic_inbound(
                                             connection,
                                             task_context,
                                             task_tag,
-                                            user,
+                                            credentials,
                                             auth_timeout,
                                             sniffing,
                                             connection_token,

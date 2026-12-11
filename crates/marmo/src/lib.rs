@@ -53,7 +53,7 @@ pub use config::{
     DnsServer, DnsTls, HealthCheck, Hysteria2Congestion, Inbound, InboundTls, Limits,
     MAX_CONFIG_BYTES, Masquerade, MasqueradeKind, Mux, MuxMode, MuxUdp, Outbound, Process, Route,
     Rule, SecretString, SniffProtocol, Sniffing, Strategy, StreamNetwork, StreamTransport, Tls,
-    UdpRelayMode, VmessSecurity, XhttpMode, Xmux, XmuxRange,
+    TuicUser, UdpRelayMode, VmessSecurity, XhttpMode, Xmux, XmuxRange,
 };
 pub use instance::{
     BindError, BoundAddr, BoundInstance, BuildError, Instance, InstanceBuilder, InstanceHandle,

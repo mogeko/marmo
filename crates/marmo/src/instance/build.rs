@@ -25,7 +25,7 @@ use crate::supervisor::Supervisor;
 
 use super::context::{
     InboundConfig, InboundKind, InboundSpec, InboundTlsConfig, OutboundConfig, OutboundSpec,
-    TuicUser, client_transport, hysteria2_congestion, outbound_tls_config, quic_congestion,
+    TuicCredentials, client_transport, hysteria2_congestion, outbound_tls_config, quic_congestion,
     server_transport, transport_default_alpn,
 };
 use super::serve::{BoundInbound, BoundListener};
@@ -339,8 +339,7 @@ impl InstanceBuilder {
                     fallback: fallback.clone(),
                 },
                 Inbound::Tuic {
-                    uuid,
-                    password,
+                    users,
                     tls,
                     congestion_control,
                     auth_timeout_s,
@@ -351,7 +350,11 @@ impl InstanceBuilder {
                         tls.alpn.push("h3".into());
                     }
                     InboundConfig::Tuic {
-                        user: Arc::new(TuicUser::new(uuid.clone(), password.clone())),
+                        credentials: Arc::new(TuicCredentials::new(
+                            users
+                                .iter()
+                                .map(|user| (user.uuid.clone(), user.password.clone())),
+                        )),
                         tls,
                         congestion: quic_congestion(*congestion_control),
                         auth_timeout: Duration::from_secs(u64::from(*auth_timeout_s)),

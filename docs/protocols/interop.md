@@ -58,6 +58,7 @@ cargo test -p marmo --test interop vless:: -- --ignored --nocapture
 cargo test -p marmo --test interop vmess:: -- --ignored --nocapture
 ```
 
+Harness reruns on 2026-12-10 used sing-box 1.14.7 for TUIC multi-user.
 Harness reruns on 2026-12-05 used sing-box 1.14.7, Hysteria 2.14.0,
 shadowsocks-rust 1.25.0, Xray-core 26.11.9, curl 8.7.1, V2Ray 5.53.0, and
 trojan-gfw 1.16.0 on macOS arm64 (trojan-gfw under Rosetta 2). TCP and UDP
@@ -91,7 +92,7 @@ CONNECT, and SOCKS5 CONNECT.
 | VLESS | V2Ray | 5.53 | both | HTTP/2 `PUT` | yes | yes | opt-in | pass |
 | VMess | Xray-core | 26.11.9 | both | TCP, TLS + WebSocket | yes | yes | yes | pass |
 | Mux.Cool | Xray-core | 26.11.9 | both | carried by VLESS and VMess | yes | yes | yes | pass |
-| TUIC v5 | sing-box | 1.14.6 | both | QUIC + TLS, native/quic UDP | yes | yes | outbound pool | pass |
+| TUIC v5 | sing-box | 1.14.7 | both | QUIC + TLS, native/quic UDP, multi-user | yes | yes | outbound pool | pass |
 | Hysteria2 | Hysteria | 2.14.0 | both | HTTP/3 auth, QUIC datagrams | yes | yes | outbound pool | pass |
 
 ## HTTP/1 and SOCKS5
@@ -186,6 +187,11 @@ marmo client only:
 - Checked 2026-12-07: `mux.mode = "auto"` with the four-connection pool
   relayed TCP and native UDP to the same sing-box TUIC inbound over one
   reused authenticated connection.
+- Checked 2026-12-10 against sing-box 1.14.7 for multi-user credentials:
+  - two sing-box clients, each configured with a different UUID and password,
+    relayed TCP through one marmo TUIC inbound with a two-entry `users` table;
+  - a marmo TUIC outbound using the second credential relayed TCP to a
+    sing-box TUIC inbound with the same two-entry `users` table.
 - The reference binary and its configuration were temporary and are not
   committed.
 

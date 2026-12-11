@@ -4,7 +4,9 @@ use marmo_net::Endpoint;
 use marmo_proto::shadowsocks::Method as SsMethod;
 use marmo_proto::vless::Uuid;
 
-use super::raw::{RawConfig, RawInbound, RawInboundProtocol, RawOutbound, RawOutboundProtocol};
+use super::raw::{
+    RawConfig, RawInbound, RawInboundProtocol, RawOutbound, RawOutboundProtocol, RawTuicUser,
+};
 use super::secret::SecretString;
 use super::{
     Bandwidth, ConfigError, ConfigInner, CongestionControl, HealthCheck, Hysteria2Congestion,
@@ -12,6 +14,15 @@ use super::{
     UdpRelayMode, VmessSecurity,
 };
 use crate::mux::capability::MuxCapability;
+
+/// One TUIC inbound credential.
+#[derive(Clone, PartialEq)]
+pub struct TuicUser {
+    /// Client UUID.
+    pub uuid: Uuid,
+    /// Authentication password; redacted and zeroized.
+    pub password: SecretString,
+}
 
 /// A validated inbound listener.
 ///
@@ -73,10 +84,8 @@ pub enum Inbound {
         tag: String,
         /// Bound UDP listen endpoint.
         listen: Endpoint,
-        /// Client UUID.
-        uuid: Uuid,
-        /// Authentication password; redacted and zeroized.
-        password: SecretString,
+        /// Credential entries.
+        users: Vec<TuicUser>,
         /// TLS termination settings.
         tls: InboundTls,
         /// QUIC congestion controller.
@@ -262,19 +271,36 @@ impl Inbound {
     fn tuic_from_raw(
         raw: &RawInbound, index: usize, tag: String, listen: Endpoint, sniffing: Option<Sniffing>,
     ) -> Result<Self, ConfigError> {
-        let uuid = conversion_uuid_text(raw.uuid.as_deref(), format!("inbounds[{index}].uuid"))?;
-        let password = conversion_secret_text(
-            raw.password.as_deref(),
-            format!("inbounds[{index}].password"),
-        )?;
+        let users = match raw.users.as_deref() {
+            Some(users) => users
+                .iter()
+                .enumerate()
+                .map(|(user_index, user)| {
+                    let path = format!("inbounds[{index}].users[{user_index}]");
+                    Ok::<_, ConfigError>(TuicUser {
+                        uuid: conversion_uuid_text(Some(&user.uuid), format!("{path}.uuid"))?,
+                        password: conversion_secret_text(
+                            Some(&user.password),
+                            format!("{path}.password"),
+                        )?,
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            None => vec![TuicUser {
+                uuid: conversion_uuid_text(raw.uuid.as_deref(), format!("inbounds[{index}].uuid"))?,
+                password: conversion_secret_text(
+                    raw.password.as_deref(),
+                    format!("inbounds[{index}].password"),
+                )?,
+            }],
+        };
         let tls = raw.tls.clone().ok_or_else(|| {
             conversion_error(format!("inbounds[{index}].tls"), "required for tuic")
         })?;
         Ok(Self::Tuic {
             tag,
             listen,
-            uuid,
-            password,
+            users,
             tls,
             congestion_control: raw.congestion_control.unwrap_or_default(),
             auth_timeout_s: raw.auth_timeout_s.unwrap_or(3),
@@ -328,6 +354,7 @@ impl Inbound {
             method: None,
             password: None,
             uuid: None,
+            users: None,
             tls: None,
             transport: None,
             fallback: None,
@@ -363,16 +390,22 @@ impl Inbound {
                 raw.fallback = fallback.as_ref().map(ToString::to_string);
             }
             Self::Tuic {
-                uuid,
-                password,
+                users,
                 tls,
                 congestion_control,
                 auth_timeout_s,
                 ..
             } => {
                 raw.protocol = RawInboundProtocol::Tuic;
-                raw.uuid = Some(uuid.to_string());
-                raw.password = Some(password.expose().to_owned());
+                raw.users = Some(
+                    users
+                        .iter()
+                        .map(|user| RawTuicUser {
+                            uuid: user.uuid.to_string(),
+                            password: user.password.expose().to_owned(),
+                        })
+                        .collect(),
+                );
                 raw.tls = Some(tls.clone());
                 raw.congestion_control = Some(*congestion_control);
                 raw.auth_timeout_s = Some(*auth_timeout_s);

@@ -5,6 +5,14 @@ API stability; APIs and behavior may change between minor releases.
 
 ## Unreleased
 
+- Add TUIC multi-user inbound credentials (ADR-0048): a TUIC inbound accepts
+  either the legacy `uuid` + `password` pair or a `users` array of up to 1024
+  entries. Duplicate UUIDs are rejected, secrets zeroize on drop, and
+  authentication looks up the credential by UUID before the constant-time
+  exporter token check. **Breaking:** `Inbound::Tuic` now carries
+  `users: Vec<TuicUser>` instead of `uuid`/`password`; JSON input remains
+  backward compatible. Reference interop against sing-box 1.14.7 passed for
+  two users in both directions.
 - Add XHTTP XMUX connection reuse (ADR-0047): `transport.xmux` follows Xray's
   field names, integer/`"from-to"` ranges, defaults, and H2/H3 keepalive, with
   a 16-connection and 256-session safety cap. H3 now uses the shared

@@ -81,15 +81,19 @@ auto).
   accepted connections, its incoming queue to 64 entries, and total handshake
   buffering to 1 MiB. The adapter adds no task beyond `quinn`'s driver.
 - **TUIC v5.** Authentication uses the TLS exporter with the UUID label and
-  password context; the UUID and 32-byte token are compared in constant time,
-  and the whole QUIC connection closes on a mismatch or a 1–60 s authentication
-  timeout. Relay tasks are gated on authentication. The codec bounds addresses,
-  commands, fragments (64), reassembled payloads (65,535 bytes), incomplete
-  reassemblies (64), associations (128 per connection), and queued packets (16
-  per association). Native UDP uses QUIC datagrams; quic-mode UDP uses bounded
-  unidirectional streams. The authenticated direct full-cone path accepts
-  replies from any source by design; routed outbounds retain source filtering.
-  Passwords are `SecretString`, never logged, and zeroized on drop.
+  password context. The inbound credential table is bounded at 1024 entries,
+  duplicate UUIDs are rejected, the UUID is looked up in a preallocated map,
+  and the 32-byte token is compared in constant time; the whole QUIC connection
+  closes on a mismatch or a 1–60 s authentication timeout. Relay tasks are
+  gated on authentication. Each password is a raw exporter context and cannot
+  be hashed; it is a `SecretString`, never logged, and zeroized on drop. The
+  table is an immutable build-time snapshot owned by the embedder. The codec
+  bounds addresses, commands, fragments (64), reassembled payloads (65,535
+  bytes), incomplete reassemblies (64), associations (128 per connection), and
+  queued packets (16 per association). Native UDP uses QUIC datagrams;
+  quic-mode UDP uses bounded unidirectional streams. The authenticated direct
+  full-cone path accepts replies from any source by design; routed outbounds
+  retain source filtering.
 - **Hysteria2.** Authentication is one HTTP/3 request with a constant-time
   credential comparison; no proxy stream or datagram is accepted before it.
   The adapter bounds HTTP/3 fields and the static masquerade content/headers.
@@ -229,6 +233,11 @@ auto).
   policy outside the library.
 - Hysteria2 Brutal is a fixed-rate approximation, not quic-go's pacer/loss
   compensation; P3-9 tracks parity.
+- TUIC multi-user credentials are a build-time snapshot; adding or revoking a
+  user requires rebuilding the `Instance`. The library cannot hash the shared
+  secret because the TLS exporter needs the raw password, so the embedder must
+  source and store it. The 1024-entry table is a library safety bound, not a
+  protocol limit (ADR-0048).
 - Side channels were not measured.
 - Direct UDP paths reject replies from destinations they have not sent to, but
   an attacker able to spoof an allowed source IP/port can still inject a reply.
@@ -261,8 +270,9 @@ auto).
    platform verifier, and the loopback-only `insecure` path.
 5. Review the QUIC adapter boundary: `quinn` feature graph, ALPN, idle and
    handshake deadlines, stream and datagram bounds, and incoming-queue limits.
-6. Review TUIC authentication, gated relay tasks, fragment/association bounds,
-   and the authenticated full-cone direct exception; rerun sing-box interop.
+6. Review TUIC authentication, the bounded multi-user credential table,
+   gated relay tasks, fragment/association bounds, and the authenticated
+   full-cone direct exception; rerun sing-box interop.
 7. Review Hysteria2 HTTP/3 auth/handoff, masquerade bounds, UDP session/fragment
    bounds, and Brutal policy; rerun Hysteria reference interop.
 8. Review the DNS resolver: explicit upstreams, TLS trust, cache bounds,

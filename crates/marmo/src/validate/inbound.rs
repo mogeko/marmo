@@ -32,14 +32,15 @@ pub(super) fn validate_inbounds(inbounds: &[RawInbound]) -> Result<(), ConfigErr
 
         validate_sniffing(inbound.sniffing.as_ref(), index)?;
         if inbound.protocol != RawInboundProtocol::Tuic
-            && (inbound.congestion_control.is_some()
+            && (inbound.users.is_some()
+                || inbound.congestion_control.is_some()
                 || inbound.udp_relay_mode.is_some()
                 || inbound.auth_timeout_s.is_some()
                 || inbound.heartbeat_s.is_some())
         {
             return Err(fail(
                 format!("inbounds[{index}]"),
-                "congestion_control, udp_relay_mode, auth_timeout_s, and heartbeat_s only apply to tuic",
+                "users, congestion_control, udp_relay_mode, auth_timeout_s, and heartbeat_s only apply to tuic",
             ));
         }
         if inbound.protocol != RawInboundProtocol::Hysteria2
@@ -213,22 +214,55 @@ pub(super) fn validate_tuic_inbound(inbound: &RawInbound, index: usize) -> Resul
             "tuic does not take method, transport, fallback, udp_relay_mode, or heartbeat_s",
         ));
     }
-    let uuid = inbound
-        .uuid
-        .as_deref()
-        .ok_or_else(|| fail(format!("inbounds[{index}].uuid"), "required for tuic"))?;
-    if !valid_uuid(uuid) {
-        return Err(fail(format!("inbounds[{index}].uuid"), "invalid UUID"));
-    }
-    let password = inbound
-        .password
-        .as_deref()
-        .ok_or_else(|| fail(format!("inbounds[{index}].password"), "required for tuic"))?;
-    if password.is_empty() {
-        return Err(fail(
-            format!("inbounds[{index}].password"),
-            "must not be empty",
-        ));
+    if let Some(users) = inbound.users.as_deref() {
+        if inbound.uuid.is_some() || inbound.password.is_some() {
+            return Err(fail(
+                format!("inbounds[{index}].users"),
+                "must not be combined with uuid or password",
+            ));
+        }
+        if users.is_empty() {
+            return Err(fail(
+                format!("inbounds[{index}].users"),
+                "must not be empty",
+            ));
+        }
+        if users.len() > MAX_TUIC_USERS {
+            return Err(fail(
+                format!("inbounds[{index}].users"),
+                format!("must contain at most {MAX_TUIC_USERS} entries"),
+            ));
+        }
+        let mut seen = HashSet::with_capacity(users.len());
+        for (user_index, user) in users.iter().enumerate() {
+            let path = format!("inbounds[{index}].users[{user_index}]");
+            let uuid = Uuid::parse(&user.uuid)
+                .map_err(|_| fail(format!("{path}.uuid"), "invalid UUID"))?;
+            if user.password.is_empty() {
+                return Err(fail(format!("{path}.password"), "must not be empty"));
+            }
+            if !seen.insert(uuid) {
+                return Err(fail(format!("{path}.uuid"), "duplicate UUID"));
+            }
+        }
+    } else {
+        let uuid = inbound
+            .uuid
+            .as_deref()
+            .ok_or_else(|| fail(format!("inbounds[{index}].uuid"), "required for tuic"))?;
+        if !valid_uuid(uuid) {
+            return Err(fail(format!("inbounds[{index}].uuid"), "invalid UUID"));
+        }
+        let password = inbound
+            .password
+            .as_deref()
+            .ok_or_else(|| fail(format!("inbounds[{index}].password"), "required for tuic"))?;
+        if password.is_empty() {
+            return Err(fail(
+                format!("inbounds[{index}].password"),
+                "must not be empty",
+            ));
+        }
     }
     let tls = inbound
         .tls

@@ -5,7 +5,8 @@
 //! rejects the same invalid documents as `Config::from_json`.
 
 use marmo::{
-    Config, Endpoint, Inbound, Limits, Mux, MuxMode, MuxUdp, Outbound, Route, Router, Uuid,
+    ClientAuth, Config, CongestionControl, Endpoint, Inbound, InboundTls, Limits, Mux, MuxMode,
+    MuxUdp, Outbound, Route, Router, SecretString, TuicUser, Uuid,
 };
 
 #[test]
@@ -36,6 +37,50 @@ fn builds_a_config_programmatically() {
     assert_eq!(config.limits().max_connections, 8);
     assert_eq!(config.inbounds()[0].tag(), "socks");
     Router::compile(&config).expect("router");
+}
+
+#[test]
+fn builder_accepts_tuic_multi_user() {
+    let config = Config::builder()
+        .inbound(Inbound::Tuic {
+            tag: "tuic".into(),
+            listen: Endpoint::parse("127.0.0.1:0").expect("listen"),
+            users: vec![
+                TuicUser {
+                    uuid: Uuid::parse("00000000-0000-0000-0000-000000000001").expect("uuid"),
+                    password: SecretString::new("one"),
+                },
+                TuicUser {
+                    uuid: Uuid::parse("00000000-0000-0000-0000-000000000002").expect("uuid"),
+                    password: SecretString::new("two"),
+                },
+            ],
+            tls: InboundTls {
+                certificate: "-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----".into(),
+                private_key: "-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----".into(),
+                alpn: Some(vec!["h3".into()]),
+                client_ca: None,
+                client_auth: ClientAuth::None,
+                handshake_timeout_s: 10,
+            },
+            congestion_control: CongestionControl::Cubic,
+            auth_timeout_s: 3,
+            sniffing: None,
+        })
+        .outbound(Outbound::Direct {
+            tag: "direct".into(),
+        })
+        .route(Route {
+            rules: Vec::new(),
+            final_outbound: "direct".into(),
+        })
+        .build()
+        .expect("valid config");
+
+    let Inbound::Tuic { users, .. } = &config.inbounds()[0] else {
+        panic!("expected tuic inbound");
+    };
+    assert_eq!(users.len(), 2);
 }
 
 #[test]

@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::Config;
+use serde_json::json;
 
 fn parse(text: &str) -> Result<Config, ConfigError> {
     Config::from_json(text)
@@ -281,6 +282,100 @@ fn validates_tuic() {
             "tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"}
         }]}"#;
     assert_path(error(tuic_field_on_trojan), "inbounds[0]");
+}
+
+#[test]
+fn validates_tuic_multi_user() {
+    fn inbound(users: serde_json::Value) -> String {
+        json!({
+            "inbounds": [{
+                "tag": "tu",
+                "protocol": "tuic",
+                "listen": "127.0.0.1:443",
+                "users": users,
+                "tls": {
+                    "certificate": "-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----",
+                    "private_key": "-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"
+                }
+            }]
+        })
+        .to_string()
+    }
+
+    let good = inbound(json!([
+        { "uuid": "00000000-0000-0000-0000-000000000001", "password": "one" },
+        { "uuid": "00000000-0000-0000-0000-000000000002", "password": "two" }
+    ]));
+    assert!(parse(&good).is_ok());
+
+    let empty = inbound(json!([]));
+    assert_path(error(&empty), "inbounds[0].users");
+
+    let duplicate = inbound(json!([
+        { "uuid": "00000000-0000-0000-0000-000000000001", "password": "one" },
+        { "uuid": "00000000000000000000000000000001", "password": "two" }
+    ]));
+    assert_path(error(&duplicate), "inbounds[0].users[1].uuid");
+
+    let invalid_uuid = inbound(json!([{ "uuid": "not-a-uuid", "password": "one" }]));
+    assert_path(error(&invalid_uuid), "inbounds[0].users[0].uuid");
+
+    let empty_password = inbound(json!([{
+        "uuid": "00000000-0000-0000-0000-000000000001",
+        "password": ""
+    }]));
+    assert_path(error(&empty_password), "inbounds[0].users[0].password");
+
+    let unknown_field = inbound(json!([{
+        "name": "alice",
+        "uuid": "00000000-0000-0000-0000-000000000001",
+        "password": "one"
+    }]));
+    assert_json_path(error(&unknown_field), "inbounds[0].users[0].name");
+
+    let both = json!({
+        "inbounds": [{
+            "tag": "tu",
+            "protocol": "tuic",
+            "listen": "127.0.0.1:443",
+            "uuid": "00000000-0000-0000-0000-000000000001",
+            "password": "secret",
+            "users": [{
+                "uuid": "00000000-0000-0000-0000-000000000002",
+                "password": "two"
+            }],
+            "tls": {
+                "certificate": "-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----",
+                "private_key": "-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"
+            }
+        }]
+    })
+    .to_string();
+    assert_path(error(&both), "inbounds[0].users");
+
+    let non_tuic = json!({
+        "inbounds": [{
+            "tag": "socks",
+            "protocol": "socks5",
+            "listen": "127.0.0.1:1080",
+            "users": [{
+                "uuid": "00000000-0000-0000-0000-000000000001",
+                "password": "one"
+            }]
+        }]
+    })
+    .to_string();
+    assert_path(error(&non_tuic), "inbounds[0]");
+
+    let at_cap: Vec<_> = (0..MAX_TUIC_USERS)
+        .map(|index| json!({ "uuid": format!("{index:032x}"), "password": "p" }))
+        .collect();
+    assert!(parse(&inbound(json!(at_cap))).is_ok());
+
+    let over_cap: Vec<_> = (0..=MAX_TUIC_USERS)
+        .map(|index| json!({ "uuid": format!("{index:032x}"), "password": "p" }))
+        .collect();
+    assert_path(error(&inbound(json!(over_cap))), "inbounds[0].users");
 }
 
 #[test]

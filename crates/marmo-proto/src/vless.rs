@@ -5,6 +5,7 @@
 //! two-byte big-endian length followed by the payload.
 
 use std::fmt;
+use std::hash::{Hash, Hasher};
 
 use marmo_net::Endpoint;
 use subtle::ConstantTimeEq;
@@ -125,6 +126,12 @@ impl PartialEq for Uuid {
 }
 
 impl Eq for Uuid {}
+
+impl Hash for Uuid {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write(&self.0);
+    }
+}
 
 impl fmt::Display for Uuid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -486,6 +493,15 @@ mod tests {
         other[15] ^= 1;
         assert!(!value.matches(&other));
         assert!(!value.matches(&other[..15]));
+    }
+
+    #[test]
+    fn hashes_uuids_consistently_with_equality() {
+        let mut set = std::collections::HashSet::new();
+        assert!(set.insert(uuid()));
+        assert!(!set.insert(uuid()));
+        let compact = Uuid::parse("00112233445566778899aabbccddeeff").expect("uuid");
+        assert!(set.contains(&compact));
     }
 
     #[test]

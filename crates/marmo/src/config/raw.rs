@@ -53,6 +53,9 @@ pub(crate) struct RawInbound {
     /// VLESS UUID.
     #[serde(default)]
     pub uuid: Option<String>,
+    /// TUIC credential entries.
+    #[serde(default)]
+    pub users: Option<Vec<RawTuicUser>>,
     /// TLS settings for protocols that terminate TLS.
     #[serde(default)]
     pub tls: Option<InboundTls>,
@@ -99,6 +102,23 @@ impl Drop for RawInbound {
         if let Some(uuid) = self.uuid.as_mut() {
             uuid.zeroize();
         }
+    }
+}
+
+/// One TUIC credential entry.
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawTuicUser {
+    /// TUIC user UUID.
+    pub(crate) uuid: String,
+    /// TUIC password; zeroized on drop.
+    pub(crate) password: String,
+}
+
+impl Drop for RawTuicUser {
+    fn drop(&mut self) {
+        self.uuid.zeroize();
+        self.password.zeroize();
     }
 }
 
