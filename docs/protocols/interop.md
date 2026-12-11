@@ -265,15 +265,27 @@ three. Values are MiB/s; the plain and Salamander paths used the same topology.
 
 P3-10 is roughly 18% below plain QUIC but **above** the Hysteria Salamander
 reference on this platform (144.0 vs 124.2 MiB/s in the mixed direction). The
-reference-alignment part of the P3-20 gate therefore passes; the remaining
-question is whether bounded GSO/GRO batching can recover at least 5% of the
-plain gap. The benchmark is the ignored
-`hysteria2::benchmark_salamander_throughput` test; it is not a CI job and does
-not assert timing. A debug-build run of the same test is not representative and
-was discarded. The P3-20 segment-aware candidate is present on the
-`feat/p3-20-salamander-batching` branch; it does not change these macOS numbers
-because `quinn-udp` GSO is available on Linux/Windows, not macOS. Linux
-validation is still pending.
+benchmark is the ignored `hysteria2::benchmark_salamander_throughput` test; it
+is not a CI job and does not assert timing. A debug-build run of the same test
+is not representative and was discarded.
+
+The same benchmark was run in a Linux arm64 Docker container
+(`rust:1-trixie`, Hysteria 2.14.0 linux-arm64), where `quinn-udp` enables GSO
+and GRO:
+
+| Path | Plain | Salamander | Salamander / plain |
+| --- | ---: | ---: | ---: |
+| marmo -> marmo | 724.0 | 444.9 | 61% |
+| marmo -> Hysteria | 451.9 | 215.4 | 48% |
+| Hysteria -> marmo | 424.9 | 333.5 | 78% |
+| Hysteria -> Hysteria | 414.8 | 238.7 | 58% |
+
+The P3-20 candidate (segmented sends plus buffered salts) raises
+marmo-to-marmo Salamander from 327.4 to 444.9 MiB/s versus the P3-10
+single-segment baseline (+36%), and is about 86% faster than the Hysteria
+Salamander reference in the same topology. The original 95%-of-plain target is
+not reachable because per-packet BLAKE2b is mandatory; even the reference is
+only 58% of plain. P3-20 remains open pending a decision on that target.
 
 ## gRPC
 

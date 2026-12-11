@@ -313,3 +313,19 @@ GRO batch on receive. The release benchmark on macOS is unchanged (about
 on Linux and Windows; macOS cannot exercise the optimization. The P3-20 exit
 criterion remains Linux loopback validation, not a macOS result. P3-20 is not
 closed yet.
+
+## Amendment 4 (2026-12-11)
+
+The P3-20 candidate was also benchmarked in a Linux arm64 Docker container
+(`rust:1-trixie`, Hysteria 2.14.0 linux-arm64), where `quinn-udp` enables GSO
+and GRO. The marmo-to-marmo result is 444.9 MiB/s with Salamander versus
+724.0 MiB/s plain and 327.4 MiB/s for the P3-10 single-segment baseline. The
+candidate therefore improves Salamander throughput by about 36% and is about
+86% faster than the Hysteria Salamander reference (238.7 MiB/s) in the same
+topology.
+
+The original P3-20 target of at least 95% of plain QUIC is not reachable:
+per-packet BLAKE2b is mandatory, and the reference itself reaches only 58% of
+plain on this path. P3-20 remains open pending a decision on whether to replace
+that target with "material improvement over P3-10 while staying above the
+reference" or to pursue a separate hash/backend optimization.

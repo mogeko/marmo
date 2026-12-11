@@ -81,8 +81,9 @@ connection plane and `mux` configuration under ADR-0043/ADR-0044.
 
 **Status: in progress.** P3-1 through P3-11, and P3-14 through P3-17 are
 complete. P3-12 and P3-13 are Phase 3 follow-ups; P3-18 and P3-19 are XHTTP
-follow-ups and are not gate items. P3-20 is an in-progress Salamander GSO/GRO
-follow-up after the P3-10 exit review; Linux/Windows validation is pending.
+follow-ups and are not gate items. P3-20 is an in-progress Salamander GSO/GRO follow-up after the P3-10
+exit review; the Linux benchmark is positive and the exit target is under
+review.
 
 | ID | Item | Status | Depends on | Exit criteria | Estimate |
 | --- | --- | --- | --- | --- | --- |
@@ -105,7 +106,7 @@ follow-up after the P3-10 exit review; Linux/Windows validation is pending.
 | P3-17 | XHTTP XMUX connection reuse | Done | P3-6; P3-14 for h3 | Xray-compatible `transport.xmux` defaults and ranges, bounded `maxConcurrency`, `maxConnections`, `cMaxReuseTimes`, `hMaxRequestTimes`, `hMaxReusableSecs`, `hKeepAlivePeriod`; H2/H3 outbound integration; no unbounded connections; Xray interop; packet-up migration is P3-19 (ADR-0047) | 4–6 d |
 | P3-18 | XHTTP `auto` mode | Planned (conditional) | P3-15, P3-16 | Client `auto` resolution and server dispatch across stream-one, stream-up, and packet-up over H2/H3, session-kind conflict rules, Xray interop; only if drop-in auto compatibility is required | 3–5 d |
 | P3-19 | XHTTP packet-up POST migration | Planned (follow-up) | P3-16, P3-17 | Migrate packet-up POSTs to a fresh physical connection when `hMaxRequestTimes` is exhausted without breaking the download stream; bounded; Xray interop | 1–2 d |
-| P3-20 | Hysteria2 Salamander GSO/GRO batching | In progress | P3-10 | Decision gate after P3-10: compare single-segment against plain QUIC and Hysteria 2.14.0 Salamander per platform; implement bounded segment-aware only for a material gap (>10% below reference or <90% plain, projected ≥5% recovery), otherwise record and close. If implemented: per-segment salt/XOR, adjusted `segment_size`/`stride`, one inner send per batch, 64-segment cap, no MTU/interop regression (ADR-0051) | 1–2 d |
+| P3-20 | Hysteria2 Salamander GSO/GRO batching | In progress | P3-10 | Linux benchmark: +36% over P3-10 single-segment (444.9 vs 327.4 MiB/s), above the Hysteria reference; the original 95%-of-plain target is under review because per-packet BLAKE2b sets a floor. Bounded segment-aware sends, buffered salts, 64-segment cap, GRO compaction; no MTU/interop regression (ADR-0051) | 1–2 d |
 
 XHTTP is newer than ADR-0002: current Xray releases removed HTTP/2 in favour
 of XHTTP, so it is the compatibility transport to add after the H2 work. P3-6
