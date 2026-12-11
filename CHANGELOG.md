@@ -5,6 +5,13 @@ API stability; APIs and behavior may change between minor releases.
 
 ## Unreleased
 
+- Add bounded segment-aware GSO/GRO batching to the Hysteria2 Salamander
+  wrapper (P3-20): sends carry independent salts per segment, one inner GSO
+  batch, a 64-segment cap, buffered salts, and receive-side GRO compaction.
+  Linux Docker benchmark: 444.9 MiB/s versus 327.4 MiB/s for the single-segment
+  P3-10 baseline (+36%) and 238.7 MiB/s for the Hysteria reference. The
+  95%-of-plain target was withdrawn because per-packet BLAKE2b is mandatory;
+  macOS is unchanged because `quinn-udp` GSO is Linux/Windows only.
 - Add Hysteria2 Salamander obfuscation (ADR-0051, P3-10): an optional `obfs`
   object with `type: "salamander"` and a 4–1024-byte pre-shared key wraps every
   QUIC UDP datagram as `[8-byte salt][BLAKE2b-256(PSK || salt) XOR payload]`.
@@ -13,8 +20,7 @@ API stability; APIs and behavior may change between minor releases.
   typed Hysteria2 inbound/outbound variants and `Quic*Options` gain breaking
   `obfs` fields; JSON remains backward compatible with schema revision 3.
   Reference interop against Hysteria 2.14.0 passed for Salamander TCP and UDP
-  in both directions. Bounded GSO/GRO batching is the conditional P3-20
-  follow-up.
+  in both directions. Bounded GSO/GRO batching is closed under P3-20.
 - Add Hysteria2 Brutal pacing parity (ADR-0050): the controller now uses an
   ACK-delay-compensated 1×–2× BDP window, five-slot ackRate loss compensation,
   and a BBR fallback when the rate is `0`. `Hysteria-CC-RX` selection follows

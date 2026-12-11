@@ -22,6 +22,10 @@ pub(crate) const MAX_PSK_LEN: usize = 1024;
 pub(crate) const MAX_DATAGRAM: usize = 65_535;
 /// QUIC-visible UDP payload when the 8-byte salt is outside the packet.
 pub(crate) const MAX_QUIC_PAYLOAD: u16 = 1464;
+/// Hard cap on one GSO/GRO batch.
+pub(crate) const MAX_SEGMENTS: usize = 64;
+/// Fixed send/receive buffer for a maximum batch.
+pub(crate) const MAX_BUFFER: usize = MAX_SEGMENTS * (MAX_QUIC_PAYLOAD as usize + SALT_LEN);
 
 const KEY_LEN: usize = 32;
 
@@ -54,9 +58,38 @@ pub(crate) enum ObfsError {
     InvalidPassword,
 }
 
+const SALT_BUFFER: usize = 4096;
+
 /// The Salamander key/salt packet wrapper.
 pub(crate) struct Salamander {
     psk: Zeroizing<Vec<u8>>,
+    salts: Mutex<SaltBuffer>,
+}
+
+struct SaltBuffer {
+    bytes: [u8; SALT_BUFFER],
+    offset: usize,
+}
+
+impl SaltBuffer {
+    fn new() -> Self {
+        Self {
+            bytes: [0_u8; SALT_BUFFER],
+            offset: SALT_BUFFER,
+        }
+    }
+
+    fn next(&mut self) -> Option<[u8; SALT_LEN]> {
+        if self.offset + SALT_LEN > SALT_BUFFER {
+            getrandom::fill(&mut self.bytes).ok()?;
+            self.offset = 0;
+        }
+        let salt: [u8; SALT_LEN] = self.bytes[self.offset..self.offset + SALT_LEN]
+            .try_into()
+            .ok()?;
+        self.offset += SALT_LEN;
+        Some(salt)
+    }
 }
 
 impl Salamander {
@@ -66,6 +99,7 @@ impl Salamander {
         }
         Ok(Self {
             psk: Zeroizing::new(password.to_vec()),
+            salts: Mutex::new(SaltBuffer::new()),
         })
     }
 
@@ -81,8 +115,11 @@ impl Salamander {
     }
 
     pub(crate) fn seal(&self, payload: &[u8], out: &mut [u8]) -> Option<usize> {
-        let mut salt = [0_u8; SALT_LEN];
-        getrandom::fill(&mut salt).ok()?;
+        let salt = self
+            .salts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .next()?;
         self.seal_with_salt(salt, payload, out)
     }
 
@@ -99,6 +136,36 @@ impl Salamander {
             out[SALT_LEN + index] = *byte ^ key[index % KEY_LEN];
         }
         Some(length)
+    }
+
+    /// Obfuscates a GSO batch. Returns `(wire length, wire segment size)`.
+    fn seal_batch(
+        &self, payload: &[u8], segment_size: usize, out: &mut [u8],
+    ) -> Option<(usize, usize)> {
+        if payload.is_empty() || segment_size == 0 || segment_size > payload.len() {
+            return None;
+        }
+        let segments = payload.len().div_ceil(segment_size);
+        if segments == 0 || segments > MAX_SEGMENTS {
+            return None;
+        }
+        let wire_length = payload.len().checked_add(segments.checked_mul(SALT_LEN)?)?;
+        if wire_length > out.len() {
+            return None;
+        }
+        let wire_segment = segment_size.checked_add(SALT_LEN)?;
+        let mut offset = 0;
+        let mut written = 0;
+        while offset < payload.len() {
+            let length = segment_size.min(payload.len() - offset);
+            let sealed = self.seal(&payload[offset..offset + length], &mut out[written..])?;
+            if sealed != length + SALT_LEN {
+                return None;
+            }
+            offset += length;
+            written += sealed;
+        }
+        (written == wire_length).then_some((wire_length, wire_segment))
     }
 
     pub(crate) fn open(&self, packet: &[u8], out: &mut [u8]) -> Option<usize> {
@@ -128,8 +195,8 @@ impl ObfsSocket {
         Ok(Self {
             inner,
             salamander: Salamander::new(password)?,
-            send: Mutex::new(vec![0_u8; MAX_DATAGRAM]),
-            recv: Mutex::new(vec![0_u8; MAX_DATAGRAM]),
+            send: Mutex::new(vec![0_u8; MAX_BUFFER]),
+            recv: Mutex::new(vec![0_u8; MAX_BUFFER]),
         })
     }
 }
@@ -140,28 +207,43 @@ impl AsyncUdpSocket for ObfsSocket {
     }
 
     fn try_send(&self, transmit: &Transmit) -> io::Result<()> {
-        if transmit.segment_size.is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "GSO is not supported with Salamander",
-            ));
-        }
         let payload = transmit.contents;
-        if payload.is_empty() || payload.len() > MAX_DATAGRAM - SALT_LEN {
+        if payload.is_empty()
+            || transmit
+                .segment_size
+                .is_some_and(|segment| segment > MAX_DATAGRAM - SALT_LEN)
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Salamander payload is outside the datagram bound",
             ));
         }
         let mut buffer = self.send.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(length) = self.salamander.seal(payload, &mut buffer) else {
-            return Err(io::Error::other("Salamander packet is too large"));
+        let (length, segment_size) = match transmit.segment_size {
+            Some(segment_size) => {
+                let Some((length, wire_segment)) =
+                    self.salamander
+                        .seal_batch(payload, segment_size, &mut buffer)
+                else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Salamander batch is outside the segment bound",
+                    ));
+                };
+                (length, Some(wire_segment))
+            }
+            None => {
+                let Some(length) = self.salamander.seal(payload, &mut buffer) else {
+                    return Err(io::Error::other("Salamander packet is too large"));
+                };
+                (length, None)
+            }
         };
         self.inner.try_send(&Transmit {
             destination: transmit.destination,
             ecn: transmit.ecn,
             contents: &buffer[..length],
-            segment_size: None,
+            segment_size,
             src_ip: transmit.src_ip,
         })
     }
@@ -236,11 +318,11 @@ impl AsyncUdpSocket for ObfsSocket {
     }
 
     fn max_transmit_segments(&self) -> usize {
-        1
+        self.inner.max_transmit_segments().clamp(1, MAX_SEGMENTS)
     }
 
     fn max_receive_segments(&self) -> usize {
-        1
+        self.inner.max_receive_segments().clamp(1, MAX_SEGMENTS)
     }
 
     fn may_fragment(&self) -> bool {
@@ -257,6 +339,47 @@ impl fmt::Debug for ObfsSocket {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    #[derive(Debug, Default)]
+    struct CaptureSocket {
+        sent: Mutex<Option<(Vec<u8>, Option<usize>)>>,
+    }
+
+    impl AsyncUdpSocket for CaptureSocket {
+        fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
+            Box::pin(ReadyPoller)
+        }
+
+        fn try_send(&self, transmit: &Transmit) -> io::Result<()> {
+            *self.sent.lock().expect("sent") =
+                Some((transmit.contents.to_vec(), transmit.segment_size));
+            Ok(())
+        }
+
+        fn poll_recv(
+            &self, _cx: &mut Context<'_>, _bufs: &mut [IoSliceMut<'_>], _meta: &mut [RecvMeta],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Pending
+        }
+
+        fn local_addr(&self) -> io::Result<SocketAddr> {
+            Ok(SocketAddr::from(([127, 0, 0, 1], 0)))
+        }
+
+        fn max_transmit_segments(&self) -> usize {
+            4
+        }
+    }
+
+    #[derive(Debug)]
+    struct ReadyPoller;
+
+    impl UdpPoller for ReadyPoller {
+        fn poll_writable(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
 
     #[test]
     fn matches_the_reference_known_answer() {
@@ -288,6 +411,49 @@ mod tests {
             assert_eq!(opened, length);
             assert_eq!(output, payload);
         }
+    }
+
+    #[test]
+    fn tries_a_gso_batch_when_the_inner_socket_supports_it() {
+        let inner = Arc::new(CaptureSocket::default());
+        let socket = ObfsSocket::new(inner.clone(), b"secret").expect("socket");
+        let payload: Vec<u8> = (0_u8..10).collect();
+        socket
+            .try_send(&Transmit {
+                destination: SocketAddr::from(([127, 0, 0, 1], 1)),
+                ecn: None,
+                contents: &payload,
+                segment_size: Some(4),
+                src_ip: None,
+            })
+            .expect("send");
+        let captured = inner.sent.lock().expect("sent").clone().expect("sent");
+        assert_eq!(captured.1, Some(12));
+        assert_eq!(captured.0.len(), 10 + 3 * SALT_LEN);
+    }
+
+    #[test]
+    fn batches_segments_with_independent_salts() {
+        let salamander = Salamander::new(b"secret").expect("salamander");
+        let payload: Vec<u8> = (0_u8..10).collect();
+        let mut wire = [0_u8; 64];
+        let (length, segment) = salamander
+            .seal_batch(&payload, 4, &mut wire)
+            .expect("batch");
+        assert_eq!(segment, 4 + SALT_LEN);
+        assert_eq!(length, payload.len() + 3 * SALT_LEN);
+        let mut decoded = Vec::new();
+        let mut offset = 0;
+        while offset < length {
+            let size = (length - offset).min(segment);
+            let mut output = [0_u8; 4];
+            let opened = salamander
+                .open(&wire[offset..offset + size], &mut output)
+                .expect("open");
+            decoded.extend_from_slice(&output[..opened]);
+            offset += size;
+        }
+        assert_eq!(decoded, payload);
     }
 
     #[test]

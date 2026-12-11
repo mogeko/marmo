@@ -302,3 +302,53 @@ reference. The reference-alignment part of the P3-20 gate passes; P3-20 remains
 a candidate only if bounded GSO/GRO batching can recover at least 5% of the
 remaining plain-path gap. The decision remains at the P3-10 exit review, with
 the release benchmark as the input.
+
+## Amendment 3 (2026-12-11)
+
+The P3-20 candidate is implemented on `feat/p3-20-salamander-batching`:
+`ObfsSocket` now batches sends up to the inner socket's segment cap (hard
+capped at 64), obfuscates each segment with an independent salt, and handles a
+GRO batch on receive. The release benchmark on macOS is unchanged (about
+159 MiB/s for marmo-to-marmo Salamander) because `quinn-udp` enables GSO only
+on Linux and Windows; macOS cannot exercise the optimization. The P3-20 exit
+criterion remains Linux loopback validation, not a macOS result. P3-20 is not
+closed yet.
+
+## Amendment 4 (2026-12-11)
+
+The P3-20 candidate was also benchmarked in a Linux arm64 Docker container
+(`rust:1-trixie`, Hysteria 2.14.0 linux-arm64), where `quinn-udp` enables GSO
+and GRO. The marmo-to-marmo result is 444.9 MiB/s with Salamander versus
+724.0 MiB/s plain and 327.4 MiB/s for the P3-10 single-segment baseline. The
+candidate therefore improves Salamander throughput by about 36% and is about
+86% faster than the Hysteria Salamander reference (238.7 MiB/s) in the same
+topology.
+
+The original P3-20 target of at least 95% of plain QUIC is not reachable:
+per-packet BLAKE2b is mandatory, and the reference itself reaches only 58% of
+plain on this path. P3-20 remains open pending a decision on whether to replace
+that target with "material improvement over P3-10 while staying above the
+reference" or to pursue a separate hash/backend optimization.
+
+## Amendment 5 (2026-12-11)
+
+P3-20 is accepted and closed with revised acceptance criteria. The original
+"at least 95% of plain QUIC" target is withdrawn: per-packet BLAKE2b is
+mandatory, and the Hysteria reference itself reaches only 58% of plain on the
+Linux benchmark path.
+
+The closed P3-20 scope is:
+
+- bounded segment-aware GSO/GRO sends with independent salts per segment;
+- buffered salts to avoid a `getrandom` syscall per packet;
+- a 64-segment cap and fixed 64 KiB-class buffers;
+- receive-side GRO compaction;
+- no wire-format, MTU 1464/1472, or reference-interop regression.
+
+Measured acceptance on Linux arm64 Docker (`rust:1-trixie`, Hysteria 2.14.0):
+
+- marmo Salamander: 444.9 MiB/s;
+- P3-10 single-segment baseline: 327.4 MiB/s (+36%);
+- Hysteria Salamander reference: 238.7 MiB/s (marmo ~86% faster).
+
+P3-20 is not a Phase 3 gate item and Phase 4 does not depend on it.

@@ -85,9 +85,9 @@ Everything else is future work (§19):
 | VLESS inbound/outbound (TCP/TLS/WS/H2/gRPC/XHTTP, TCP/UoT/XUDP, Mux.Cool) | gRPC multi-mode (P3-13), XHTTP `auto` (P3-18), packet-up POST migration (P3-19) |
 | VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2/gRPC/XHTTP) | gRPC multi-mode (P3-13), XHTTP `auto` (P3-18), packet-up POST migration (P3-19) |
 | TLS 1.3 client/server, ALPN, mTLS | `http_head` probes, jitter, backoff |
-| QUIC endpoint, stream, and datagram adapters (`quinn`) | injected masquerade (P3-12); conditional Salamander GSO/GRO (P3-20) |
+| QUIC endpoint, stream, and datagram adapters (`quinn`) | injected masquerade (P3-12); Salamander GSO/GRO batching (P3-20) |
 | TUIC v5 inbound/outbound over QUIC | — |
-| Hysteria2 inbound/outbound over QUIC | injected masquerade (P3-12); conditional Salamander GSO/GRO (P3-20) |
+| Hysteria2 inbound/outbound over QUIC | injected masquerade (P3-12); Salamander GSO/GRO batching (P3-20) |
 | manual/RR/random/fallback/least-latency, TCP probes, root-level H2 pooling | — |
 | domain/suffix/keyword/CIDR/port/range/inbound rules; injected domain/IP sets | TUN, transparent proxying |
 | process rules via an injected `ProcessResolver` | Windows-specific process matching |
@@ -392,8 +392,8 @@ case-insensitively, and failures take the same masquerade path (ADR-0049). Its
 `congestion` option adds a bounded ACK-delay-compensated Brutal-compatible
 controller with ackRate loss compensation and a BBR fallback on top of BBR,
 CUBIC, and NewReno (ADR-0050). An optional `obfs` object adds Salamander at the
-UDP socket boundary with a 1464-byte QUIC payload and single-segment GSO/GRO
-(ADR-0051); P3-20 is the conditional batching follow-up.
+UDP socket boundary with a 1464-byte QUIC payload (ADR-0051); P3-10 is
+single-segment and P3-20 adds bounded batching; the Linux benchmark is closed.
 
 `Dialer` and `Transport` are builders, not per-operation vtables. A stream
 layer implements `Layer` once; the stack is composed at startup and the hot
@@ -742,8 +742,8 @@ are implemented (P3-7, ADR-0048). Hysteria2
 uses HTTP/3 authentication and QUIC datagrams (ADR-0037); multi-user
 authentication is implemented (P3-11, ADR-0049), Brutal parity is implemented
 (P3-9, ADR-0050), Salamander is implemented (P3-10, ADR-0051), and the
-injected masquerade provider remains a follow-up (P3-12). P3-20 is the
-conditional Salamander GSO/GRO follow-up.
+injected masquerade provider remains a follow-up (P3-12). P3-20 is closed with
+bounded Salamander GSO/GRO batching.
 
 VLESS supports TCP, simple UoT over every transport, and XUDP over TCP, TLS,
 WebSocket, HTTP/2, and gRPC (XUDP is rejected over XHTTP), with the strict
@@ -1279,7 +1279,7 @@ The current release line is `0.0.4`. The dependency-ordered work list is in
 | XHTTP XMUX unbounded growth | explicit 16-connection and 256-session caps; packet-up request-budget overshoot is bounded per session and tracked as P3-19 (ADR-0047) |
 | Hysteria2 HTTP/3 dependency and handoff | h3/h3-quinn adapter is isolated; a handoff test proves the QUIC connection survives auth |
 | Hysteria2 Brutal approximation | ACK-delay-compensated 1×–2× BDP window, ackRate loss compensation, and BBR fallback; `quinn`'s pacer shape remains approximate (ADR-0050) |
-| Hysteria2 Salamander obfuscation | obfuscation only, not encryption; PSK 4–1024 bytes; 1464/1472 MTU split; single-segment GSO/GRO in P3-10 (ADR-0051) |
+| Hysteria2 Salamander obfuscation | obfuscation only, not encryption; PSK 4–1024 bytes; 1464/1472 MTU split; P3-10 single-segment; P3-20 bounded batching (ADR-0051) |
 | Hysteria2 Brutal endpoint-wide rate | one rate handle per QUIC endpoint (ADR-0046); an inbound shares the most recent positive client rate; per-connection server rates need a new transport API |
 | Hysteria2 masquerade fingerprinting | static string or 404 in P3-4; P3-12 adds injected file/proxy content |
 | gRPC trailer and half-close mismatch | h2 loopback tests; missing `grpc-status` accepted; reference interop records the observed close behavior |

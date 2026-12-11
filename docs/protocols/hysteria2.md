@@ -143,9 +143,9 @@ the confidentiality and identity boundary, and a wrong PSK simply fails the
 QUIC handshake.
 
 Salamander adds 8 bytes per datagram. marmo advertises a 1464-byte QUIC UDP
-payload and accepts a 1472-byte wire datagram; `quinn` GSO/GRO is disabled in
-P3-10, matching Hysteria's single-datagram obfuscation path. Bounded
-segment-aware batching is the conditional P3-20 follow-up.
+payload and accepts a 1472-byte wire datagram. P3-10 is single-segment,
+matching Hysteria's single-datagram obfuscation path; P3-20 adds bounded
+segment-aware GSO/GRO batching with buffered salts.
 
 ## Bounds
 

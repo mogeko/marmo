@@ -79,10 +79,9 @@ connection plane and `mux` configuration under ADR-0043/ADR-0044.
 
 ## Phase 3 — QUIC, TUIC, Hysteria2, gRPC, XHTTP
 
-**Status: in progress.** P3-1 through P3-11, and P3-14 through P3-17 are
-complete. P3-12 and P3-13 are Phase 3 follow-ups; P3-18 and P3-19 are XHTTP
-follow-ups and are not gate items. P3-20 is a conditional Salamander GSO/GRO
-decision that follows the P3-10 exit review.
+**Status: in progress.** P3-1 through P3-11, P3-14 through P3-17, and P3-20
+are complete. P3-12 and P3-13 are Phase 3 follow-ups; P3-18 and P3-19 are XHTTP
+follow-ups and are not gate items.
 
 | ID | Item | Status | Depends on | Exit criteria | Estimate |
 | --- | --- | --- | --- | --- | --- |
@@ -105,7 +104,7 @@ decision that follows the P3-10 exit review.
 | P3-17 | XHTTP XMUX connection reuse | Done | P3-6; P3-14 for h3 | Xray-compatible `transport.xmux` defaults and ranges, bounded `maxConcurrency`, `maxConnections`, `cMaxReuseTimes`, `hMaxRequestTimes`, `hMaxReusableSecs`, `hKeepAlivePeriod`; H2/H3 outbound integration; no unbounded connections; Xray interop; packet-up migration is P3-19 (ADR-0047) | 4–6 d |
 | P3-18 | XHTTP `auto` mode | Planned (conditional) | P3-15, P3-16 | Client `auto` resolution and server dispatch across stream-one, stream-up, and packet-up over H2/H3, session-kind conflict rules, Xray interop; only if drop-in auto compatibility is required | 3–5 d |
 | P3-19 | XHTTP packet-up POST migration | Planned (follow-up) | P3-16, P3-17 | Migrate packet-up POSTs to a fresh physical connection when `hMaxRequestTimes` is exhausted without breaking the download stream; bounded; Xray interop | 1–2 d |
-| P3-20 | Hysteria2 Salamander GSO/GRO batching | Planned (conditional) | P3-10 | Decision gate after P3-10: compare single-segment against plain QUIC and Hysteria 2.14.0 Salamander per platform; implement bounded segment-aware only for a material gap (>10% below reference or <90% plain, projected ≥5% recovery), otherwise record and close. If implemented: per-segment salt/XOR, adjusted `segment_size`/`stride`, one inner send per batch, 64-segment cap, no MTU/interop regression (ADR-0051) | 1–2 d |
+| P3-20 | Hysteria2 Salamander GSO/GRO batching | Done | P3-10 | Bounded segment-aware sends, buffered salts, 64-segment cap, GRO compaction, no MTU/interop regression; Linux benchmark +36% over P3-10 single-segment (444.9 vs 327.4 MiB/s) and above Hysteria 2.14.0 Salamander (238.7 MiB/s). The former ≥95%-of-plain target is withdrawn because per-packet BLAKE2b is mandatory (ADR-0051) | 1–2 d |
 
 XHTTP is newer than ADR-0002: current Xray releases removed HTTP/2 in favour
 of XHTTP, so it is the compatibility transport to add after the H2 work. P3-6
@@ -135,9 +134,9 @@ ADR-0049. Brutal parity is closed under ADR-0050 with an ACK-delay-compensated
 1×–2× BDP window, ackRate loss compensation, BBR fallback, and corrected
 CC-RX selection; the exact `quinn` pacer shape remains an upstream follow-up.
 Salamander obfuscation is closed under ADR-0051 (P3-10) with a 1464/1472-byte
-MTU split and single-segment operation. P3-20 is the decision-gated GSO/GRO
-follow-up; an injected masquerade provider for file/reverse-proxy content
-(P3-12) remains a follow-up. Port hopping, ACLs, and sniffing are deployment
+MTU split and single-segment P3-10 operation. P3-20 is closed with bounded
+GSO/GRO batching and buffered salts; an injected masquerade provider for
+file/reverse-proxy content (P3-12) remains a follow-up. Port hopping, ACLs, and sniffing are deployment
 features outside the library.
 
 gRPC landed in P3-5 under ADR-0038 with gun mode only
@@ -199,7 +198,7 @@ P1 core (net, config, relay, limits)
   |
   +--> P3-1 datagram/QUIC boundary --> P3-2 QUIC --> P3-3 TUIC --> P3-7 TUIC multi-user
                                                    --> P3-4 Hysteria2 --> P3-9 Brutal parity
-                                                                     --> P3-10 Salamander --> P3-20 Salamander batching (conditional)
+                                                                     --> P3-10 Salamander --> P3-20 Salamander batching
                                                                      --> P3-11 Hysteria2 multi-user
                                                                      --> P3-12 masquerade provider
                               P3-2 + P3-3 ---------> P3-8 QUIC pooling
@@ -231,9 +230,10 @@ P1 core (net, config, relay, limits)
    closed under ADR-0050: the Brutal window follows ACK delay, loss
    compensation and CC-RX selection are correct, and `rate == 0` falls back to
    BBR. P3-10 is closed under ADR-0051 with Salamander obfuscation; P3-12
-   remains a follow-up for an injected masquerade provider. P3-20 is the
-   decision-gated Salamander GSO/GRO follow-up after P3-10 and is not a gate
-   item.
+   remains a follow-up for an injected masquerade provider. P3-20 is closed
+   with bounded Salamander GSO/GRO batching; Linux validation showed +36% over
+   the P3-10 single-segment baseline and above the Hysteria reference. It is
+   not a gate item.
 6. Phase 4 TUN/transparent depends on routing and platform work; production-readiness review
    is last; an external audit is optional under the current pre-stability policy.
 
