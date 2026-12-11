@@ -58,9 +58,38 @@ pub(crate) enum ObfsError {
     InvalidPassword,
 }
 
+const SALT_BUFFER: usize = 4096;
+
 /// The Salamander key/salt packet wrapper.
 pub(crate) struct Salamander {
     psk: Zeroizing<Vec<u8>>,
+    salts: Mutex<SaltBuffer>,
+}
+
+struct SaltBuffer {
+    bytes: [u8; SALT_BUFFER],
+    offset: usize,
+}
+
+impl SaltBuffer {
+    fn new() -> Self {
+        Self {
+            bytes: [0_u8; SALT_BUFFER],
+            offset: SALT_BUFFER,
+        }
+    }
+
+    fn next(&mut self) -> Option<[u8; SALT_LEN]> {
+        if self.offset + SALT_LEN > SALT_BUFFER {
+            getrandom::fill(&mut self.bytes).ok()?;
+            self.offset = 0;
+        }
+        let salt: [u8; SALT_LEN] = self.bytes[self.offset..self.offset + SALT_LEN]
+            .try_into()
+            .ok()?;
+        self.offset += SALT_LEN;
+        Some(salt)
+    }
 }
 
 impl Salamander {
@@ -70,6 +99,7 @@ impl Salamander {
         }
         Ok(Self {
             psk: Zeroizing::new(password.to_vec()),
+            salts: Mutex::new(SaltBuffer::new()),
         })
     }
 
@@ -85,8 +115,11 @@ impl Salamander {
     }
 
     pub(crate) fn seal(&self, payload: &[u8], out: &mut [u8]) -> Option<usize> {
-        let mut salt = [0_u8; SALT_LEN];
-        getrandom::fill(&mut salt).ok()?;
+        let salt = self
+            .salts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .next()?;
         self.seal_with_salt(salt, payload, out)
     }
 

@@ -825,6 +825,30 @@ async fn bench_download(proxy: SocketAddr, source: SocketAddr, label: &str) {
 // Run with `cargo test --release ...`; debug-build hashing is not
 // representative of the release path.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "benchmark; run with --release"]
+async fn benchmark_marmo_salamander_throughput() {
+    let (source, source_task) = download_source(BENCH_BYTES).await;
+
+    let server_instance = MarmoInstance::start_udp(&marmo_inbound()).await;
+    let server = server_instance.address();
+    let outbound = MarmoInstance::start(&marmo_outbound(server)).await;
+    let proxy = outbound.address();
+    bench_download(proxy, source, "marmo -> marmo plain").await;
+    outbound.stop().await;
+    server_instance.stop().await;
+
+    let server_instance = MarmoInstance::start_udp(&marmo_inbound_with_obfs()).await;
+    let server = server_instance.address();
+    let outbound = MarmoInstance::start(&marmo_outbound_with_obfs(server)).await;
+    let proxy = outbound.address();
+    bench_download(proxy, source, "marmo -> marmo salamander").await;
+    outbound.stop().await;
+    server_instance.stop().await;
+
+    source_task.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "benchmark; requires a local hysteria binary and --release"]
 async fn benchmark_salamander_throughput() {
     let (source, source_task) = download_source(BENCH_BYTES).await;
