@@ -24,9 +24,9 @@ use crate::sniff::Policy;
 use crate::supervisor::Supervisor;
 
 use super::context::{
-    InboundConfig, InboundKind, InboundSpec, InboundTlsConfig, OutboundConfig, OutboundSpec,
-    TuicCredentials, client_transport, hysteria2_congestion, outbound_tls_config, quic_congestion,
-    server_transport, transport_default_alpn,
+    Hysteria2AuthState, InboundConfig, InboundKind, InboundSpec, InboundTlsConfig, OutboundConfig,
+    OutboundSpec, TuicCredentials, client_transport, hysteria2_congestion, outbound_tls_config,
+    quic_congestion, server_transport, transport_default_alpn,
 };
 use super::serve::{BoundInbound, BoundListener};
 use super::{BindError, BoundInstance, BuildError, Instance, InstanceBuilder};
@@ -361,7 +361,7 @@ impl InstanceBuilder {
                     }
                 }
                 Inbound::Hysteria2 {
-                    password,
+                    auth,
                     tls,
                     congestion,
                     udp,
@@ -373,7 +373,7 @@ impl InstanceBuilder {
                         tls.alpn.push("h3".into());
                     }
                     InboundConfig::Hysteria2 {
-                        password: Arc::new(password.clone()),
+                        auth: Arc::new(Hysteria2AuthState::new(auth)),
                         tls,
                         congestion: hysteria2_congestion(*congestion),
                         udp: *udp,

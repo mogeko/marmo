@@ -5,8 +5,9 @@
 //! rejects the same invalid documents as `Config::from_json`.
 
 use marmo::{
-    ClientAuth, Config, CongestionControl, Endpoint, Inbound, InboundTls, Limits, Mux, MuxMode,
-    MuxUdp, Outbound, Route, Router, SecretString, TuicUser, Uuid,
+    ClientAuth, Config, CongestionControl, Endpoint, Hysteria2Auth, Hysteria2Congestion,
+    Hysteria2User, Inbound, InboundTls, Limits, Mux, MuxMode, MuxUdp, Outbound, Route, Router,
+    SecretString, TuicUser, Uuid,
 };
 
 #[test]
@@ -79,6 +80,54 @@ fn builder_accepts_tuic_multi_user() {
 
     let Inbound::Tuic { users, .. } = &config.inbounds()[0] else {
         panic!("expected tuic inbound");
+    };
+    assert_eq!(users.len(), 2);
+}
+
+#[test]
+fn builder_accepts_hysteria2_multi_user() {
+    let config = Config::builder()
+        .inbound(Inbound::Hysteria2 {
+            tag: "hy2".into(),
+            listen: Endpoint::parse("127.0.0.1:0").expect("listen"),
+            auth: Hysteria2Auth::Users(vec![
+                Hysteria2User {
+                    id: "alice".into(),
+                    password: SecretString::new("one"),
+                },
+                Hysteria2User {
+                    id: "bob".into(),
+                    password: SecretString::new("two"),
+                },
+            ]),
+            tls: InboundTls {
+                certificate: "-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----".into(),
+                private_key: "-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----".into(),
+                alpn: Some(vec!["h3".into()]),
+                client_ca: None,
+                client_auth: ClientAuth::None,
+                handshake_timeout_s: 10,
+            },
+            congestion: Hysteria2Congestion::Bbr,
+            udp: true,
+            masquerade: None,
+        })
+        .outbound(Outbound::Direct {
+            tag: "direct".into(),
+        })
+        .route(Route {
+            rules: Vec::new(),
+            final_outbound: "direct".into(),
+        })
+        .build()
+        .expect("valid config");
+
+    let Inbound::Hysteria2 {
+        auth: Hysteria2Auth::Users(users),
+        ..
+    } = &config.inbounds()[0]
+    else {
+        panic!("expected hysteria2 multi-user inbound");
     };
     assert_eq!(users.len(), 2);
 }

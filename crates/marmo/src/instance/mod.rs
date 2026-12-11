@@ -31,7 +31,9 @@ mod context;
 mod error;
 mod serve;
 
-pub(crate) use context::{Context, InboundSpec, OutboundSpec, OutboundTlsConfig, TuicCredentials};
+pub(crate) use context::{
+    Context, Hysteria2AuthState, InboundSpec, OutboundSpec, OutboundTlsConfig, TuicCredentials,
+};
 pub use error::{BindError, BuildError, ServeError};
 use serve::BoundInbound;
 

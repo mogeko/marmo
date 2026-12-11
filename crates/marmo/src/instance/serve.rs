@@ -481,7 +481,7 @@ async fn serve_quic_inbound(
                                         .await;
                                     }
                                     InboundKind::Hysteria2 {
-                                        password,
+                                        auth,
                                         udp,
                                         masquerade,
                                         brutal_rate,
@@ -491,7 +491,7 @@ async fn serve_quic_inbound(
                                             connection,
                                             task_context,
                                             task_tag,
-                                            password,
+                                            auth,
                                             udp,
                                             masquerade,
                                             brutal_rate,

@@ -53,9 +53,9 @@ pub(crate) struct RawInbound {
     /// VLESS UUID.
     #[serde(default)]
     pub uuid: Option<String>,
-    /// TUIC credential entries.
+    /// Multi-user credential entries for TUIC and Hysteria2.
     #[serde(default)]
-    pub users: Option<Vec<RawTuicUser>>,
+    pub users: Option<Vec<RawInboundUser>>,
     /// TLS settings for protocols that terminate TLS.
     #[serde(default)]
     pub tls: Option<InboundTls>,
@@ -105,19 +105,28 @@ impl Drop for RawInbound {
     }
 }
 
-/// One TUIC credential entry.
+/// One multi-user credential entry.
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct RawTuicUser {
+pub(crate) struct RawInboundUser {
     /// TUIC user UUID.
-    pub(crate) uuid: String,
-    /// TUIC password; zeroized on drop.
+    #[serde(default)]
+    pub(crate) uuid: Option<String>,
+    /// Hysteria2 authentication ID.
+    #[serde(default)]
+    pub(crate) id: Option<String>,
+    /// Password; zeroized on drop.
     pub(crate) password: String,
 }
 
-impl Drop for RawTuicUser {
+impl Drop for RawInboundUser {
     fn drop(&mut self) {
-        self.uuid.zeroize();
+        if let Some(uuid) = self.uuid.as_mut() {
+            uuid.zeroize();
+        }
+        if let Some(id) = self.id.as_mut() {
+            id.zeroize();
+        }
         self.password.zeroize();
     }
 }

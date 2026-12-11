@@ -333,6 +333,13 @@ fn validates_tuic_multi_user() {
     }]));
     assert_json_path(error(&unknown_field), "inbounds[0].users[0].name");
 
+    let id_on_tuic = inbound(json!([{
+        "uuid": "00000000-0000-0000-0000-000000000001",
+        "id": "alice",
+        "password": "one"
+    }]));
+    assert_path(error(&id_on_tuic), "inbounds[0].users[0].id");
+
     let both = json!({
         "inbounds": [{
             "tag": "tu",
@@ -365,7 +372,7 @@ fn validates_tuic_multi_user() {
         }]
     })
     .to_string();
-    assert_path(error(&non_tuic), "inbounds[0]");
+    assert_path(error(&non_tuic), "inbounds[0].users");
 
     let at_cap: Vec<_> = (0..MAX_TUIC_USERS)
         .map(|index| json!({ "uuid": format!("{index:032x}"), "password": "p" }))
@@ -440,6 +447,112 @@ fn validates_hysteria2() {
             "tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"}
         }]}"#;
     assert_path(error(tuic_field_on_hysteria2), "inbounds[0]");
+}
+
+#[test]
+fn validates_hysteria2_multi_user() {
+    fn inbound(users: serde_json::Value) -> String {
+        json!({
+            "inbounds": [{
+                "tag": "hy",
+                "protocol": "hysteria2",
+                "listen": "127.0.0.1:443",
+                "users": users,
+                "tls": {
+                    "certificate": "-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----",
+                    "private_key": "-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"
+                }
+            }]
+        })
+        .to_string()
+    }
+
+    let good = inbound(json!([
+        { "id": "alice", "password": "one" },
+        { "id": "bob", "password": "a:b" }
+    ]));
+    assert!(parse(&good).is_ok());
+
+    let empty = inbound(json!([]));
+    assert_path(error(&empty), "inbounds[0].users");
+
+    let at_cap: Vec<_> = (0..MAX_HYSTERIA2_USERS)
+        .map(|index| json!({ "id": format!("user{index}"), "password": "p" }))
+        .collect();
+    assert!(parse(&inbound(json!(at_cap))).is_ok());
+
+    let over_cap: Vec<_> = (0..=MAX_HYSTERIA2_USERS)
+        .map(|index| json!({ "id": format!("user{index}"), "password": "p" }))
+        .collect();
+    assert_path(error(&inbound(json!(over_cap))), "inbounds[0].users");
+
+    let duplicate = inbound(json!([
+        { "id": "Alice", "password": "one" },
+        { "id": "alice", "password": "two" }
+    ]));
+    assert_path(error(&duplicate), "inbounds[0].users[1].id");
+
+    let empty_id = inbound(json!([{ "id": "", "password": "one" }]));
+    assert_path(error(&empty_id), "inbounds[0].users[0].id");
+
+    let colon_id = inbound(json!([{ "id": "a:b", "password": "one" }]));
+    assert_path(error(&colon_id), "inbounds[0].users[0].id");
+
+    let non_ascii_id = inbound(json!([{ "id": "álice", "password": "one" }]));
+    assert_path(error(&non_ascii_id), "inbounds[0].users[0].id");
+
+    let empty_password = inbound(json!([{ "id": "alice", "password": "" }]));
+    assert_path(error(&empty_password), "inbounds[0].users[0].password");
+
+    let uuid_on_hysteria2 = inbound(json!([{
+        "uuid": "00000000-0000-0000-0000-000000000001",
+        "password": "one"
+    }]));
+    assert_path(error(&uuid_on_hysteria2), "inbounds[0].users[0].uuid");
+
+    let name = inbound(json!([{ "name": "alice", "password": "one" }]));
+    assert_json_path(error(&name), "inbounds[0].users[0].name");
+
+    let both = json!({
+        "inbounds": [{
+            "tag": "hy",
+            "protocol": "hysteria2",
+            "listen": "127.0.0.1:443",
+            "password": "secret",
+            "users": [{ "id": "alice", "password": "one" }],
+            "tls": {
+                "certificate": "-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----",
+                "private_key": "-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"
+            }
+        }]
+    })
+    .to_string();
+    assert_path(error(&both), "inbounds[0].users");
+
+    let neither = json!({
+        "inbounds": [{
+            "tag": "hy",
+            "protocol": "hysteria2",
+            "listen": "127.0.0.1:443",
+            "tls": {
+                "certificate": "-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----",
+                "private_key": "-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"
+            }
+        }]
+    })
+    .to_string();
+    assert_path(error(&neither), "inbounds[0].password");
+
+    let users_on_socks = json!({
+        "inbounds": [{
+            "tag": "socks",
+            "protocol": "socks5",
+            "listen": "127.0.0.1:1080",
+            "users": [{ "id": "alice", "password": "one" }]
+        }]
+    })
+    .to_string();
+    assert_path(error(&users_on_socks), "inbounds[0].users");
 }
 
 #[test]

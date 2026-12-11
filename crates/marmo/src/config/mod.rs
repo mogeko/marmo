@@ -24,13 +24,16 @@ pub use schema::{
     UdpRelayMode, VmessSecurity, XhttpMode, Xmux, XmuxRange,
 };
 pub use secret::SecretString;
-pub use typed::{Inbound, Outbound, TuicUser};
+pub use typed::{Hysteria2Auth, Hysteria2User, Inbound, Outbound, TuicUser};
 
 /// Upper bound for a configuration document (4 MiB).
 pub const MAX_CONFIG_BYTES: usize = 4 * 1024 * 1024;
 
 /// Maximum TUIC credentials on one inbound (ADR-0048).
 pub(crate) const MAX_TUIC_USERS: usize = 1024;
+
+/// Maximum Hysteria2 credentials on one inbound (ADR-0049).
+pub(crate) const MAX_HYSTERIA2_USERS: usize = 1024;
 
 /// The whole configuration document, after validation (ADR-0032).
 ///
