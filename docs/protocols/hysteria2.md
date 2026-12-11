@@ -102,11 +102,20 @@ Address length varint | Address string | Payload
 ## Congestion
 
 The client sends its receive rate in `Hysteria-CC-RX`; the server may return
-its own receive rate, `0`, or `auto`. marmo supports BBR, CUBIC, NewReno, and a
-fixed-rate Brutal-compatible controller. The Brutal controller computes its
-window from `rate × SRTT`, ignores loss, and is updated after authentication.
-It is an approximation of quic-go's separate pacer and loss compensation;
-exact pacing parity is P3-9.
+its own receive rate, `0`, or `auto`. The special values follow the protocol:
+
+- client sends `0`: the server uses BBR instead of Brutal;
+- server returns `0`: no receive limit; the client uses its own `up_bps`;
+- server returns `auto`: the client uses BBR.
+
+marmo supports BBR, CUBIC, NewReno, and Brutal. The Brutal controller uses
+`window = rate × (SRTT + min(ACK delay, SRTT)) / ackRate`, with five
+one-second ack/loss slots, a 50-sample minimum, and an ack-rate floor of `0.8`.
+`rate == 0` selects BBR. The window floor is two MTUs because `quinn` blocks a
+full packet when `in_flight + bytes >= window`. This matches the reference
+throughput envelope, not its token-bucket shape; exact pacer parity waits for
+an upstream `quinn` hook (ADR-0050). The rate handle is endpoint-wide
+(ADR-0046).
 
 ## Bounds
 

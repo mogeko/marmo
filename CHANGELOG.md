@@ -5,6 +5,14 @@ API stability; APIs and behavior may change between minor releases.
 
 ## Unreleased
 
+- Add Hysteria2 Brutal pacing parity (ADR-0050): the controller now uses an
+  ACK-delay-compensated 1×–2× BDP window, five-slot ackRate loss compensation,
+  and a BBR fallback when the rate is `0`. `Hysteria-CC-RX` selection follows
+  the protocol: client `auto` selects BBR, server `0` lets the client use its
+  own `up_bps`, and a positive server rate is capped by the client's `up_bps`.
+  The inbound answers `hysteria-cc-rx: 0` instead of `auto`. The `quinn` pacer
+  token-bucket shape remains approximate; exact pacer parity waits for an
+  upstream hook.
 - Add Hysteria2 multi-user authentication (ADR-0049): a Hysteria2 inbound
   accepts either the existing opaque `password` or a bounded `users` array of
   up to 1024 `{id, password}` entries. Multi-user clients send `id:password`;

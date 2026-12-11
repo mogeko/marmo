@@ -1,6 +1,6 @@
 # ADR-0050: Hysteria2 Brutal pacing parity within `quinn` 0.11
 
-- Status: Proposed
+- Status: Accepted (2026-12-11)
 - Date: 2026-12-11
 - Deciders: @mogeko
 - Related: ADR-0009, ADR-0018, ADR-0033, ADR-0035, ADR-0037, ADR-0046,
@@ -54,6 +54,22 @@ packages to depend on git or path sources. A `quinn-proto` fork with a
 tests, but a downstream build resolves the official `quinn-proto`; the
 published crate would not compile. Exact pacer parity therefore needs an
 upstream `quinn` release, not a `[patch]`.
+
+### Endpoint-wide rate
+
+ADR-0046 records that Hysteria2 Brutal uses one rate handle per QUIC endpoint.
+`marmo-transport` keeps that boundary in P3-9:
+
+- an outbound pool shares one handle, which is correct because every physical
+  connection dials the same server with the same client configuration;
+- an inbound endpoint with several clients shares the most recently applied
+  positive `Hysteria-CC-RX` value; a fresh endpoint starts at `0` and uses BBR.
+
+Per-connection server rates would need a new transport API that associates a
+rate handle with each accepted connection. That is outside P3-9 and would need
+its own ADR. The server therefore never overwrites a positive endpoint rate
+with `0`; a `0`-only client on a used endpoint inherits the endpoint's current
+rate instead of forcing every connection to BBR.
 
 ### CC-RX semantics
 
@@ -111,8 +127,14 @@ Replace `window = rate × SRTT` with an ACK-delay-aware BDP:
 
 ```text
 effective_rtt = SRTT + min(estimated_ack_delay, SRTT)   // 1×–2× BDP
-window        = rate × effective_rtt / ack_rate          // [MTU, 1 GiB]
+window        = rate × effective_rtt / ack_rate          // [2 × MTU, 1 GiB]
 ```
+
+The `2 × MTU` floor is deliberate: `quinn` blocks when
+`in_flight + bytes_to_send >= window`, so a one-MTU window blocks every
+full-sized packet. The reference's one-datagram minimum assumes a `<=` check.
+For a very small configured rate the floor can exceed the nominal BDP; that is
+bounded by two MTUs per connection.
 
 - `estimated_ack_delay` is an EWMA of `(now - sent) - rtt.get()` from
   `on_ack`, clamped to `min(SRTT, 1 s)`. `rtt.get()` is `quinn`'s adjusted
@@ -160,8 +182,9 @@ Client (`crates/marmo/src/outbound/hysteria2.rs`):
 
 Server (`crates/marmo/src/inbound/hysteria2.rs`):
 
-- a positive client `Hysteria-CC-RX` sets the send rate;
-- `0`, missing, or an invalid value leaves `rate = 0` (BBR fallback);
+- a positive client `Hysteria-CC-RX` updates the endpoint-wide send rate;
+- `0`, missing, or an invalid value does not overwrite an existing positive
+  endpoint rate; a fresh endpoint (rate `0`) uses the BBR fallback;
 - answer `Hysteria-CC-RX: 0` instead of `auto`, matching Hysteria's default
   `MaxRx = 0`; a client interprets `0` as "no server limit".
 
@@ -177,6 +200,7 @@ never create a zero-sized window.
 | ack-rate floor | 0.8 |
 | ACK-delay estimate | EWMA, ≤ `min(SRTT, 1 s)` |
 | window multiplier | 1×–2× BDP |
+| window floor | 2 × MTU |
 | window ceiling | 1 GiB |
 | rate conversion | clamp above `2^53` before `f64` |
 
@@ -230,6 +254,11 @@ Negative:
 - Lost packet counts are derived from `lost_bytes / MTU`; `quinn` does not
   expose the lost packet list.
 - The ACK-delay estimate can be noisy on paths with queueing.
+- The two-MTU window floor can exceed a very small configured rate; without it
+  `quinn` blocks every full-sized packet on low-RTT paths.
+- The QUIC endpoint has one rate handle (ADR-0046), so an inbound with several
+  clients shares the most recent positive rate. Per-connection server rates
+  need a new transport API and ADR.
 - Exact pacer parity waits for an upstream `quinn` hook.
 - Changing the inbound response from `auto` to `0` is wire-visible, though both
   values are valid.
@@ -238,14 +267,16 @@ Tests and observation:
 
 - Ack-rate table: no loss, 20%, 50% floor, fewer than 50 samples, slot
   rollover, stale slots.
-- Window table: no ACK delay → 1 BDP; ACK delay ≥ SRTT → 2 BDP; minimum MTU;
-  rate 0 fallback; 1 GiB ceiling.
+- Window table: no ACK delay → 1 BDP; ACK delay ≥ SRTT → 2 BDP; two-MTU
+  floor (including a low-RTT sendability regression); rate 0 fallback; 1 GiB
+  ceiling.
 - ACK-delay EWMA step and jitter tests.
 - Controller rate update from 0 to positive and back; `clone_box`.
 - CC-RX selection table: `auto`, missing, `0`, positive below/above own,
   positive with own `0`, invalid value.
 - Hysteria2 loopback with `congestion = "brutal"` and non-zero bandwidth;
-  inbound answers `hysteria-cc-rx: 0`; no zero-sized window after auth.
+  inbound answers `hysteria-cc-rx: 0`; an 8 KiB TCP transfer exercises the
+  two-MTU floor on a low-RTT path; no zero-sized window after auth.
 - Ignored Hysteria interop harness with bandwidth; record goodput and loss
   recovery in `docs/protocols/interop.md`.
 - Bottleneck-queue or `tc netem` comparison (not CI): goodput ≥95% of the
@@ -267,7 +298,7 @@ Docs updated on acceptance: `docs/decisions/README.md`,
 
 ## Approval
 
-- [ ] Accept the recommendation (ACK-delay-compensated 1×–2× BDP window,
+- [x] Accept the recommendation (ACK-delay-compensated 1×–2× BDP window,
       ackRate loss compensation, BBR fallback, CC-RX selection, no fork).
 - [ ] Accept only ackRate and keep the 1 BDP window; record the ACK-delay
       shortfall.

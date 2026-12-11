@@ -85,9 +85,9 @@ Everything else is future work (§19):
 | VLESS inbound/outbound (TCP/TLS/WS/H2/gRPC/XHTTP, TCP/UoT/XUDP, Mux.Cool) | gRPC multi-mode (P3-13), XHTTP `auto` (P3-18), packet-up POST migration (P3-19) |
 | VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2/gRPC/XHTTP) | gRPC multi-mode (P3-13), XHTTP `auto` (P3-18), packet-up POST migration (P3-19) |
 | TLS 1.3 client/server, ALPN, mTLS | `http_head` probes, jitter, backoff |
-| QUIC endpoint, stream, and datagram adapters (`quinn`) | Hysteria2 follow-ups (P3-9..P3-12) |
+| QUIC endpoint, stream, and datagram adapters (`quinn`) | Hysteria2 follow-ups (P3-10, P3-12) |
 | TUIC v5 inbound/outbound over QUIC | — |
-| Hysteria2 inbound/outbound over QUIC | Brutal parity, Salamander, injected masquerade (P3-9..P3-12) |
+| Hysteria2 inbound/outbound over QUIC | Salamander, injected masquerade (P3-10, P3-12) |
 | manual/RR/random/fallback/least-latency, TCP probes, root-level H2 pooling | — |
 | domain/suffix/keyword/CIDR/port/range/inbound rules; injected domain/IP sets | TUN, transparent proxying |
 | process rules via an injected `ProcessResolver` | Windows-specific process matching |
@@ -389,8 +389,9 @@ back to a static string or 404 for unauthenticated requests. It accepts either
 one opaque `password` or a bounded table of up to 1024 `{id, password}`
 entries; multi-user clients send `id:password`, IDs are matched ASCII
 case-insensitively, and failures take the same masquerade path (ADR-0049). Its
-`congestion` option adds a bounded fixed-rate Brutal-compatible controller on
-top of BBR, CUBIC, and NewReno.
+`congestion` option adds a bounded ACK-delay-compensated Brutal-compatible
+controller with ackRate loss compensation and a BBR fallback on top of BBR,
+CUBIC, and NewReno (ADR-0050).
 
 `Dialer` and `Transport` are builders, not per-operation vtables. A stream
 layer implements `Layer` once; the stack is composed at startup and the hot
@@ -737,9 +738,9 @@ The QUIC endpoint, stream, and datagram adapter is implemented and tested
 connection pooling is implemented (P3-8, ADR-0046), and multi-user credentials
 are implemented (P3-7, ADR-0048). Hysteria2
 uses HTTP/3 authentication and QUIC datagrams (ADR-0037); multi-user
-authentication is implemented (P3-11, ADR-0049), and Brutal parity,
-Salamander, and the injected masquerade provider are follow-ups (P3-9, P3-10,
-P3-12).
+authentication is implemented (P3-11, ADR-0049), Brutal parity is implemented
+(P3-9, ADR-0050), and Salamander and the injected masquerade provider remain
+follow-ups (P3-10, P3-12).
 
 VLESS supports TCP, simple UoT over every transport, and XUDP over TCP, TLS,
 WebSocket, HTTP/2, and gRPC (XUDP is rejected over XHTTP), with the strict
@@ -1274,7 +1275,8 @@ The current release line is `0.0.4`. The dependency-ordered work list is in
 | TUIC/Hysteria2 stream ceiling | four-connection pool; 64 sessions per connection, least-loaded (ADR-0046) |
 | XHTTP XMUX unbounded growth | explicit 16-connection and 256-session caps; packet-up request-budget overshoot is bounded per session and tracked as P3-19 (ADR-0047) |
 | Hysteria2 HTTP/3 dependency and handoff | h3/h3-quinn adapter is isolated; a handoff test proves the QUIC connection survives auth |
-| Hysteria2 Brutal approximation | fixed-rate window is documented as approximate; P3-9 tracks quic-go parity |
+| Hysteria2 Brutal approximation | ACK-delay-compensated 1×–2× BDP window, ackRate loss compensation, and BBR fallback; `quinn`'s pacer shape remains approximate (ADR-0050) |
+| Hysteria2 Brutal endpoint-wide rate | one rate handle per QUIC endpoint (ADR-0046); an inbound shares the most recent positive client rate; per-connection server rates need a new transport API |
 | Hysteria2 masquerade fingerprinting | static string or 404 in P3-4; P3-12 adds injected file/proxy content |
 | gRPC trailer and half-close mismatch | h2 loopback tests; missing `grpc-status` accepted; reference interop records the observed close behavior |
 | gRPC multi-mode gap | gun mode is the reference default; P3-13 adds `TunMulti` after the P3-5 baseline |
@@ -1287,11 +1289,13 @@ Open questions:
   only with a named embedder and a budget).
 - Whether to publish crates individually or only `marmo` when the project
   declares API stability.
-- Whether the fixed-rate Brutal approximation is sufficient for Hysteria2 deployments (P3-9).
+- Whether `quinn` will expose a controller-provided pacing rate; if it does,
+  ADR-0050 can be superseded with the reference 2× BDP window and an exact
+  pacer.
 
 ## 21. Decision index
 
-Current decisions are ADR-0017 through ADR-0045. Historical decisions from the
+Current decisions are ADR-0017 through ADR-0050. Historical decisions from the
 initial implementation are ADR-0001 through ADR-0016 and remain in
 [`docs/decisions/`](decisions/README.md); their bodies are unchanged.
 
@@ -1330,3 +1334,4 @@ initial implementation are ADR-0001 through ADR-0016 and remain in
 | [0047](decisions/0047-xhttp-xmux.md) | XHTTP XMUX connection reuse | Accepted |
 | [0048](decisions/0048-tuic-multi-user.md) | TUIC v5 multi-user inbound | Accepted |
 | [0049](decisions/0049-hysteria2-multi-user.md) | Hysteria2 multi-user authentication | Accepted |
+| [0050](decisions/0050-hysteria2-brutal-parity.md) | Hysteria2 Brutal pacing parity within `quinn` 0.11 | Accepted |

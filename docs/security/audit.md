@@ -239,8 +239,10 @@ auto).
 - Hysteria2 static masquerade is easy to fingerprint compared with a real
   site; the injected provider (P3-12) must define its own file/proxy and SSRF
   policy outside the library.
-- Hysteria2 Brutal is a fixed-rate approximation, not quic-go's pacer/loss
-  compensation; P3-9 tracks parity.
+- Hysteria2 Brutal uses an ACK-delay-compensated 1×–2× BDP window and ackRate
+  loss compensation, but `quinn`'s pacer shape remains approximate. The rate
+  handle is endpoint-wide, so an inbound with several clients shares the most
+  recent positive rate (ADR-0050).
 - TUIC multi-user credentials are a build-time snapshot; adding or revoking a
   user requires rebuilding the `Instance`. The library cannot hash the shared
   secret because the TLS exporter needs the raw password, so the embedder must
