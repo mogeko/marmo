@@ -44,7 +44,7 @@ QUIC-sized buffer directly to the socket would truncate valid packets.
 
 Add an optional Salamander layer at the QUIC endpoint boundary, controlled by
 an optional Hysteria2 `obfs` object. P3-10 ships single-segment operation;
-P3-20 is the scheduled bounded GSO/GRO follow-up described below.
+P3-20 is the conditional, decision-gated GSO/GRO follow-up described below.
 
 ### Configuration
 
@@ -143,7 +143,7 @@ The default MTU-discovery upper bound (1452) plus the salt remains below 1472.
 | receive buffer | 65535 bytes per endpoint |
 | QUIC max UDP payload with obfs | 1464 bytes |
 
-### GSO/GRO phasing
+### GSO/GRO phasing and reference alignment
 
 P3-10 deliberately runs single-segment:
 
@@ -151,21 +151,44 @@ P3-10 deliberately runs single-segment:
 - `segment_size = Some(_)` is rejected;
 - all packets take the scalar BLAKE2b/XOR path.
 
-**P3-20** is the scheduled bounded follow-up, immediately after P3-10 merges
-and before P3-12. It will:
+This is not only a risk reduction; it also matches the reference. Hysteria's
+[`obfsPacketConnUDP`](https://github.com/HyNetworks/hysteria/blob/app/v2.14.0/extras/obfs/conn.go)
+implements `SyscallConn`, `SetReadBuffer`, and `SetWriteBuffer`, but not
+`ReadMsgUDP`/`WriteMsgUDP`. quic-go's
+[`wrapConn`](https://github.com/HyNetworks/quic-go/blob/2895f039137a/sys_conn.go)
+therefore falls back to `basicConn`, whose capabilities have GSO disabled and
+whose `WritePacket` panics if a GSO size is supplied. Hysteria+Salamander is a
+single-datagram path.
 
-- delegate segment caps to the inner socket, capped at 64;
-- obfuscate each segment with an independent salt and send one GSO batch with
-  `segment_size + 8`;
-- compact a GRO batch using `stride` and the last short segment;
-- use one inner `try_send` per batch, so `WouldBlock` cannot produce a partial
-  send;
-- target at least 95% of plain-QUIC throughput on Linux loopback with no
-  interop or MTU regression.
+**P3-20** is therefore a *conditional* optimization, not an automatic
+follow-up. Its implementation decision happens at the P3-10 exit review using
+all of these inputs:
 
-P3-20 is not a Phase 3 gate item and Phase 4 does not depend on it. If P3-10
-already meets the 95% target on the target platforms, P3-20 can be closed with
-recorded benchmark evidence instead of implemented.
+1. **Correctness gate.** P3-10 must pass the Hysteria 2.14.0 Salamander
+   interop matrix in both directions before any batching work starts.
+2. **Reference alignment.** Compare P3-10 against Hysteria 2.14.0 with
+   Salamander, not only against plain QUIC. Matching the reference's
+   single-datagram behavior is acceptable; exceeding it is optional.
+3. **Performance matrix.** Measure on each supported platform with GSO/GRO:
+   plain QUIC, P3-10 Salamander, and Hysteria 2.14.0 Salamander. Record
+   throughput, packet rate, CPU, and MTU.
+4. **Material gap.** Treat a gap as material only when P3-10 is more than 10%
+   below the reference or below 90% of plain QUIC on a platform with usable
+   GSO/GRO, and a bounded segment-aware implementation is projected to recover
+   at least 5%.
+5. **Complexity and risk.** Segment-aware must preserve the wire format, MTU
+   1464/1472 split, `Brutal`/CC accounting, cancellation, and bounded buffers.
+   The 64-segment cap and one-`try_send`-per-batch rule are mandatory.
+
+If the decision is **go**, P3-20 starts after P3-10 merges and before P3-12,
+with the scope originally planned: per-segment salt/XOR, one GSO send with an
+adjusted `segment_size`, compacted GRO using `stride`, and a 64-segment cap.
+If the decision is **no-go**, record the measurements and close P3-20 as
+"reference-aligned; no material gap" rather than leaving it open. If the gap is
+limited to a platform where GSO/GRO is unavailable or the complexity exceeds
+the measured benefit, defer it to the performance backlog with the data.
+
+P3-20 is not a Phase 3 gate item and Phase 4 does not depend on it.
 
 ### Tests and observation
 
@@ -200,8 +223,8 @@ Docs updated on acceptance: `docs/decisions/README.md`,
 4. **Application-level obfuscation of QUIC streams/datagrams.** Does not change
    the QUIC fingerprint and is not Salamander-compatible. Rejected.
 5. **Implement GSO/GRO batching in P3-10.** More complex send retry semantics
-   and partial-send handling; P3-10 ships scalar operation and P3-20 restores
-   bounded batching. Rejected for P3-10.
+   and partial-send handling; P3-10 ships scalar operation and P3-20 evaluates
+   bounded batching against the decision gate. Rejected for P3-10.
 6. **Support `gecko` or `plain`.** `gecko` has a different framing and needs its
    own ADR; `plain` is the absence of `obfs`. Rejected.
 7. **Use a nested `salamander.password` config shape.** Closer to Hysteria's
@@ -219,8 +242,9 @@ Positive:
 
 Negative:
 
-- GSO/GRO are disabled for obfuscated endpoints in P3-10; P3-20 restores bounded
-  batching shortly after P3-10.
+- GSO/GRO are disabled for obfuscated endpoints in P3-10, matching the
+  reference implementation; P3-20 is conditional and only restores bounded
+  batching if the decision gate finds a material gap.
 - Each obfuscated endpoint holds two 64 KiB buffers.
 - The PSK format has a 1024-byte upper bound that Hysteria does not impose.
 - The typed configuration and QUIC option structs gain breaking fields.
@@ -229,9 +253,12 @@ Negative:
 
 Follow-up:
 
-- **P3-20** Hysteria2 Salamander GSO/GRO batching: bounded segment-aware
-  send/receive, 64-segment cap, one inner send per batch, compacted GRO. It
-  follows P3-10, is not a Phase 3 gate item, and is estimated at 1–2 days.
+- **P3-20** Hysteria2 Salamander GSO/GRO batching: conditional decision at
+  the P3-10 exit review, using reference alignment, per-platform performance,
+  complexity, and risk. If approved, it is bounded segment-aware send/receive
+  with a 64-segment cap, one inner send per batch, and compacted GRO; if not,
+  record the evidence and close it. It is not a Phase 3 gate item and is
+  estimated at 1–2 days when approved.
 - Measure per-packet `getrandom` cost; if it dominates, replace the salt source
   with a seeded CSPRNG while preserving uniqueness.
 - Add `gecko` only with a separate protocol ADR.
@@ -239,7 +266,7 @@ Follow-up:
 ## Approval
 
 - [ ] Accept the recommendation (flat `obfs` config, `AsyncUdpSocket` wrapper,
-      1464/1472 MTU split, single-segment P3-10 plus scheduled P3-20, no fork).
+      1464/1472 MTU split, single-segment P3-10 plus conditional P3-20, no fork).
 - [ ] Accept but use Hysteria's nested `salamander.password` shape.
 - [ ] Accept but bump the schema revision to 4.
 - [ ] Accept but fold segment-aware GSO/GRO into P3-10 (P3-20 folded in).

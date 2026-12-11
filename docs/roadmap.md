@@ -104,7 +104,7 @@ P3-19 are XHTTP follow-ups and are not gate items.
 | P3-17 | XHTTP XMUX connection reuse | Done | P3-6; P3-14 for h3 | Xray-compatible `transport.xmux` defaults and ranges, bounded `maxConcurrency`, `maxConnections`, `cMaxReuseTimes`, `hMaxRequestTimes`, `hMaxReusableSecs`, `hKeepAlivePeriod`; H2/H3 outbound integration; no unbounded connections; Xray interop; packet-up migration is P3-19 (ADR-0047) | 4–6 d |
 | P3-18 | XHTTP `auto` mode | Planned (conditional) | P3-15, P3-16 | Client `auto` resolution and server dispatch across stream-one, stream-up, and packet-up over H2/H3, session-kind conflict rules, Xray interop; only if drop-in auto compatibility is required | 3–5 d |
 | P3-19 | XHTTP packet-up POST migration | Planned (follow-up) | P3-16, P3-17 | Migrate packet-up POSTs to a fresh physical connection when `hMaxRequestTimes` is exhausted without breaking the download stream; bounded; Xray interop | 1–2 d |
-| P3-20 | Hysteria2 Salamander GSO/GRO batching | Planned (follow-up) | P3-10 | Bounded segment-aware send/receive: per-segment salt/XOR, adjusted `segment_size`/`stride`, one inner send per batch, no partial send, 64-segment cap; Linux loopback ≥95% of plain; reference interop; no MTU regression (ADR-0051) | 1–2 d |
+| P3-20 | Hysteria2 Salamander GSO/GRO batching | Planned (conditional) | P3-10 | Decision gate after P3-10: compare single-segment against plain QUIC and Hysteria 2.14.0 Salamander per platform; implement bounded segment-aware only for a material gap (>10% below reference or <90% plain, projected ≥5% recovery), otherwise record and close. If implemented: per-segment salt/XOR, adjusted `segment_size`/`stride`, one inner send per batch, 64-segment cap, no MTU/interop regression (ADR-0051) | 1–2 d |
 
 XHTTP is newer than ADR-0002: current Xray releases removed HTTP/2 in favour
 of XHTTP, so it is the compatibility transport to add after the H2 work. P3-6
@@ -135,8 +135,8 @@ ADR-0049. Brutal parity is closed under ADR-0050 with an ACK-delay-compensated
 CC-RX selection; the exact `quinn` pacer shape remains an upstream follow-up.
 Salamander obfuscation (P3-10, ADR-0051) and an injected masquerade provider
 for file/reverse-proxy content (P3-12) remain follow-ups. P3-10 ships
-single-segment and P3-20 follows immediately with bounded GSO/GRO batching;
-neither is a Phase 3 gate item. Port hopping, ACLs, and sniffing are deployment
+single-segment and P3-20 is a decision-gated GSO/GRO follow-up; neither is a
+Phase 3 gate item. Port hopping, ACLs, and sniffing are deployment
 features outside the library.
 
 gRPC landed in P3-5 under ADR-0038 with gun mode only
@@ -198,7 +198,7 @@ P1 core (net, config, relay, limits)
   |
   +--> P3-1 datagram/QUIC boundary --> P3-2 QUIC --> P3-3 TUIC --> P3-7 TUIC multi-user
                                                    --> P3-4 Hysteria2 --> P3-9 Brutal parity
-                                                                     --> P3-10 Salamander --> P3-20 Salamander batching
+                                                                     --> P3-10 Salamander --> P3-20 Salamander batching (conditional)
                                                                      --> P3-11 Hysteria2 multi-user
                                                                      --> P3-12 masquerade provider
                               P3-2 + P3-3 ---------> P3-8 QUIC pooling
@@ -230,8 +230,8 @@ P1 core (net, config, relay, limits)
    closed under ADR-0050: the Brutal window follows ACK delay, loss
    compensation and CC-RX selection are correct, and `rate == 0` falls back to
    BBR. P3-10 and P3-12 remain follow-ups for obfuscation and an injected
-   masquerade provider. P3-20 follows P3-10 for bounded Salamander GSO/GRO
-   batching and is not a gate item.
+   masquerade provider. P3-20 is a decision-gated Salamander GSO/GRO follow-up
+   after P3-10 and is not a gate item.
 6. Phase 4 TUN/transparent depends on routing and platform work; production-readiness review
    is last; an external audit is optional under the current pre-stability policy.
 
