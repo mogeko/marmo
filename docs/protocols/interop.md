@@ -250,6 +250,27 @@ the marmo client:
   connection on the client FIN. Half-close is covered by the marmo loopback
   tests instead.
 
+### Salamander throughput
+
+Benchmarked 2026-12-11 on macOS arm64 over loopback with a 64 MiB TCP
+download, four runs per path and the median of the last three. Values are
+MiB/s; the plain and Salamander paths used the same topology.
+
+| Path | Plain | Salamander | Salamander / plain |
+| --- | ---: | ---: | ---: |
+| marmo outbound -> marmo inbound | 62.2 | 28.0 | 45% |
+| marmo outbound -> Hysteria 2.14.0 | 149.1 | 33.3 | 22% |
+| Hysteria 2.14.0 client -> marmo inbound | 60.0 | 27.3 | 46% |
+| Hysteria 2.14.0 -> Hysteria 2.14.0 | 138.7 | 124.3 | 90% |
+
+The P3-20 decision gate is met: P3-10 Salamander is more than 10% below the
+Hysteria reference and below 90% of plain QUIC on this platform. The gap is
+consistent with losing GSO/GRO batching plus per-datagram hashing; P3-20
+should establish whether bounded segment-aware batching recovers it. The
+benchmark is the ignored
+`hysteria2::benchmark_salamander_throughput` test; it is not a CI job and does
+not assert timing.
+
 ## gRPC
 
 Checked 2026-12-02 against Xray 26.11.9 on macOS arm64, using the fixture ECDSA

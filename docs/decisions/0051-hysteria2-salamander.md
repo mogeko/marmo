@@ -271,3 +271,14 @@ Follow-up:
 - [ ] Accept but bump the schema revision to 4.
 - [ ] Accept but fold segment-aware GSO/GRO into P3-10 (P3-20 folded in).
 - [ ] Reject this scope.
+
+## Amendment (2026-12-11)
+
+P3-10 passed Hysteria 2.14.0 Salamander interop in both directions. The
+initial loopback benchmark (64 MiB TCP download, macOS arm64, median of three)
+measured 62.2 MiB/s plain and 28.0 MiB/s Salamander for marmo-to-marmo, versus
+138.7 MiB/s plain and 124.3 MiB/s Salamander for Hysteria-to-Hysteria. The
+P3-20 decision gate is therefore met: P3-10 is more than 10% below the
+reference and below 90% of plain QUIC. P3-20 should establish whether bounded
+GSO/GRO batching narrows the gap; the benchmark is recorded in
+[`docs/protocols/interop.md`](../../protocols/interop.md).

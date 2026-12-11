@@ -10,6 +10,7 @@ use std::time::Duration;
 use crate::support::*;
 use marmo_transport::quic::{ObfsOptions, QuicClientEndpoint, QuicClientOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 
 const PASSWORD: &str = "hysteria2-interop-secret";
 const OBFS_PASSWORD: &str = "hysteria2-interop-obfs";
@@ -762,4 +763,159 @@ async fn hysteria_client_obfs_relays_tcp_and_udp() {
     drop(reference);
     tcp_task.shutdown().await;
     udp_task.shutdown().await;
+}
+
+const BENCH_BYTES: usize = 64 * 1024 * 1024;
+const BENCH_RUNS: usize = 4;
+
+async fn download_source(size: usize) -> (SocketAddr, TestTask) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("source");
+    let address = listener.local_addr().expect("source address");
+    let task = TestTask::spawn("download source", async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let mut trigger = [0_u8; 1];
+            if stream.read_exact(&mut trigger).await.is_err() {
+                continue;
+            }
+            let chunk = vec![0x5a_u8; 64 * 1024];
+            let mut remaining = size;
+            while remaining > 0 {
+                let length = remaining.min(chunk.len());
+                if stream.write_all(&chunk[..length]).await.is_err() {
+                    break;
+                }
+                remaining -= length;
+            }
+            let _ = stream.shutdown().await;
+        }
+    });
+    (address, task)
+}
+
+async fn measure_download(proxy: SocketAddr, source: SocketAddr, size: usize) -> f64 {
+    let mut stream = socks5_connect(proxy, source).await;
+    let mut buffer = vec![0_u8; 64 * 1024];
+    let started = std::time::Instant::now();
+    stream.write_all(b"g").await.expect("trigger");
+    let mut read = 0;
+    while read < size {
+        let count = stream.read(&mut buffer).await.expect("read");
+        assert!(count > 0, "source closed before the payload ended");
+        read += count;
+    }
+    started.elapsed().as_secs_f64()
+}
+
+async fn bench_download(proxy: SocketAddr, source: SocketAddr, label: &str) {
+    let mut rates = Vec::with_capacity(BENCH_RUNS - 1);
+    for run in 0..BENCH_RUNS {
+        let seconds = measure_download(proxy, source, BENCH_BYTES).await;
+        if run > 0 {
+            rates.push(BENCH_BYTES as f64 / seconds / (1024.0 * 1024.0));
+        }
+    }
+    rates.sort_by(|left, right| left.partial_cmp(right).expect("rate"));
+    let median = rates[rates.len() / 2];
+    println!("{label:<32} {median:>10.1} MiB/s");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "benchmark; requires a local hysteria binary"]
+async fn benchmark_salamander_throughput() {
+    let (source, source_task) = download_source(BENCH_BYTES).await;
+
+    {
+        let server_instance = MarmoInstance::start_udp(&marmo_inbound()).await;
+        let server = server_instance.address();
+        let outbound = MarmoInstance::start(&marmo_outbound(server)).await;
+        let proxy = outbound.address();
+        bench_download(proxy, source, "marmo -> marmo plain").await;
+        outbound.stop().await;
+        server_instance.stop().await;
+    }
+    {
+        let server_instance = MarmoInstance::start_udp(&marmo_inbound_with_obfs()).await;
+        let server = server_instance.address();
+        let outbound = MarmoInstance::start(&marmo_outbound_with_obfs(server)).await;
+        let proxy = outbound.address();
+        bench_download(proxy, source, "marmo -> marmo salamander").await;
+        outbound.stop().await;
+        server_instance.stop().await;
+    }
+    {
+        let port = free_port();
+        let reference = spawn_hysteria(&hysteria_server(port), "server");
+        let server = SocketAddr::from(([127, 0, 0, 1], port));
+        wait_for_quic(server).await;
+        let outbound = MarmoInstance::start(&marmo_outbound(server)).await;
+        let proxy = outbound.address();
+        bench_download(proxy, source, "marmo -> hysteria plain").await;
+        outbound.stop().await;
+        drop(reference);
+    }
+    {
+        let port = free_port();
+        let reference = spawn_hysteria(&hysteria_server_with_obfs(port), "server");
+        let server = SocketAddr::from(([127, 0, 0, 1], port));
+        wait_for_quic_obfs(server).await;
+        let outbound = MarmoInstance::start(&marmo_outbound_with_obfs(server)).await;
+        let proxy = outbound.address();
+        bench_download(proxy, source, "marmo -> hysteria salamander").await;
+        outbound.stop().await;
+        drop(reference);
+    }
+    {
+        let server_instance = MarmoInstance::start_udp(&marmo_inbound()).await;
+        let server = server_instance.address();
+        let socks_port = free_port();
+        let reference = spawn_hysteria(&hysteria_client(socks_port, server), "client");
+        let proxy = SocketAddr::from(([127, 0, 0, 1], socks_port));
+        wait_for_tcp(proxy).await;
+        bench_download(proxy, source, "hysteria -> marmo plain").await;
+        drop(reference);
+        server_instance.stop().await;
+    }
+    {
+        let server_instance = MarmoInstance::start_udp(&marmo_inbound_with_obfs()).await;
+        let server = server_instance.address();
+        let socks_port = free_port();
+        let reference = spawn_hysteria(&hysteria_client_with_obfs(socks_port, server), "client");
+        let proxy = SocketAddr::from(([127, 0, 0, 1], socks_port));
+        wait_for_tcp(proxy).await;
+        bench_download(proxy, source, "hysteria -> marmo salamander").await;
+        drop(reference);
+        server_instance.stop().await;
+    }
+    {
+        let port = free_port();
+        let server_reference = spawn_hysteria(&hysteria_server(port), "server");
+        let server = SocketAddr::from(([127, 0, 0, 1], port));
+        wait_for_quic(server).await;
+        let socks_port = free_port();
+        let client_reference = spawn_hysteria(&hysteria_client(socks_port, server), "client");
+        let proxy = SocketAddr::from(([127, 0, 0, 1], socks_port));
+        wait_for_tcp(proxy).await;
+        bench_download(proxy, source, "hysteria -> hysteria plain").await;
+        drop(client_reference);
+        drop(server_reference);
+    }
+    {
+        let port = free_port();
+        let server_reference = spawn_hysteria(&hysteria_server_with_obfs(port), "server");
+        let server = SocketAddr::from(([127, 0, 0, 1], port));
+        wait_for_quic_obfs(server).await;
+        let socks_port = free_port();
+        let client_reference =
+            spawn_hysteria(&hysteria_client_with_obfs(socks_port, server), "client");
+        let proxy = SocketAddr::from(([127, 0, 0, 1], socks_port));
+        wait_for_tcp(proxy).await;
+        bench_download(proxy, source, "hysteria -> hysteria salamander").await;
+        drop(client_reference);
+        drop(server_reference);
+    }
+
+    source_task.shutdown().await;
 }
