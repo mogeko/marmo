@@ -1,6 +1,6 @@
 # ADR-0051: Hysteria2 Salamander obfuscation
 
-- Status: Proposed
+- Status: Accepted (2026-12-11)
 - Date: 2026-12-11
 - Deciders: @mogeko
 - Related: ADR-0009, ADR-0018, ADR-0035, ADR-0037, ADR-0045, ADR-0046,
@@ -265,7 +265,7 @@ Follow-up:
 
 ## Approval
 
-- [ ] Accept the recommendation (flat `obfs` config, `AsyncUdpSocket` wrapper,
+- [x] Accept the recommendation (flat `obfs` config, `AsyncUdpSocket` wrapper,
       1464/1472 MTU split, single-segment P3-10 plus conditional P3-20, no fork).
 - [ ] Accept but use Hysteria's nested `salamander.password` shape.
 - [ ] Accept but bump the schema revision to 4.
