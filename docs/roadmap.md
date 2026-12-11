@@ -79,9 +79,10 @@ connection plane and `mux` configuration under ADR-0043/ADR-0044.
 
 ## Phase 3 — QUIC, TUIC, Hysteria2, gRPC, XHTTP
 
-**Status: in progress.** P3-1 through P3-9, P3-11, and P3-14 through P3-17 are
-complete. P3-10, P3-12, P3-13, and P3-20 are Phase 3 follow-ups; P3-18 and
-P3-19 are XHTTP follow-ups and are not gate items.
+**Status: in progress.** P3-1 through P3-11, and P3-14 through P3-17 are
+complete. P3-12 and P3-13 are Phase 3 follow-ups; P3-18 and P3-19 are XHTTP
+follow-ups and are not gate items. P3-20 is a conditional Salamander GSO/GRO
+decision that follows the P3-10 exit review.
 
 | ID | Item | Status | Depends on | Exit criteria | Estimate |
 | --- | --- | --- | --- | --- | --- |
@@ -94,7 +95,7 @@ P3-19 are XHTTP follow-ups and are not gate items.
 | P3-7 | TUIC multi-user inbound | Done | P3-3 | Bounded credential table (1024), duplicate-UUID rejection, per-user secret zeroization, constant-time token checks, multi-user auth tests (ADR-0048) | 1 d |
 | P3-8 | QUIC connection pooling | Done | P3-2, P3-3 | Four connections per outbound, 64 sessions per connection, least-loaded selection, per-connection auth and UDP association namespaces, reconnect/failover, connection counters (ADR-0046) | 2–3 d |
 | P3-9 | Hysteria2 Brutal pacing parity | Done | P3-4 | ACK-delay-compensated 1×–2× BDP window, ackRate loss compensation, BBR fallback, CC-RX selection, and a recorded pacer approximation (ADR-0050) | 2–3 d |
-| P3-10 | Hysteria2 Salamander obfuscation | Planned | P3-4 | BLAKE2b-256 key/salt packet wrapper, 1464/1472 MTU split, bounded buffers, reference interop, single-segment GSO/GRO (ADR-0051) | 3–4 d |
+| P3-10 | Hysteria2 Salamander obfuscation | Done | P3-4 | BLAKE2b-256 key/salt packet wrapper, 1464/1472 MTU split, bounded buffers, reference interop, single-segment GSO/GRO (ADR-0051) | 3–4 d |
 | P3-11 | Hysteria2 multi-user authentication | Done | P3-4 | Bounded user table (1024), ASCII case-insensitive auth IDs, duplicate rejection, secret zeroization, multi-user and reference tests (ADR-0049) | 1 d |
 | P3-12 | Hysteria2 injected masquerade provider | Planned | P3-4 | Embedder-supplied file/proxy response source, bounded headers/body, no library filesystem I/O, explicit proxy SSRF policy | 1–2 d |
 | P3-13 | gRPC multi-mode (`TunMulti`) | Planned (follow-up) | P3-5 | `multiMode: true`, `TunMulti`, bounded hunk framing and stream IDs, Xray interop | 1–2 d |
@@ -133,10 +134,10 @@ masquerade with a 404 default. Multi-user authentication is closed under
 ADR-0049. Brutal parity is closed under ADR-0050 with an ACK-delay-compensated
 1×–2× BDP window, ackRate loss compensation, BBR fallback, and corrected
 CC-RX selection; the exact `quinn` pacer shape remains an upstream follow-up.
-Salamander obfuscation (P3-10, ADR-0051) and an injected masquerade provider
-for file/reverse-proxy content (P3-12) remain follow-ups. P3-10 ships
-single-segment and P3-20 is a decision-gated GSO/GRO follow-up; neither is a
-Phase 3 gate item. Port hopping, ACLs, and sniffing are deployment
+Salamander obfuscation is closed under ADR-0051 (P3-10) with a 1464/1472-byte
+MTU split and single-segment operation. P3-20 is the decision-gated GSO/GRO
+follow-up; an injected masquerade provider for file/reverse-proxy content
+(P3-12) remains a follow-up. Port hopping, ACLs, and sniffing are deployment
 features outside the library.
 
 gRPC landed in P3-5 under ADR-0038 with gun mode only
@@ -229,9 +230,10 @@ P1 core (net, config, relay, limits)
    credential table without changing the wire format (ADR-0049). P3-9 is
    closed under ADR-0050: the Brutal window follows ACK delay, loss
    compensation and CC-RX selection are correct, and `rate == 0` falls back to
-   BBR. P3-10 and P3-12 remain follow-ups for obfuscation and an injected
-   masquerade provider. P3-20 is a decision-gated Salamander GSO/GRO follow-up
-   after P3-10 and is not a gate item.
+   BBR. P3-10 is closed under ADR-0051 with Salamander obfuscation; P3-12
+   remains a follow-up for an injected masquerade provider. P3-20 is the
+   decision-gated Salamander GSO/GRO follow-up after P3-10 and is not a gate
+   item.
 6. Phase 4 TUN/transparent depends on routing and platform work; production-readiness review
    is last; an external audit is optional under the current pre-stability policy.
 

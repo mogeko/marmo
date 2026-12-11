@@ -197,7 +197,7 @@ auto).
 | TLS | Re-check `rustls` verification, TLS 1.3 floor, ALPN, and mTLS on dependency upgrades. |
 | QUIC | Review `quinn` on upgrades; keep default features off, `ring` out of the graph, ALPN verified, and every window/buffer/queue bounded. |
 | TUIC | Keep authentication constant-time and connection-gated; audit fragment/association bounds; document the authenticated full-cone direct exception; keep reference interop current. |
-| Hysteria2 | Review `h3`/`h3-quinn` and `quinn-proto` on upgrades; keep HTTP/3 field/masquerade bounds, auth-gated relay, fragmentation bounds, and reference interop current. |
+| Hysteria2 | Review `h3`/`h3-quinn`, `quinn-proto`, and `blake2` on upgrades; keep HTTP/3 field/masquerade bounds, auth-gated relay, fragmentation bounds, Salamander PSK/MTU/buffer bounds, and reference interop current. |
 | XHTTP XMUX | Keep `transport.xmux` outbound-only, enforce the 16-connection and 256-session caps, and re-check Xray defaults and retirement behavior when the reference changes. Packet-up request-budget overshoot remains bounded per session and tracked as P3-19. |
 | HTTP/1 | Keep the request/forward/CONNECT parser fuzzed and bounded as it evolves. |
 | Cancellation | Audit every `select!` branch and keep drop-mid-await tests for protocol state machines. |
@@ -243,6 +243,10 @@ auto).
   loss compensation, but `quinn`'s pacer shape remains approximate. The rate
   handle is endpoint-wide, so an inbound with several clients shares the most
   recent positive rate (ADR-0050).
+- Hysteria2 Salamander is obfuscation, not encryption or authentication. The
+  PSK is 4–1024 raw bytes; a wrong key only fails the QUIC handshake. It adds
+  8 bytes per datagram, uses two 64 KiB endpoint buffers, and disables GSO/GRO
+  in P3-10 (ADR-0051).
 - TUIC multi-user credentials are a build-time snapshot; adding or revoking a
   user requires rebuilding the `Instance`. The library cannot hash the shared
   secret because the TLS exporter needs the raw password, so the embedder must
@@ -290,7 +294,8 @@ auto).
    full-cone direct exception; rerun sing-box interop.
 7. Review Hysteria2 HTTP/3 auth/handoff, the bounded multi-user table and
    case-insensitive ID lookup, masquerade bounds, UDP session/fragment bounds,
-   and Brutal policy; rerun Hysteria reference interop.
+   Brutal policy, and Salamander PSK/MTU/buffer bounds; rerun Hysteria
+   reference interop with and without obfs.
 8. Review the DNS resolver: explicit upstreams, TLS trust, cache bounds,
    deadline, fallback policy, and the absence of query names in logs.
 9. Run `cargo audit` and `cargo deny --locked check licenses`; record the

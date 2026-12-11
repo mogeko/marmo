@@ -8,10 +8,11 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use crate::support::*;
-use marmo_transport::quic::{QuicClientEndpoint, QuicClientOptions};
+use marmo_transport::quic::{ObfsOptions, QuicClientEndpoint, QuicClientOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const PASSWORD: &str = "hysteria2-interop-secret";
+const OBFS_PASSWORD: &str = "hysteria2-interop-obfs";
 
 fn marmo_inbound() -> String {
     marmo_inbound_with_congestion("bbr")
@@ -28,6 +29,32 @@ fn marmo_inbound_with_congestion(congestion: &str) -> String {
             "password": "{PASSWORD}",
             "congestion": "{congestion}",
             "udp": true,
+            "tls": {{
+              "certificate": {},
+              "private_key": {},
+              "alpn": ["h3"]
+            }}
+          }}],
+          "outbounds": [{{ "tag": "direct", "protocol": "direct" }}],
+          "route": {{ "final": "direct" }}
+        }}"#,
+        json_string(SERVER_CERT_PEM),
+        json_string(SERVER_KEY_PEM)
+    )
+}
+
+fn marmo_inbound_with_obfs() -> String {
+    format!(
+        r#"{{
+          "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
+          "inbounds": [{{
+            "tag": "hy2-in",
+            "protocol": "hysteria2",
+            "listen": "127.0.0.1:0",
+            "password": "{PASSWORD}",
+            "congestion": "bbr",
+            "udp": true,
+            "obfs": {{ "type": "salamander", "password": "{OBFS_PASSWORD}" }},
             "tls": {{
               "certificate": {},
               "private_key": {},
@@ -127,9 +154,55 @@ fn marmo_outbound_brutal(server: SocketAddr) -> String {
     )
 }
 
+fn marmo_outbound_with_obfs(server: SocketAddr) -> String {
+    format!(
+        r#"{{
+          "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
+          "inbounds": [
+            {{ "tag": "socks", "protocol": "socks5", "listen": "127.0.0.1:0" }}
+          ],
+          "outbounds": [{{
+            "tag": "hy2",
+            "protocol": "hysteria2",
+            "server": "{server}",
+            "password": "{PASSWORD}",
+            "congestion": "bbr",
+            "bandwidth": {{ "up_bps": 0, "down_bps": 0 }},
+            "obfs": {{ "type": "salamander", "password": "{OBFS_PASSWORD}" }},
+            "tls": {{ "sni": "localhost", "insecure": true, "alpn": ["h3"] }}
+          }}],
+          "route": {{ "final": "hy2" }}
+        }}"#
+    )
+}
+
 fn hysteria_server(port: u16) -> String {
     format!(
         r#"listen: 127.0.0.1:{port}
+tls:
+  cert: {SERVER_CERT_PATH}
+  key: {SERVER_KEY_PATH}
+auth:
+  type: password
+  password: {PASSWORD}
+masquerade:
+  type: string
+  string:
+    content: hello
+    statusCode: 200
+    headers:
+      content-type: text/plain
+"#
+    )
+}
+
+fn hysteria_server_with_obfs(port: u16) -> String {
+    format!(
+        r#"listen: 127.0.0.1:{port}
+obfs:
+  type: salamander
+  salamander:
+    password: {OBFS_PASSWORD}
 tls:
   cert: {SERVER_CERT_PATH}
   key: {SERVER_KEY_PATH}
@@ -231,6 +304,24 @@ masquerade:
     )
 }
 
+fn hysteria_client_with_obfs(socks_port: u16, server: SocketAddr) -> String {
+    format!(
+        r#"server: 127.0.0.1:{}
+auth: "{PASSWORD}"
+obfs:
+  type: salamander
+  salamander:
+    password: {OBFS_PASSWORD}
+tls:
+  sni: localhost
+  insecure: true
+socks5:
+  listen: 127.0.0.1:{socks_port}
+"#,
+        server.port()
+    )
+}
+
 fn spawn_hysteria(config: &str, mode: &str) -> ReferenceProcess {
     ReferenceProcess::spawn(
         "hysteria",
@@ -256,6 +347,7 @@ async fn wait_for_quic(server: SocketAddr) {
                 handshake_timeout: Some(Duration::from_millis(500)),
                 congestion: None,
                 brutal_rate: None,
+                obfs: None,
                 keep_alive: None,
             },
         )
@@ -273,6 +365,43 @@ async fn wait_for_quic(server: SocketAddr) {
         }
     }
     panic!("hysteria server did not accept a QUIC connection on {server}");
+}
+
+async fn wait_for_quic_obfs(server: SocketAddr) {
+    let alpn = vec!["h3".to_owned()];
+    for _ in 0..100 {
+        let endpoint = QuicClientEndpoint::bind(
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            QuicClientOptions {
+                server_name: "localhost",
+                alpn: &alpn,
+                insecure: true,
+                client_certificate: None,
+                client_private_key: None,
+                idle_timeout: None,
+                handshake_timeout: Some(Duration::from_millis(500)),
+                congestion: None,
+                brutal_rate: None,
+                obfs: Some(ObfsOptions::Salamander {
+                    password: OBFS_PASSWORD.as_bytes(),
+                }),
+                keep_alive: None,
+            },
+        )
+        .expect("probe endpoint");
+        match endpoint.connect(server).await {
+            Ok(connection) => {
+                drop(connection);
+                endpoint.close();
+                return;
+            }
+            Err(_) => {
+                endpoint.close();
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    }
+    panic!("hysteria server did not accept a Salamander QUIC connection on {server}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -579,4 +708,58 @@ async fn marmo_outbound_brutal_handles_hysteria_auto() {
     instance.stop().await;
     drop(reference);
     echo_task.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires a local hysteria binary"]
+async fn marmo_outbound_obfs_relays_tcp_and_udp_to_hysteria() {
+    let (tcp_echo, tcp_task) = tcp_echo().await;
+    let (udp_echo, udp_task) = udp_echo().await;
+    let port = free_port();
+    let reference = spawn_hysteria(&hysteria_server_with_obfs(port), "server");
+    let server = SocketAddr::from(([127, 0, 0, 1], port));
+    wait_for_quic_obfs(server).await;
+    let instance = MarmoInstance::start(&marmo_outbound_with_obfs(server)).await;
+    let proxy = instance.address();
+
+    let mut client = socks5_connect(proxy, tcp_echo).await;
+    client.write_all(b"obfs tcp").await.expect("write");
+    let mut buffer = [0_u8; 8];
+    client.read_exact(&mut buffer).await.expect("read");
+    assert_eq!(&buffer, b"obfs tcp");
+
+    let payload = socks5_udp_echo(proxy, udp_echo, b"obfs udp").await;
+    assert_eq!(payload, b"obfs udp");
+
+    instance.stop().await;
+    drop(reference);
+    tcp_task.shutdown().await;
+    udp_task.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires a local hysteria binary"]
+async fn hysteria_client_obfs_relays_tcp_and_udp() {
+    let (tcp_echo, tcp_task) = tcp_echo().await;
+    let (udp_echo, udp_task) = udp_echo().await;
+    let instance = MarmoInstance::start(&marmo_inbound_with_obfs()).await;
+    let address = instance.address();
+    let socks_port = free_port();
+    let reference = spawn_hysteria(&hysteria_client_with_obfs(socks_port, address), "client");
+    let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
+    wait_for_tcp(socks).await;
+
+    let mut client = socks5_connect(socks, tcp_echo).await;
+    client.write_all(b"obfs tcp").await.expect("write");
+    let mut buffer = [0_u8; 8];
+    client.read_exact(&mut buffer).await.expect("read");
+    assert_eq!(&buffer, b"obfs tcp");
+
+    let payload = socks5_udp_echo(socks, udp_echo, b"obfs udp").await;
+    assert_eq!(payload, b"obfs udp");
+
+    instance.stop().await;
+    drop(reference);
+    tcp_task.shutdown().await;
+    udp_task.shutdown().await;
 }
