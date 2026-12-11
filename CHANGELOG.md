@@ -12,7 +12,8 @@ API stability; APIs and behavior may change between minor releases.
   own `up_bps`, and a positive server rate is capped by the client's `up_bps`.
   The inbound answers `hysteria-cc-rx: 0` instead of `auto`. The `quinn` pacer
   token-bucket shape remains approximate; exact pacer parity waits for an
-  upstream hook.
+  upstream hook. The rate handle remains endpoint-wide (ADR-0046), so a
+  multi-client inbound shares the most recent positive rate.
 - Add Hysteria2 multi-user authentication (ADR-0049): a Hysteria2 inbound
   accepts either the existing opaque `password` or a bounded `users` array of
   up to 1024 `{id, password}` entries. Multi-user clients send `id:password`;
