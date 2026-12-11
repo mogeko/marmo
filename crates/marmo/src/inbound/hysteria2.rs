@@ -34,6 +34,15 @@ const ASSOCIATION_QUEUE: usize = 16;
 const MAX_INCOMPLETE: usize = 64;
 const REASSEMBLY_TIMEOUT: Duration = Duration::from_secs(5);
 
+fn client_rate(request: &http::Request<()>) -> Option<u64> {
+    request
+        .headers()
+        .get("hysteria-cc-rx")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|rate| *rate > 0)
+}
+
 /// Serves one authenticated Hysteria2 QUIC connection.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve_connection(
@@ -57,12 +66,7 @@ pub(crate) async fn serve_connection(
                     .is_some_and(|value| auth.authenticate(value));
             if success {
                 authenticated.store(true, Ordering::Release);
-                if let Some(rate) = request
-                    .headers()
-                    .get("hysteria-cc-rx")
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.parse::<u64>().ok())
-                {
+                if let Some(rate) = client_rate(request) {
                     brutal_rate.store(rate, Ordering::Relaxed);
                     rate_connection.set_bandwidth(rate);
                 }
@@ -70,7 +74,7 @@ pub(crate) async fn serve_connection(
                     http::Response::builder()
                         .status(StatusCode::from_u16(233).expect("233"))
                         .header("hysteria-udp", if udp { "true" } else { "false" })
-                        .header("hysteria-cc-rx", "auto")
+                        .header("hysteria-cc-rx", "0")
                         .body(())
                         .expect("response"),
                 )
@@ -460,5 +464,29 @@ struct Hysteria2StreamGuard(Arc<crate::metrics::Metrics>);
 impl Drop for Hysteria2StreamGuard {
     fn drop(&mut self) {
         self.0.record(MetricEvent::Hysteria2StreamClosed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::client_rate;
+
+    fn request(value: Option<&str>) -> http::Request<()> {
+        let mut builder = http::Request::builder()
+            .method("POST")
+            .uri("https://hysteria/auth");
+        if let Some(value) = value {
+            builder = builder.header("hysteria-cc-rx", value);
+        }
+        builder.body(()).expect("request")
+    }
+
+    #[test]
+    fn accepts_only_positive_cc_rx() {
+        assert_eq!(client_rate(&request(Some("1000"))), Some(1000));
+        assert_eq!(client_rate(&request(Some("0"))), None);
+        assert_eq!(client_rate(&request(Some("auto"))), None);
+        assert_eq!(client_rate(&request(Some("bad"))), None);
+        assert_eq!(client_rate(&request(None)), None);
     }
 }

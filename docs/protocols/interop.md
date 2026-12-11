@@ -58,7 +58,8 @@ cargo test -p marmo --test interop vless:: -- --ignored --nocapture
 cargo test -p marmo --test interop vmess:: -- --ignored --nocapture
 ```
 
-Harness reruns on 2026-12-11 used Hysteria 2.14.0 for Hysteria2 multi-user.
+Harness reruns on 2026-12-11 used Hysteria 2.14.0 for Hysteria2 multi-user and
+Brutal/CC-RX parity.
 Harness reruns on 2026-12-10 used sing-box 1.14.7 for TUIC multi-user.
 Harness reruns on 2026-12-05 used sing-box 1.14.7, Hysteria 2.14.0,
 shadowsocks-rust 1.25.0, Xray-core 26.11.9, curl 8.7.1, V2Ray 5.53.0, and
@@ -94,7 +95,7 @@ CONNECT, and SOCKS5 CONNECT.
 | VMess | Xray-core | 26.11.9 | both | TCP, TLS + WebSocket | yes | yes | yes | pass |
 | Mux.Cool | Xray-core | 26.11.9 | both | carried by VLESS and VMess | yes | yes | yes | pass |
 | TUIC v5 | sing-box | 1.14.7 | both | QUIC + TLS, native/quic UDP, multi-user | yes | yes | outbound pool | pass |
-| Hysteria2 | Hysteria | 2.14.0 | both | HTTP/3 auth, QUIC datagrams, multi-user | yes | yes | outbound pool | pass |
+| Hysteria2 | Hysteria | 2.14.0 | both | HTTP/3 auth, QUIC datagrams, multi-user, Brutal/CC-RX | yes | yes | outbound pool | pass |
 
 ## HTTP/1 and SOCKS5
 
@@ -221,6 +222,18 @@ the marmo client:
   - a marmo Hysteria2 outbound using `bob:two` relayed TCP and UDP to an
     official Hysteria server with `auth.type: userpass` and the same two
     users.
+- Checked 2026-12-11 for ADR-0050 Brutal and CC-RX parity:
+  - marmo `congestion: brutal`, `up_bps = down_bps = 1 MB/s` to Hysteria
+    2.14.0 (server response `0`) relayed TCP and UDP; both sides selected
+    Brutal from the exchanged rates;
+  - an official Hysteria client with `bandwidth.up/down = 8 mbps` to a marmo
+    inbound with `congestion: brutal` relayed TCP and UDP; the server used the
+    client's `Hysteria-CC-RX`, and the client used its own `up` rate;
+  - a Hysteria server with `ignoreClientBandwidth: true` (response `auto`) to
+    a marmo Brutal outbound relayed TCP; the marmo client selected the BBR
+    fallback instead of a zero rate;
+  - all 12 Hysteria2 interop tests passed, including the nine pre-existing
+    BBR, multi-user, pool, and UDP cases.
 - The reference binary and its configuration were temporary and are not
   committed.
 - Half-close was not part of this SOCKS5 matrix: a reference-to-reference

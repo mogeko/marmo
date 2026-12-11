@@ -79,9 +79,9 @@ connection plane and `mux` configuration under ADR-0043/ADR-0044.
 
 ## Phase 3 — QUIC, TUIC, Hysteria2, gRPC, XHTTP
 
-**Status: in progress.** P3-1 through P3-8, P3-11, and P3-14 through P3-17 are
-complete. P3-9, P3-10, P3-12, and P3-13 are Phase 3 follow-ups; P3-18 and
-P3-19 are XHTTP follow-ups and are not gate items.
+**Status: in progress.** P3-1 through P3-9, P3-11, and P3-14 through P3-17 are
+complete. P3-10, P3-12, and P3-13 are Phase 3 follow-ups; P3-18 and P3-19 are
+XHTTP follow-ups and are not gate items.
 
 | ID | Item | Status | Depends on | Exit criteria | Estimate |
 | --- | --- | --- | --- | --- | --- |
@@ -93,7 +93,7 @@ P3-19 are XHTTP follow-ups and are not gate items.
 | P3-6 | XHTTP stream-one transport | Done | P2-4 | `transport.network = "xhttp"`, stream-one over TLS + h2, reference interop, bounded bodies (ADR-0039) | 3–4 d |
 | P3-7 | TUIC multi-user inbound | Done | P3-3 | Bounded credential table (1024), duplicate-UUID rejection, per-user secret zeroization, constant-time token checks, multi-user auth tests (ADR-0048) | 1 d |
 | P3-8 | QUIC connection pooling | Done | P3-2, P3-3 | Four connections per outbound, 64 sessions per connection, least-loaded selection, per-connection auth and UDP association namespaces, reconnect/failover, connection counters (ADR-0046) | 2–3 d |
-| P3-9 | Hysteria2 Brutal pacing parity | Planned | P3-4 | Match quic-go window multiplier, pacer, and loss compensation, or record why the bounded approximation is sufficient | 1–2 d |
+| P3-9 | Hysteria2 Brutal pacing parity | Done | P3-4 | ACK-delay-compensated 1×–2× BDP window, ackRate loss compensation, BBR fallback, CC-RX selection, and a recorded pacer approximation (ADR-0050) | 2–3 d |
 | P3-10 | Hysteria2 Salamander obfuscation | Planned | P3-4 | BLAKE2b-256 key/salt packet wrapper, bounded buffers, reference interop | 1–2 d |
 | P3-11 | Hysteria2 multi-user authentication | Done | P3-4 | Bounded user table (1024), ASCII case-insensitive auth IDs, duplicate rejection, secret zeroization, multi-user and reference tests (ADR-0049) | 1 d |
 | P3-12 | Hysteria2 injected masquerade provider | Planned | P3-4 | Embedder-supplied file/proxy response source, bounded headers/body, no library filesystem I/O, explicit proxy SSRF policy | 1–2 d |
@@ -129,10 +129,12 @@ table (ADR-0048) and is not a Phase 3 gate item.
 
 Hysteria2 core lands in P3-4 under ADR-0037, including an inline static-string
 masquerade with a 404 default. Multi-user authentication is closed under
-ADR-0049. Salamander obfuscation (P3-10), exact Brutal pacing parity (P3-9),
-and an injected masquerade provider for file/reverse-proxy content (P3-12) are
-follow-ups. Port hopping, ACLs, and sniffing are deployment features outside
-the library.
+ADR-0049. Brutal parity is closed under ADR-0050 with an ACK-delay-compensated
+1×–2× BDP window, ackRate loss compensation, BBR fallback, and corrected
+CC-RX selection; the exact `quinn` pacer shape remains an upstream follow-up.
+Salamander obfuscation (P3-10) and an injected masquerade provider for
+file/reverse-proxy content (P3-12) remain follow-ups. Port hopping, ACLs, and
+sniffing are deployment features outside the library.
 
 gRPC landed in P3-5 under ADR-0038 with gun mode only
 (`POST /{serviceName}/Tun`), protobuf `Hunk` payloads, and Xray interop in both
@@ -147,8 +149,9 @@ stream-one interop, plus P3-14 h3, P3-15 stream-up, P3-16 packet-up, and P3-17
 XMUX, are complete; P3-18 auto and P3-19 migration are not gate items;
 fuzz/decoder coverage where a new codec exists; docs updated.
 
-Open question: Hysteria2's Brutal congestion controller must fit `quinn`'s
-controller trait, or the design needs an ADR before implementation.
+Open question: whether `quinn` will expose a controller-provided pacing rate;
+if so, ADR-0050 can be superseded with the reference 2× BDP window and an exact
+pacer.
 
 ## Phase 4 — TUN, platforms, production readiness
 
@@ -220,9 +223,11 @@ P1 core (net, config, relay, limits)
    inbound without changing the wire format (ADR-0048). P3-8 adds bounded QUIC
    connection pooling to TUIC and Hysteria2 (ADR-0046).
 5. P3-11 is closed: the Hysteria2 inbound accepts a bounded multi-user
-   credential table without changing the wire format (ADR-0049). P3-9, P3-10,
-   and P3-12 remain follow-ups for exact congestion parity, obfuscation, and
-   an injected masquerade provider.
+   credential table without changing the wire format (ADR-0049). P3-9 is
+   closed under ADR-0050: the Brutal window follows ACK delay, loss
+   compensation and CC-RX selection are correct, and `rate == 0` falls back to
+   BBR. P3-10 and P3-12 remain follow-ups for obfuscation and an injected
+   masquerade provider.
 6. Phase 4 TUN/transparent depends on routing and platform work; production-readiness review
    is last; an external audit is optional under the current pre-stability policy.
 

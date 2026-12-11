@@ -87,7 +87,7 @@ pub struct QuicClientOptions<'a> {
     pub handshake_timeout: Option<Duration>,
     /// Congestion controller; `None` uses CUBIC.
     pub congestion: Option<QuicCongestion>,
-    /// Shared rate used when `congestion` is `Brutal`.
+    /// Shared rate used when `congestion` is `Brutal`; `0` selects BBR.
     pub brutal_rate: Option<Arc<AtomicU64>>,
 }
 
@@ -152,7 +152,7 @@ pub struct QuicServerOptions<'a> {
     pub handshake_timeout: Option<Duration>,
     /// Congestion controller; `None` uses CUBIC.
     pub congestion: Option<QuicCongestion>,
-    /// Shared rate used when `congestion` is `Brutal`.
+    /// Shared rate used when `congestion` is `Brutal`; `0` selects BBR.
     pub brutal_rate: Option<Arc<AtomicU64>>,
 }
 

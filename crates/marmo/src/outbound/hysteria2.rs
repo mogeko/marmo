@@ -197,15 +197,15 @@ impl SessionDialer<Arc<Hysteria2Connection>> for Hysteria2Dialer {
                 .get("hysteria-udp")
                 .and_then(|value| value.to_str().ok())
                 .is_some_and(|value| value.eq_ignore_ascii_case("true"));
-            let rate = response
-                .headers()
-                .get("hysteria-cc-rx")
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.parse::<u64>().ok());
-            if let Some(rate) = rate {
-                self.rate.store(rate, Ordering::Relaxed);
-                connection.set_bandwidth(rate);
-            }
+            let selected = select_brutal_rate(
+                response
+                    .headers()
+                    .get("hysteria-cc-rx")
+                    .and_then(|value| value.to_str().ok()),
+                self.bandwidth.up_bps,
+            );
+            self.rate.store(selected, Ordering::Relaxed);
+            connection.set_bandwidth(selected);
             Ok(Hysteria2Connection::new(
                 connection,
                 h3_guard,
@@ -550,6 +550,20 @@ impl Drop for Hysteria2Datagram {
     }
 }
 
+fn select_brutal_rate(server_rx: Option<&str>, own_up_bps: u64) -> u64 {
+    let Some(value) = server_rx else {
+        return own_up_bps;
+    };
+    if value.eq_ignore_ascii_case("auto") {
+        return 0;
+    }
+    match value.parse::<u64>() {
+        Ok(0) | Err(_) => own_up_bps,
+        Ok(server) if own_up_bps == 0 => server,
+        Ok(server) => server.min(own_up_bps),
+    }
+}
+
 fn random_padding(maximum: usize) -> io::Result<Vec<u8>> {
     let mut random = [0_u8; 1];
     getrandom::fill(&mut random).map_err(|_| io::Error::other("random source unavailable"))?;
@@ -557,4 +571,24 @@ fn random_padding(maximum: usize) -> io::Result<Vec<u8>> {
     let mut padding = vec![0_u8; length];
     getrandom::fill(&mut padding).map_err(|_| io::Error::other("random source unavailable"))?;
     Ok(padding)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::select_brutal_rate;
+
+    #[test]
+    fn selects_the_client_rate_from_cc_rx() {
+        assert_eq!(select_brutal_rate(None, 10), 10);
+        assert_eq!(select_brutal_rate(None, 0), 0);
+        assert_eq!(select_brutal_rate(Some("auto"), 10), 0);
+        assert_eq!(select_brutal_rate(Some("auto"), 0), 0);
+        assert_eq!(select_brutal_rate(Some("AUTO"), 10), 0);
+        assert_eq!(select_brutal_rate(Some("0"), 10), 10);
+        assert_eq!(select_brutal_rate(Some("0"), 0), 0);
+        assert_eq!(select_brutal_rate(Some("5"), 10), 5);
+        assert_eq!(select_brutal_rate(Some("15"), 10), 10);
+        assert_eq!(select_brutal_rate(Some("5"), 0), 5);
+        assert_eq!(select_brutal_rate(Some("bad"), 10), 10);
+    }
 }
