@@ -41,6 +41,8 @@ impl QuicConnection {
     }
 
     /// Updates the fixed rate of a Brutal-configured connection.
+    ///
+    /// A rate of `0` selects the BBR fallback.
     pub fn set_bandwidth(&self, rate_bps: u64) {
         if let Some(rate) = self.inner.brutal.as_ref() {
             rate.store(rate_bps, Ordering::Relaxed);
