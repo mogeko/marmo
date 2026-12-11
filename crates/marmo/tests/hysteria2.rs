@@ -25,6 +25,10 @@ async fn server() -> (SocketAddr, MarmoInstance) {
 }
 
 async fn server_with_udp(udp: bool) -> (SocketAddr, MarmoInstance) {
+    server_with(udp, "bbr").await
+}
+
+async fn server_with(udp: bool, congestion: &str) -> (SocketAddr, MarmoInstance) {
     let instance = MarmoInstance::start_udp(
         &json!({
             "limits": { "max_connections": 16, "handshake_timeout_s": 10, "idle_timeout_s": 10 },
@@ -33,7 +37,7 @@ async fn server_with_udp(udp: bool) -> (SocketAddr, MarmoInstance) {
                 "protocol": "hysteria2",
                 "listen": "127.0.0.1:0",
                 "password": PASSWORD,
-                "congestion": "bbr",
+                "congestion": congestion,
                 "udp": udp,
                 "masquerade": {
                     "type": "string",
@@ -97,13 +101,20 @@ async fn client_with_mux(server: SocketAddr, mux: Option<&str>) -> (SocketAddr, 
 async fn client_with_credential(
     server: SocketAddr, credential: &str, mux: Option<&str>,
 ) -> (SocketAddr, MarmoInstance) {
+    client_with_options(server, credential, mux, "bbr", 0, 0).await
+}
+
+async fn client_with_options(
+    server: SocketAddr, credential: &str, mux: Option<&str>, congestion: &str, up_bps: u64,
+    down_bps: u64,
+) -> (SocketAddr, MarmoInstance) {
     let mut outbound = json!({
         "tag": "hy2",
         "protocol": "hysteria2",
         "server": server.to_string(),
         "password": credential,
-        "congestion": "bbr",
-        "bandwidth": { "up_bps": 0, "down_bps": 0 },
+        "congestion": congestion,
+        "bandwidth": { "up_bps": up_bps, "down_bps": down_bps },
         "tls": { "sni": "localhost", "insecure": true, "alpn": ["h3"] }
     });
     if let Some(mode) = mux {
@@ -182,6 +193,13 @@ async fn authenticates_and_serves_static_masquerade() {
             .get("hysteria-udp")
             .and_then(|value| value.to_str().ok()),
         Some("true")
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get("hysteria-cc-rx")
+            .and_then(|value| value.to_str().ok()),
+        Some("0")
     );
     drop(guard);
     drop(connection);
@@ -304,6 +322,41 @@ async fn relays_tcp_through_hysteria2() {
     let mut buffer = [0_u8; 4];
     stream.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"ping");
+    drop(stream);
+    client_instance.stop().await;
+    server_instance.stop().await;
+    echo_task.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relays_tcp_with_brutal_bandwidth() {
+    let _guard = TEST_LOCK.lock().await;
+    let echo = TcpListener::bind(("127.0.0.1", 0)).await.expect("echo");
+    let echo_address = echo.local_addr().expect("address");
+    let payload: Vec<u8> = (0..8192).map(|value| value as u8).collect();
+    let expected = payload.clone();
+    let echo_task = TestTask::spawn("echo", async move {
+        let (mut stream, _) = echo.accept().await.expect("accept");
+        let mut buffer = vec![0_u8; expected.len()];
+        stream.read_exact(&mut buffer).await.expect("read");
+        stream.write_all(&buffer).await.expect("write");
+    });
+
+    let (server_address, server_instance) = server_with(true, "brutal").await;
+    let (client_address, client_instance) = client_with_options(
+        server_address,
+        PASSWORD,
+        None,
+        "brutal",
+        1_000_000,
+        1_000_000,
+    )
+    .await;
+    let mut stream = socks5_connect(client_address, echo_address).await;
+    stream.write_all(&payload).await.expect("write");
+    let mut buffer = vec![0_u8; payload.len()];
+    stream.read_exact(&mut buffer).await.expect("read");
+    assert_eq!(buffer, payload);
     drop(stream);
     client_instance.stop().await;
     server_instance.stop().await;
