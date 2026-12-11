@@ -12,6 +12,7 @@ mod brutal;
 mod connection;
 mod endpoint;
 mod error;
+mod obfs;
 mod stream;
 
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use quinn::{IdleTimeout, TransportConfig, VarInt};
 pub use connection::QuicConnection;
 pub use endpoint::{QuicClientEndpoint, QuicServerEndpoint};
 pub use error::QuicError;
+pub use obfs::ObfsOptions;
 pub use stream::{QuicRecvStream, QuicSendStream, QuicStream};
 
 /// Maximum bidirectional and unidirectional streams advertised per connection.
@@ -89,6 +91,8 @@ pub struct QuicClientOptions<'a> {
     pub congestion: Option<QuicCongestion>,
     /// Shared rate used when `congestion` is `Brutal`; `0` selects BBR.
     pub brutal_rate: Option<Arc<AtomicU64>>,
+    /// Optional Hysteria2 Salamander obfuscation.
+    pub obfs: Option<ObfsOptions<'a>>,
 }
 
 impl QuicClientOptions<'_> {
@@ -106,6 +110,7 @@ impl QuicClientOptions<'_> {
             handshake_timeout: None,
             congestion: None,
             brutal_rate: None,
+            obfs: None,
         }
     }
 }
@@ -129,6 +134,7 @@ impl std::fmt::Debug for QuicClientOptions<'_> {
             .field("handshake_timeout", &self.handshake_timeout)
             .field("congestion", &self.congestion)
             .field("brutal_rate", &self.brutal_rate)
+            .field("obfs", &self.obfs)
             .finish()
     }
 }
@@ -154,6 +160,8 @@ pub struct QuicServerOptions<'a> {
     pub congestion: Option<QuicCongestion>,
     /// Shared rate used when `congestion` is `Brutal`; `0` selects BBR.
     pub brutal_rate: Option<Arc<AtomicU64>>,
+    /// Optional Hysteria2 Salamander obfuscation.
+    pub obfs: Option<ObfsOptions<'a>>,
 }
 
 impl QuicServerOptions<'_> {
@@ -173,6 +181,7 @@ impl QuicServerOptions<'_> {
             handshake_timeout: None,
             congestion: None,
             brutal_rate: None,
+            obfs: None,
         }
     }
 }
@@ -189,6 +198,7 @@ impl std::fmt::Debug for QuicServerOptions<'_> {
             .field("handshake_timeout", &self.handshake_timeout)
             .field("congestion", &self.congestion)
             .field("brutal_rate", &self.brutal_rate)
+            .field("obfs", &self.obfs)
             .finish()
     }
 }

@@ -899,6 +899,7 @@ mod tests {
                 handshake_timeout: None,
                 congestion: None,
                 brutal_rate: None,
+                obfs: None,
             },
         )
         .expect("server");
@@ -938,6 +939,7 @@ mod tests {
                 handshake_timeout: None,
                 congestion: None,
                 brutal_rate: None,
+                obfs: None,
                 keep_alive: None,
             },
         )
@@ -977,6 +979,7 @@ mod tests {
                 handshake_timeout: None,
                 congestion: None,
                 brutal_rate: None,
+                obfs: None,
             },
         )
         .expect("server");
@@ -1016,6 +1019,7 @@ mod tests {
                 handshake_timeout: None,
                 congestion: None,
                 brutal_rate: None,
+                obfs: None,
                 keep_alive: None,
             },
         )
@@ -1054,6 +1058,7 @@ mod tests {
                 handshake_timeout: None,
                 congestion: None,
                 brutal_rate: None,
+                obfs: None,
             },
         )
         .expect("server");
@@ -1093,6 +1098,7 @@ mod tests {
                 handshake_timeout: None,
                 congestion: None,
                 brutal_rate: None,
+                obfs: None,
                 keep_alive: None,
             },
         )
@@ -1130,6 +1136,7 @@ mod tests {
                 handshake_timeout: None,
                 congestion: None,
                 brutal_rate: None,
+                obfs: None,
             },
         )
         .expect("server");
@@ -1173,6 +1180,7 @@ mod tests {
                 handshake_timeout: None,
                 congestion: None,
                 brutal_rate: None,
+                obfs: None,
                 keep_alive: None,
             },
         )
@@ -1211,6 +1219,7 @@ mod tests {
                 handshake_timeout: None,
                 congestion: None,
                 brutal_rate: None,
+                obfs: None,
             },
         )
         .expect("server");
@@ -1252,6 +1261,7 @@ mod tests {
                 handshake_timeout: None,
                 congestion: None,
                 brutal_rate: None,
+                obfs: None,
                 keep_alive: None,
             },
         )

@@ -27,6 +27,7 @@ fn server_endpoint(alpns: &[String], max_connections: usize) -> QuicServerEndpoi
             handshake_timeout: None,
             congestion: None,
             brutal_rate: None,
+            obfs: None,
         },
     )
     .expect("server endpoint")
@@ -45,10 +46,82 @@ fn client_endpoint(alpns: &[String]) -> QuicClientEndpoint {
             handshake_timeout: None,
             congestion: None,
             brutal_rate: None,
+            obfs: None,
             keep_alive: None,
         },
     )
     .expect("client endpoint")
+}
+
+fn server_endpoint_with_obfs(alpns: &[String], password: &[u8]) -> QuicServerEndpoint {
+    QuicServerEndpoint::bind(
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+        1,
+        QuicServerOptions {
+            certificate: SERVER_CERT,
+            private_key: SERVER_KEY,
+            alpn: alpns,
+            client_ca: None,
+            client_auth: crate::tls::ClientAuth::None,
+            idle_timeout: None,
+            handshake_timeout: None,
+            congestion: None,
+            brutal_rate: None,
+            obfs: Some(ObfsOptions::Salamander { password }),
+        },
+    )
+    .expect("server endpoint")
+}
+
+fn client_endpoint_with_obfs(alpns: &[String], password: &[u8]) -> QuicClientEndpoint {
+    QuicClientEndpoint::bind(
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+        QuicClientOptions {
+            server_name: "localhost",
+            alpn: alpns,
+            insecure: true,
+            client_certificate: None,
+            client_private_key: None,
+            idle_timeout: None,
+            handshake_timeout: None,
+            congestion: None,
+            brutal_rate: None,
+            obfs: Some(ObfsOptions::Salamander { password }),
+            keep_alive: None,
+        },
+    )
+    .expect("client endpoint")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn echoes_over_salamander() {
+    let alpns = alpn("h3");
+    let server = server_endpoint_with_obfs(&alpns, b"interop-secret");
+    let address = server.local_addr().expect("server address");
+    let server_task = tokio::spawn(async move {
+        let connection = server.accept().await.expect("accept");
+        let mut stream = connection.accept_bi().await.expect("accept stream");
+        let mut buffer = [0_u8; 4];
+        stream.read_exact(&mut buffer).await.expect("read");
+        stream.write_all(&buffer).await.expect("write");
+        stream.shutdown().await.expect("shutdown");
+        connection.wait_closed().await;
+    });
+
+    let client = client_endpoint_with_obfs(&alpns, b"interop-secret");
+    let connection = client.connect(address).await.expect("connect");
+    let mut stream = connection.open_bi().await.expect("open stream");
+    stream.write_all(b"ping").await.expect("write");
+    let mut buffer = [0_u8; 4];
+    stream.read_exact(&mut buffer).await.expect("read");
+    assert_eq!(&buffer, b"ping");
+    stream.shutdown().await.expect("shutdown");
+    drop(stream);
+    drop(connection);
+    timeout(Duration::from_secs(2), server_task)
+        .await
+        .expect("server task timeout")
+        .expect("server task");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -241,6 +314,7 @@ async fn idle_timeout_closes_the_connection() {
             handshake_timeout: None,
             congestion: None,
             brutal_rate: None,
+            obfs: None,
         },
     )
     .expect("server endpoint");
@@ -262,6 +336,7 @@ async fn idle_timeout_closes_the_connection() {
             handshake_timeout: None,
             congestion: None,
             brutal_rate: None,
+            obfs: None,
             keep_alive: None,
         },
     )
@@ -353,9 +428,13 @@ fn options_debug_redacts_credentials() {
     let mut client = QuicClientOptions::new("localhost", &[]);
     client.client_certificate = Some("CLIENT-CERT");
     client.client_private_key = Some("CLIENT-KEY");
+    client.obfs = Some(ObfsOptions::Salamander {
+        password: b"CLIENT-OBFS",
+    });
     let debug = format!("{client:?}");
     assert!(!debug.contains("CLIENT-CERT"));
     assert!(!debug.contains("CLIENT-KEY"));
+    assert!(!debug.contains("CLIENT-OBFS"));
     assert!(debug.contains("<redacted>"));
 
     let mut server = QuicServerOptions::new("SERVER-CERT", "SERVER-KEY", &[]);

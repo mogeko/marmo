@@ -30,7 +30,7 @@ pub use h3::{
     H3Server, H3ServerConnection, H3ServerGuard, H3ServerOptions,
 };
 pub use quic::{
-    QuicClientEndpoint, QuicClientOptions, QuicCongestion, QuicConnection, QuicError,
+    ObfsOptions, QuicClientEndpoint, QuicClientOptions, QuicCongestion, QuicConnection, QuicError,
     QuicRecvStream, QuicSendStream, QuicServerEndpoint, QuicServerOptions, QuicStream,
 };
 pub use relay::{
