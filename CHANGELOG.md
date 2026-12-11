@@ -5,6 +5,11 @@ API stability; APIs and behavior may change between minor releases.
 
 ## Unreleased
 
+- Add bounded segment-aware GSO/GRO batching to the Hysteria2 Salamander
+  wrapper (P3-20 candidate): sends carry independent salts per segment, one
+  inner GSO batch, a 64-segment cap, and receive-side GRO compaction. macOS
+  benchmark results are unchanged because `quinn-udp` GSO is Linux/Windows
+  only; Linux validation of the 95%-of-plain target is still pending.
 - Add Hysteria2 Salamander obfuscation (ADR-0051, P3-10): an optional `obfs`
   object with `type: "salamander"` and a 4–1024-byte pre-shared key wraps every
   QUIC UDP datagram as `[8-byte salt][BLAKE2b-256(PSK || salt) XOR payload]`.
