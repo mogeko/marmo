@@ -8,7 +8,7 @@
 
 ## Context
 
-P3-9 is the remaining Hysteria2 follow-up from ADR-0037. That ADR accepted a
+P3-9 is one of the Hysteria2 follow-ups from ADR-0037. That ADR accepted a
 bounded fixed-rate controller and recorded the gap against the reference
 implementation. P3-9 must either match quic-go or record why the approximation
 is sufficient.
