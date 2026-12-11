@@ -198,7 +198,7 @@ P1 core (net, config, relay, limits)
   |
   +--> P3-1 datagram/QUIC boundary --> P3-2 QUIC --> P3-3 TUIC --> P3-7 TUIC multi-user
                                                    --> P3-4 Hysteria2 --> P3-9 Brutal parity
-                                                                     --> P3-10 Salamander --> P3-20 Salamander batching (done)
+                                                                     --> P3-10 Salamander --> P3-20 Salamander batching
                                                                      --> P3-11 Hysteria2 multi-user
                                                                      --> P3-12 masquerade provider
                               P3-2 + P3-3 ---------> P3-8 QUIC pooling
