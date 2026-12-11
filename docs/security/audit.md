@@ -245,8 +245,10 @@ auto).
   recent positive rate (ADR-0050).
 - Hysteria2 Salamander is obfuscation, not encryption or authentication. The
   PSK is 4–1024 raw bytes; a wrong key only fails the QUIC handshake. It adds
-  8 bytes per datagram, uses two 64 KiB endpoint buffers, and disables GSO/GRO
-  in P3-10 (ADR-0051).
+  8 bytes per datagram and uses fixed 64 KiB endpoint buffers. P3-10 is
+  single-segment; P3-20 adds bounded GSO/GRO batching, and macOS does not
+  exercise GSO because `quinn-udp` enables it only on Linux/Windows
+  (ADR-0051).
 - TUIC multi-user credentials are a build-time snapshot; adding or revoking a
   user requires rebuilding the `Instance`. The library cannot hash the shared
   secret because the TLS exporter needs the raw password, so the embedder must

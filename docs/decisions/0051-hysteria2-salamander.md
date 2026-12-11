@@ -329,3 +329,26 @@ per-packet BLAKE2b is mandatory, and the reference itself reaches only 58% of
 plain on this path. P3-20 remains open pending a decision on whether to replace
 that target with "material improvement over P3-10 while staying above the
 reference" or to pursue a separate hash/backend optimization.
+
+## Amendment 5 (2026-12-11)
+
+P3-20 is accepted and closed with revised acceptance criteria. The original
+"at least 95% of plain QUIC" target is withdrawn: per-packet BLAKE2b is
+mandatory, and the Hysteria reference itself reaches only 58% of plain on the
+Linux benchmark path.
+
+The closed P3-20 scope is:
+
+- bounded segment-aware GSO/GRO sends with independent salts per segment;
+- buffered salts to avoid a `getrandom` syscall per packet;
+- a 64-segment cap and fixed 64 KiB-class buffers;
+- receive-side GRO compaction;
+- no wire-format, MTU 1464/1472, or reference-interop regression.
+
+Measured acceptance on Linux arm64 Docker (`rust:1-trixie`, Hysteria 2.14.0):
+
+- marmo Salamander: 444.9 MiB/s;
+- P3-10 single-segment baseline: 327.4 MiB/s (+36%);
+- Hysteria Salamander reference: 238.7 MiB/s (marmo ~86% faster).
+
+P3-20 is not a Phase 3 gate item and Phase 4 does not depend on it.

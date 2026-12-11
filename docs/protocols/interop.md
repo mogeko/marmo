@@ -280,12 +280,12 @@ and GRO:
 | Hysteria -> marmo | 424.9 | 333.5 | 78% |
 | Hysteria -> Hysteria | 414.8 | 238.7 | 58% |
 
-The P3-20 candidate (segmented sends plus buffered salts) raises
-marmo-to-marmo Salamander from 327.4 to 444.9 MiB/s versus the P3-10
-single-segment baseline (+36%), and is about 86% faster than the Hysteria
-Salamander reference in the same topology. The original 95%-of-plain target is
-not reachable because per-packet BLAKE2b is mandatory; even the reference is
-only 58% of plain. P3-20 remains open pending a decision on that target.
+P3-20 (segmented sends plus buffered salts) raises marmo-to-marmo Salamander
+from 327.4 to 444.9 MiB/s versus the P3-10 single-segment baseline (+36%), and
+is about 86% faster than the Hysteria Salamander reference in the same
+topology. P3-20 is closed with that measured improvement as its acceptance;
+the former 95%-of-plain target was withdrawn because per-packet BLAKE2b is
+mandatory and even the reference is only 58% of plain.
 
 ## gRPC
 
