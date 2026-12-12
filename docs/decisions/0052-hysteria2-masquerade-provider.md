@@ -64,10 +64,26 @@ pub struct MasqueradeRequest {
     pub peer: std::net::SocketAddr,
 }
 
+pub enum MasqueradeBody {
+    /// Small in-memory content.
+    Bytes(bytes::Bytes),
+    /// File or generated content streamed to HTTP/3.
+    Reader(Box<dyn tokio::io::AsyncRead + Send + Unpin + 'static>),
+}
+
 pub struct MasqueradeResponse {
     pub status: u16,
     pub headers: http::HeaderMap,
-    pub body: Vec<u8>,
+    pub body: MasqueradeBody,
+}
+
+pub struct MasqueradeLimits {
+    pub call_timeout: Duration,
+    pub body_idle_timeout: Duration,
+    pub body_total_timeout: Duration,
+    pub max_inline_body: usize,
+    pub max_stream_body: u64,
+    pub max_in_flight: usize,
 }
 
 #[non_exhaustive]
@@ -87,6 +103,7 @@ impl InstanceBuilder {
         self,
         inbound_tag: impl Into<Arc<str>>,
         provider: Arc<dyn MasqueradeProvider>,
+        limits: MasqueradeLimits,
     ) -> Self;
 }
 ```
@@ -110,29 +127,40 @@ The build wraps each provider in a bounded runtime:
 | Bound | Value |
 | --- | --- |
 | providers | 64 per instance |
-| call timeout | 5 s |
+| call timeout | 5 s default |
 | in-flight calls | 64 per inbound |
 | request path | 8 KiB |
 | request headers | 32, name 64 B, value 1024 B |
-| response body | 1 MiB |
+| inline body | 1 MiB |
+| stream body | 64 MiB default, 4 GiB hard maximum |
+| body idle timeout | 30 s of no progress |
+| body total timeout | 10 min default |
 | response headers | 16, name 64 B, value 1024 B |
 | status | 100–599, except 233 |
 
 - A successful authentication still returns `233 HyOK` and never calls the
   provider.
 - A failed authentication calls the provider.
-- Provider error, timeout, invalid status/header, or oversized body returns
-  `404`; the provider error is not exposed to the peer or logged with request
-  data.
+- Provider error, timeout, invalid status/header, or an inline body over
+  `max_inline_body` returns `404`; the provider error is not exposed to the
+  peer or logged with request data.
+- A `Reader` body is streamed in fixed 16 KiB chunks with HTTP/3 backpressure.
+  It is cut off at `max_stream_body`, `body_idle_timeout`, or
+  `body_total_timeout`. Once the response head has been sent, a body failure
+  only resets or closes the stream; it cannot become a 404.
 - The library does not cache provider responses; caching belongs to the
   embedder.
-- The inbound handshake timeout remains the outer deadline.
+- The inbound handshake timeout remains the outer deadline for authentication;
+  body streaming has the separate idle/total deadlines above.
 
 ### File and proxy providers
 
-File content is returned by the embedder as bytes. The library never receives
-a path and never calls the filesystem. If a file exceeds 1 MiB, the provider
-must truncate, reject, or otherwise stay within the bound.
+File content can be returned as `Bytes` for small files or as a `Reader` for
+large files. The library never receives a path and never calls the filesystem.
+A typical file provider opens `tokio::fs::File`, sets `Content-Length` from
+metadata, and returns `MasqueradeBody::Reader(Box::new(file))`; the library
+streams it with a fixed 16 KiB buffer. `Content-Length` and `Range` handling
+belong to the provider.
 
 For a reverse proxy, the embedder owns the upstream URL, HTTP client, redirect
 policy, and SSRF policy. The library only supplies an origin-form path and
@@ -156,9 +184,12 @@ where
     Fut: Future<Output = H3Reply> + Send;
 ```
 
-`serve` remains as the existing synchronous entry point. Hysteria2 uses
-`serve_with` and awaits the provider only on authentication failure. Static
-`type: "string"` responses continue through the existing path.
+`H3Reply` changes its body from `Vec<u8>` to `H3Body::{Bytes, Reader}`;
+`serve` and `serve_with` send `Bytes` in one frame and stream `Reader` in
+16 KiB chunks. `serve` remains as the synchronous handler entry point (its body
+may still be streamed). Hysteria2 uses `serve_with` and awaits the provider only
+on authentication failure. Static `type: "string"` responses continue through
+the existing path.
 
 ### Build errors
 
@@ -231,7 +262,9 @@ Tests and observation:
 
 - Fake provider returns a static response on failed auth; success still returns
   233 and never calls it.
-- File-body boundaries at 64 KiB, 1 MiB, and 1 MiB + 1.
+- Inline-body boundaries at 64 KiB, 1 MiB, and 1 MiB + 1.
+- `Reader` streaming across several 16 KiB chunks, including `Content-Length`
+  and `Range`; stream cap, idle timeout, and total timeout.
 - Invalid status (233, 99, 600), 17 headers, oversized headers, and
   hop-by-hop headers.
 - Provider error, timeout, and cancellation return 404.
@@ -251,11 +284,14 @@ Docs updated on acceptance: `docs/decisions/README.md`,
 ## Approval
 
 - [ ] Accept the recommendation (inbound-tag provider, async H3 entry,
-      1 MiB body, 5 s timeout, 64 in-flight, embedder-owned file/proxy and
-      SSRF policy).
+      `Bytes`/`Reader` bodies, 1 MiB inline, 64 MiB default stream cap with a
+      4 GiB hard maximum, 5 s call timeout, 30 s idle and 10 min total body
+      deadlines, 64 in-flight, embedder-owned file/proxy and SSRF policy).
 - [ ] Accept but use a global provider instead of per-inbound tags.
 - [ ] Accept but add a provider tag in the config object instead of using the
       inbound tag.
+- [ ] Accept but use a fixed 64 MiB stream cap instead of configurable
+      `MasqueradeLimits`.
 - [ ] Accept but keep the 64 KiB static-string body limit for providers too.
 - [ ] Accept but add a built-in proxy helper with an explicit SSRF policy.
 - [ ] Reject this scope.
