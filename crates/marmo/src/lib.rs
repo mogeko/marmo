@@ -34,6 +34,7 @@ mod hysteria2;
 mod inbound;
 mod instance;
 mod limits;
+pub mod masquerade;
 mod metrics;
 mod mux;
 mod outbound;
@@ -63,6 +64,10 @@ pub use limits::RuntimeLimits;
 pub use marmo_net::{Cidr, Endpoint, Network};
 pub use marmo_proto::shadowsocks::Method as SsMethod;
 pub use marmo_proto::vless::Uuid;
+pub use masquerade::{
+    MasqueradeBody, MasqueradeError, MasqueradeFuture, MasqueradeLimits, MasqueradeProvider,
+    MasqueradeRequest, MasqueradeResponse,
+};
 pub use metrics::{MetricEvent, MetricsSink, MetricsSnapshot};
 pub use process::{ProcessInfo, ProcessRequest, ProcessResolver};
 pub use routing::{Action, Metadata, OutboundId, RejectReason, Router, RoutingError};

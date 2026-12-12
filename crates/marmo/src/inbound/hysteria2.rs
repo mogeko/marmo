@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::Masquerade;
 use crate::deadline::Deadline;
 use crate::hysteria2::read_tcp_request;
-use crate::instance::{Context, Hysteria2AuthState};
+use crate::instance::{Context, Hysteria2AuthState, MasqueradeMode};
 use crate::metrics::MetricEvent;
 use crate::outbound::datagram::{BoxDatagram, DatagramError, DirectDatagram};
 use crate::routing::{Action, Metadata};
@@ -47,50 +47,57 @@ fn client_rate(request: &http::Request<()>) -> Option<u64> {
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve_connection(
     connection: QuicConnection, context: Arc<Context>, inbound: Arc<str>,
-    auth: Arc<Hysteria2AuthState>, udp: bool, masquerade: Option<Masquerade>,
+    auth: Arc<Hysteria2AuthState>, udp: bool, masquerade: MasqueradeMode,
     brutal_rate: Arc<AtomicU64>, token: CancellationToken,
 ) {
     let authenticated = Arc::new(AtomicBool::new(false));
+    let h3_limits = masquerade.h3_limits(context.limits.handshake_timeout);
+    let peer = connection.remote_address();
     let auth = {
         let authenticated = Arc::clone(&authenticated);
         let auth = Arc::clone(&auth);
         let masquerade = masquerade.clone();
         let rate_connection = connection.clone();
         let brutal_rate = Arc::clone(&brutal_rate);
-        move |request: &http::Request<()>| {
-            let success = request.uri().path() == "/auth"
-                && request
-                    .headers()
-                    .get("hysteria-auth")
-                    .and_then(|value| value.to_str().ok())
-                    .is_some_and(|value| auth.authenticate(value));
-            if success {
-                authenticated.store(true, Ordering::Release);
-                if let Some(rate) = client_rate(request) {
-                    brutal_rate.store(rate, Ordering::Relaxed);
-                    rate_connection.set_bandwidth(rate);
+        move |request: http::Request<()>| {
+            let authenticated = Arc::clone(&authenticated);
+            let auth = Arc::clone(&auth);
+            let masquerade = masquerade.clone();
+            let rate_connection = rate_connection.clone();
+            let brutal_rate = Arc::clone(&brutal_rate);
+            async move {
+                let success = request.uri().path() == "/auth"
+                    && request
+                        .headers()
+                        .get("hysteria-auth")
+                        .and_then(|value| value.to_str().ok())
+                        .is_some_and(|value| auth.authenticate(value));
+                if success {
+                    authenticated.store(true, Ordering::Release);
+                    if let Some(rate) = client_rate(&request) {
+                        brutal_rate.store(rate, Ordering::Relaxed);
+                        rate_connection.set_bandwidth(rate);
+                    }
+                    return H3Reply::empty(
+                        http::Response::builder()
+                            .status(StatusCode::from_u16(233).expect("233"))
+                            .header("hysteria-udp", if udp { "true" } else { "false" })
+                            .header("hysteria-cc-rx", "0")
+                            .body(())
+                            .expect("response"),
+                    );
                 }
-                H3Reply::empty(
-                    http::Response::builder()
-                        .status(StatusCode::from_u16(233).expect("233"))
-                        .header("hysteria-udp", if udp { "true" } else { "false" })
-                        .header("hysteria-cc-rx", "0")
-                        .body(())
-                        .expect("response"),
-                )
-            } else {
-                masquerade_reply(masquerade.as_ref())
+                match masquerade {
+                    MasqueradeMode::Provider(runtime) => runtime.respond(&request, peer).await,
+                    MasqueradeMode::Static(configured) => masquerade_reply(Some(&configured)),
+                    MasqueradeMode::None => masquerade_reply(None),
+                }
             }
         }
     };
-    let guard = match timeout(
-        context.limits.handshake_timeout,
-        h3::serve(connection.clone(), auth),
-    )
-    .await
-    {
-        Ok(Ok(guard)) => guard,
-        Ok(Err(_)) | Err(_) => {
+    let guard = match h3::serve_with(connection.clone(), auth, h3_limits).await {
+        Ok(guard) => guard,
+        Err(_) => {
             context.metrics.record(MetricEvent::HandshakeTimeout);
             connection.close(0, b"HTTP/3 authentication failed");
             return;
@@ -184,10 +191,7 @@ fn masquerade_reply(masquerade: Option<&Masquerade>) -> H3Reply {
             .body(())
             .expect("response")
     });
-    H3Reply {
-        response,
-        body: masquerade.content.as_bytes().to_vec(),
-    }
+    H3Reply::from_bytes(response, masquerade.content.as_bytes().to_vec())
 }
 
 async fn handle_tcp(

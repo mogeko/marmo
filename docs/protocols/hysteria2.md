@@ -4,8 +4,9 @@
   Hysteria 2.0.0 / protocol v4, consulted 2026-12-01.
 - Transport: QUIC (RFC 9000) with the unreliable datagram extension.
 - Scope: Hysteria2 only. Hysteria1, port hopping, ACLs, and sniffing are out of
-  scope. Salamander is P3-10 (ADR-0051); an in-library file/reverse-proxy
-  masquerade remains out of scope for P3-4.
+  scope. Salamander is P3-10 (ADR-0051). File and reverse-proxy content is
+  embedder-supplied through the injected provider (P3-12, ADR-0052); the
+  library performs no filesystem or upstream HTTP I/O.
 
 ## Authentication
 
@@ -30,8 +31,8 @@ Hysteria-Padding: <opaque>
 ```
 
 The password is compared in constant time. A failed authentication receives
-the configured static-string masquerade response, or `404` when none is
-configured. The HTTP/3 state is kept alive while the same QUIC connection
+the configured static-string or injected-provider masquerade response, or
+`404` when neither is configured. The HTTP/3 state is kept alive while the same QUIC connection
 carries proxy traffic.
 
 ## Multi-user
@@ -186,14 +187,36 @@ P3-4 supports an inline static response:
 ```
 
 Content is at most 64 KiB, status is 100–599, and headers are bounded (16
-entries, name ≤64 bytes, value ≤1024 bytes). No file or upstream proxy is
-accessed by the library. P3-12 adds an injected provider for embedder-owned
-content.
+entries, name ≤64 bytes, value ≤1024 bytes).
+
+A file or reverse-proxy site uses an injected provider (ADR-0052):
+
+```json
+"masquerade": { "type": "provider" }
+```
+
+```rust
+builder.masquerade_provider("hy2-in", Arc::new(site), MasqueradeLimits::default());
+```
+
+The provider receives only the origin-form path, a bounded header map with
+`hysteria-*` and hop-by-hop fields removed, and the QUIC peer address. It returns a status, bounded headers, and either an
+inline `Bytes` body or an `AsyncRead` stream. A typical file provider opens
+`tokio::fs::File`, sets `Content-Length`, and returns
+`MasqueradeBody::Reader`. The library streams it in fixed 16 KiB chunks and
+never sees a path.
+
+Defaults are 1 MiB for inline bodies, 64 MiB for streamed bodies (4 GiB hard
+maximum), a 5 s provider call timeout, 30 s without progress, and 10 min total
+body time; `MasqueradeLimits` can lower or raise them within the hard bounds.
+Provider errors, invalid statuses or headers, and oversized inline bodies
+return `404`. The provider owns its upstream URL, redirect and SSRF policy,
+file permissions, and caching; the library provides no reverse-proxy helper.
 
 ## Interop
 
-Loopback tests cover HTTP/3 auth success and failure, static masquerade, TCP,
-UDP, fragmentation, multi-user credentials (two users on one listener,
+Loopback tests cover HTTP/3 auth success and failure, static and provider
+masquerade, TCP, UDP, fragmentation, multi-user credentials (two users on one listener,
 case-insensitive IDs, cross-credential rejection, unknown IDs, and passwords
 containing `:`), and config validation. Reference interop is recorded in
 [`interop.md`](interop.md); the ignored harness is

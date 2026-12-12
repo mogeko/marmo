@@ -35,6 +35,7 @@ use crate::config::{
 };
 use crate::direct::Dialer;
 use crate::limits::RuntimeLimits;
+use crate::masquerade::MasqueradeRuntime;
 use crate::metrics::{MetricEvent, Metrics};
 use crate::outbound::{self, Outbound, datagram::BoxDatagram, http_connect};
 use crate::process::{ProcessRequest, ProcessRuntime};
@@ -230,6 +231,31 @@ pub(crate) fn hysteria2_congestion(value: Hysteria2Congestion) -> QuicCongestion
     }
 }
 
+/// The masquerade path selected for one Hysteria2 inbound.
+#[derive(Clone)]
+pub(crate) enum MasqueradeMode {
+    /// No configured response; 404.
+    None,
+    /// Inline static response.
+    Static(Masquerade),
+    /// Embedder-provided response.
+    Provider(Arc<MasqueradeRuntime>),
+}
+
+impl MasqueradeMode {
+    pub(crate) fn h3_limits(
+        &self, handshake_timeout: std::time::Duration,
+    ) -> marmo_transport::h3::H3Limits {
+        match self {
+            Self::Provider(runtime) => runtime.h3_limits(handshake_timeout),
+            Self::None | Self::Static(_) => marmo_transport::h3::H3Limits {
+                handshake_timeout,
+                ..marmo_transport::h3::H3Limits::default()
+            },
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum InboundKind {
     Socks5,
@@ -255,7 +281,7 @@ pub(crate) enum InboundKind {
         tls: Arc<InboundTlsConfig>,
         congestion: QuicCongestion,
         udp: bool,
-        masquerade: Option<Masquerade>,
+        masquerade: MasqueradeMode,
         brutal_rate: Arc<AtomicU64>,
         obfs: Option<crate::config::Obfs>,
     },
@@ -306,7 +332,7 @@ pub(crate) enum InboundConfig {
         tls: InboundTlsConfig,
         congestion: QuicCongestion,
         udp: bool,
-        masquerade: Option<Masquerade>,
+        masquerade: MasqueradeMode,
         obfs: Option<crate::config::Obfs>,
     },
     Vless {

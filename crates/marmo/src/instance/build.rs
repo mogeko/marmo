@@ -1,5 +1,6 @@
 //! Pure build steps: configuration compilation and listener binding.
 
+use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,10 +11,13 @@ use marmo_transport::quic::QuicCongestion;
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::runtime::Handle;
 
-use crate::config::{Inbound, Outbound as ConfigOutbound, VmessSecurity};
+use crate::config::{Inbound, MasqueradeKind, Outbound as ConfigOutbound, VmessSecurity};
 use crate::direct::Dialer;
 #[cfg(feature = "dns")]
 use crate::dns::DnsRuntime;
+use crate::masquerade::{
+    MAX_MASQUERADE_PROVIDERS, MasqueradeLimits, MasqueradeProvider, MasqueradeRuntime,
+};
 use crate::metrics::{Metrics, MetricsSink};
 use crate::outbound::Outbound;
 use crate::process::{ProcessResolver, ProcessRuntime};
@@ -24,12 +28,29 @@ use crate::sniff::Policy;
 use crate::supervisor::Supervisor;
 
 use super::context::{
-    Hysteria2AuthState, InboundConfig, InboundKind, InboundSpec, InboundTlsConfig, OutboundConfig,
-    OutboundSpec, TuicCredentials, client_transport, hysteria2_congestion, outbound_tls_config,
-    quic_congestion, server_transport, transport_default_alpn,
+    Hysteria2AuthState, InboundConfig, InboundKind, InboundSpec, InboundTlsConfig, MasqueradeMode,
+    OutboundConfig, OutboundSpec, TuicCredentials, client_transport, hysteria2_congestion,
+    outbound_tls_config, quic_congestion, server_transport, transport_default_alpn,
 };
 use super::serve::{BoundInbound, BoundListener};
 use super::{BindError, BoundInstance, BuildError, Instance, InstanceBuilder};
+
+fn masquerade_mode(
+    inbound: &str, configured: Option<&crate::config::Masquerade>,
+    providers: &HashMap<Arc<str>, Arc<MasqueradeRuntime>>,
+) -> Result<MasqueradeMode, BuildError> {
+    match configured {
+        None => Ok(MasqueradeMode::None),
+        Some(masquerade) if masquerade.kind == MasqueradeKind::Provider => providers
+            .get(inbound)
+            .cloned()
+            .map(MasqueradeMode::Provider)
+            .ok_or_else(|| BuildError::MissingMasqueradeProvider {
+                inbound: inbound.to_owned(),
+            }),
+        Some(masquerade) => Ok(MasqueradeMode::Static(masquerade.clone())),
+    }
+}
 
 impl Instance {
     /// Binds every inbound, builds TLS configurations, and returns the
@@ -270,6 +291,20 @@ impl InstanceBuilder {
         self
     }
 
+    /// Registers a Hysteria2 masquerade provider for one inbound tag.
+    ///
+    /// The inbound must configure `masquerade.type = "provider"`. Duplicate
+    /// tags, unknown inbounds, and invalid limits fail at [`build`](Self::build).
+    #[must_use]
+    pub fn masquerade_provider(
+        mut self, inbound: impl Into<Arc<str>>, provider: Arc<dyn MasqueradeProvider>,
+        limits: MasqueradeLimits,
+    ) -> Self {
+        self.masquerade_providers
+            .push((inbound.into(), provider, limits));
+        self
+    }
+
     /// Installs an embedder DNS resolver.
     ///
     /// The resolver replaces the built-in hickory upstream. The library still
@@ -311,6 +346,60 @@ impl InstanceBuilder {
                 })?;
         }
         let router = Router::compile_with_sets(&self.config, &sets)?;
+        if self.masquerade_providers.len() > MAX_MASQUERADE_PROVIDERS {
+            return Err(BuildError::MasqueradeProvider {
+                inbound: "<instance>".into(),
+                reason: format!("at most {MAX_MASQUERADE_PROVIDERS} providers are allowed"),
+            });
+        }
+        let mut masquerade_providers: HashMap<Arc<str>, Arc<MasqueradeRuntime>> =
+            HashMap::with_capacity(self.masquerade_providers.len());
+        for (tag, provider, limits) in self.masquerade_providers {
+            if tag.is_empty() {
+                return Err(BuildError::MasqueradeProvider {
+                    inbound: tag.to_string(),
+                    reason: "inbound tag must not be empty".into(),
+                });
+            }
+            let configured = self
+                .config
+                .inbounds()
+                .iter()
+                .find(|inbound| inbound.tag() == &*tag);
+            match configured {
+                Some(Inbound::Hysteria2 {
+                    masquerade: Some(masquerade),
+                    ..
+                }) if masquerade.kind == MasqueradeKind::Provider => {}
+                Some(_) => {
+                    return Err(BuildError::MasqueradeProvider {
+                        inbound: tag.to_string(),
+                        reason: "inbound is not a Hysteria2 provider masquerade".into(),
+                    });
+                }
+                None => {
+                    return Err(BuildError::MasqueradeProvider {
+                        inbound: tag.to_string(),
+                        reason: "no matching inbound".into(),
+                    });
+                }
+            }
+            let runtime = Arc::new(MasqueradeRuntime::new(provider, limits).map_err(|reason| {
+                BuildError::MasqueradeProvider {
+                    inbound: tag.to_string(),
+                    reason: reason.to_string(),
+                }
+            })?);
+            if masquerade_providers
+                .insert(Arc::clone(&tag), runtime)
+                .is_some()
+            {
+                return Err(BuildError::MasqueradeProvider {
+                    inbound: tag.to_string(),
+                    reason: "duplicate provider registration".into(),
+                });
+            }
+        }
         if router.needs_process() && self.process_resolver.is_none() {
             return Err(BuildError::MissingProcessResolver);
         }
@@ -379,12 +468,14 @@ impl InstanceBuilder {
                     if tls.alpn.is_empty() {
                         tls.alpn.push("h3".into());
                     }
+                    let masquerade =
+                        masquerade_mode(tag, masquerade.as_ref(), &masquerade_providers)?;
                     InboundConfig::Hysteria2 {
                         auth: Arc::new(Hysteria2AuthState::new(auth)),
                         tls,
                         congestion: hysteria2_congestion(*congestion),
                         udp: *udp,
-                        masquerade: masquerade.clone(),
+                        masquerade,
                         obfs: obfs.clone(),
                     }
                 }
