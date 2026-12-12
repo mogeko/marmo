@@ -1,6 +1,6 @@
 # ADR-0052: Hysteria2 injected masquerade provider
 
-- Status: Proposed
+- Status: Accepted (2026-12-12)
 - Date: 2026-12-12
 - Deciders: @mogeko
 - Related: ADR-0028, ADR-0029, ADR-0030, ADR-0035, ADR-0037, ADR-0045,
@@ -91,11 +91,14 @@ pub enum MasqueradeError {
     Provider(String),
 }
 
+pub type MasqueradeFuture<'a, T> =
+    Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
 pub trait MasqueradeProvider: Send + Sync {
     fn respond<'a>(
         &'a self,
         request: &'a MasqueradeRequest,
-    ) -> marmo_transport::BoxFuture<'a, Result<MasqueradeResponse, MasqueradeError>>;
+    ) -> MasqueradeFuture<'a, Result<MasqueradeResponse, MasqueradeError>>;
 }
 
 impl InstanceBuilder {
@@ -111,8 +114,9 @@ impl InstanceBuilder {
 - `path` is always origin-form (`path_and_query`); the provider never receives
   a scheme or authority from the request.
 - `host`, `content-length`, `transfer-encoding`, `connection`, `proxy-*`,
-  `keep-alive`, `te`, `trailer`, and `upgrade` are removed from the request
-  headers.
+  `keep-alive`, `te`, `trailer`, `upgrade`, and every `hysteria-*` field are
+  removed from the request headers, so the attempted credential and protocol
+  fields never reach the provider.
 - `peer` comes from the QUIC connection, not from a header.
 - A provider is registered by inbound tag. The tag must name a Hysteria2
   inbound whose masquerade type is `provider`; duplicates, an unknown tag, and
@@ -138,6 +142,10 @@ The build wraps each provider in a bounded runtime:
 | response headers | 16, name 64 B, value 1024 B |
 | status | 100–599, except 233 |
 
+`MasqueradeLimits` may lower or raise these per provider. `max_inline_body`
+has a 64 MiB hard maximum and may not exceed `max_stream_body`;
+`max_stream_body` has a 4 GiB hard maximum; `max_in_flight` is 1–1024.
+
 - A successful authentication still returns `233 HyOK` and never calls the
   provider.
 - A failed authentication calls the provider.
@@ -150,8 +158,10 @@ The build wraps each provider in a bounded runtime:
   only resets or closes the stream; it cannot become a 404.
 - The library does not cache provider responses; caching belongs to the
   embedder.
-- The inbound handshake timeout remains the outer deadline for authentication;
-  body streaming has the separate idle/total deadlines above.
+- `serve_with` applies the inbound handshake timeout to connection setup, the
+  request, the handler, and the response head. Body streaming then has the
+  separate idle/total deadlines above, so a slow file transfer cannot extend
+  the unauthenticated request phase.
 
 ### File and proxy providers
 
@@ -175,12 +185,20 @@ allowlists. No built-in reverse proxy or default SSRF policy is provided.
 Add an async entry point in `marmo-transport::h3`:
 
 ```rust
+pub struct H3Limits {
+    pub handshake_timeout: Duration,
+    pub max_body: u64,
+    pub idle_timeout: Duration,
+    pub total_timeout: Duration,
+}
+
 pub async fn serve_with<F, Fut>(
     connection: QuicConnection,
     handler: F,
+    limits: H3Limits,
 ) -> Result<H3ServerGuard, H3Error>
 where
-    F: FnOnce(&Request<()>) -> Fut + Send,
+    F: FnOnce(Request<()>) -> Fut + Send,
     Fut: Future<Output = H3Reply> + Send;
 ```
 
@@ -249,8 +267,9 @@ Negative:
 
 - The provider contract is trusted embedder code; the library cannot enforce
   the provider's SSRF, file, or memory policy.
-- The 1 MiB body bound rejects larger files/pages; streaming is not part of
-  this ADR.
+- A streamed body is still capped; larger content needs a larger configured
+  `max_stream_body`, up to the 4 GiB hard maximum.
+- File and proxy I/O, SSRF policy, and response caching remain embedder code.
 - `h3::serve_with` and `MasqueradeKind::Provider` are public API additions;
   `MasqueradeKind` is a breaking enum change.
 - Provider errors are intentionally reduced to 404, which makes debugging
@@ -283,7 +302,7 @@ Docs updated on acceptance: `docs/decisions/README.md`,
 
 ## Approval
 
-- [ ] Accept the recommendation (inbound-tag provider, async H3 entry,
+- [x] Accept the recommendation (inbound-tag provider, async H3 entry,
       `Bytes`/`Reader` bodies, 1 MiB inline, 64 MiB default stream cap with a
       4 GiB hard maximum, 5 s call timeout, 30 s idle and 10 min total body
       deadlines, 64 in-flight, embedder-owned file/proxy and SSRF policy).
