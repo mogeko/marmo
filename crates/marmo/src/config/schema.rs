@@ -504,11 +504,11 @@ pub struct Bandwidth {
     pub down_bps: u64,
 }
 
-/// Hysteria2 static-string masquerade response.
+/// Hysteria2 masquerade response.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Masquerade {
-    /// Response kind; only `string` is supported.
+    /// Response kind: `string` or `provider`.
     #[serde(rename = "type")]
     pub kind: MasqueradeKind,
     /// Inline response body.
@@ -544,6 +544,8 @@ pub enum MasqueradeKind {
     /// Inline static response.
     #[default]
     String,
+    /// Embedder-supplied response provider.
+    Provider,
 }
 
 /// Hysteria2 packet obfuscation kind.

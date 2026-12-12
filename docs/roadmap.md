@@ -79,9 +79,9 @@ connection plane and `mux` configuration under ADR-0043/ADR-0044.
 
 ## Phase 3 — QUIC, TUIC, Hysteria2, gRPC, XHTTP
 
-**Status: in progress.** P3-1 through P3-11, P3-14 through P3-17, and P3-20
-are complete. P3-12 and P3-13 are Phase 3 follow-ups; P3-18 and P3-19 are XHTTP
-follow-ups and are not gate items.
+**Status: in progress.** P3-1 through P3-12, P3-14 through P3-17, and P3-20
+are complete. P3-13 is a Phase 3 follow-up; P3-18 and P3-19 are XHTTP follow-ups
+and are not gate items.
 
 | ID | Item | Status | Depends on | Exit criteria | Estimate |
 | --- | --- | --- | --- | --- | --- |
@@ -96,7 +96,7 @@ follow-ups and are not gate items.
 | P3-9 | Hysteria2 Brutal pacing parity | Done | P3-4 | ACK-delay-compensated 1×–2× BDP window, ackRate loss compensation, BBR fallback, CC-RX selection, and a recorded pacer approximation (ADR-0050) | 2–3 d |
 | P3-10 | Hysteria2 Salamander obfuscation | Done | P3-4 | BLAKE2b-256 key/salt packet wrapper, 1464/1472 MTU split, bounded buffers, reference interop, single-segment GSO/GRO (ADR-0051) | 3–4 d |
 | P3-11 | Hysteria2 multi-user authentication | Done | P3-4 | Bounded user table (1024), ASCII case-insensitive auth IDs, duplicate rejection, secret zeroization, multi-user and reference tests (ADR-0049) | 1 d |
-| P3-12 | Hysteria2 injected masquerade provider | Planned | P3-4 | Embedder-supplied file/proxy response source, bounded headers/body, no library filesystem I/O, explicit proxy SSRF policy | 1–2 d |
+| P3-12 | Hysteria2 injected masquerade provider | Done | P3-4 | Embedder-supplied file/proxy response source, bounded inline/streamed body, sanitized request, no library filesystem I/O, explicit proxy SSRF policy (ADR-0052) | 3–4 d |
 | P3-13 | gRPC multi-mode (`TunMulti`) | Planned (follow-up) | P3-5 | `multiMode: true`, `TunMulti`, bounded hunk framing and stream IDs, Xray interop | 1–2 d |
 | P3-14 | XHTTP `h3` stream-one | Done | P3-6, P3-2 | QUIC endpoint reuse, exact `h3` ALPN, UDP-only inbound, VLESS/VMess interop, bounded bodies (ADR-0040) | 2–3 d |
 | P3-15 | XHTTP stream-up | Done | P3-6, P3-14 | H2 and H3 upload POST + download GET, path session IDs, bounded session table/TTL, keep-alives, Xray interop (ADR-0041) | 5–6 d |
@@ -134,10 +134,12 @@ ADR-0049. Brutal parity is closed under ADR-0050 with an ACK-delay-compensated
 1×–2× BDP window, ackRate loss compensation, BBR fallback, and corrected
 CC-RX selection; the exact `quinn` pacer shape remains an upstream follow-up.
 Salamander obfuscation is closed under ADR-0051 (P3-10) with a 1464/1472-byte
-MTU split and single-segment P3-10 operation. P3-20 is closed with bounded
-GSO/GRO batching and buffered salts; an injected masquerade provider for
-file/reverse-proxy content (P3-12) remains a follow-up. Port hopping, ACLs, and sniffing are deployment
-features outside the library.
+MTU split and single-segment P3-10 operation. P3-12 is closed under ADR-0052
+with an injected provider for embedder-owned file/reverse-proxy content,
+bounded inline and streamed bodies, sanitized requests, and no library
+filesystem or upstream HTTP I/O. P3-20 is closed with bounded GSO/GRO batching
+and buffered salts. Port hopping, ACLs, and sniffing are deployment features
+outside the library.
 
 gRPC landed in P3-5 under ADR-0038 with gun mode only
 (`POST /{serviceName}/Tun`), protobuf `Hunk` payloads, and Xray interop in both
@@ -229,8 +231,8 @@ P1 core (net, config, relay, limits)
    credential table without changing the wire format (ADR-0049). P3-9 is
    closed under ADR-0050: the Brutal window follows ACK delay, loss
    compensation and CC-RX selection are correct, and `rate == 0` falls back to
-   BBR. P3-10 is closed under ADR-0051 with Salamander obfuscation; P3-12
-   remains a follow-up for an injected masquerade provider. P3-20 is closed
+   BBR. P3-10 is closed under ADR-0051 with Salamander obfuscation; P3-12 is
+   closed under ADR-0052 with an injected masquerade provider. P3-20 is closed
    with bounded Salamander GSO/GRO batching; Linux validation showed +36% over
    the P3-10 single-segment baseline and above the Hysteria reference. It is
    not a gate item.
@@ -282,8 +284,8 @@ crates.io index before anything that depends on it.
   P3-3; 0-RTT needs a replay-risk decision, and `udp_over_stream` is a non-TUIC
   extension.
 - Hysteria2 port hopping, ACLs, and sniffing are deployment features outside
-  the embeddable library; P3-4 provides the core relay plus static-string
-  masquerade, and P3-12 adds an injected file/proxy provider.
+  the embeddable library; P3-4 provides the core relay, and P3-12 adds static
+  and injected file/proxy masquerade.
 
 ## Tracking
 

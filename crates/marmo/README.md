@@ -29,8 +29,8 @@ declares API stability.
   stream UDP, with a bounded four-connection pool when `mux.mode` is `auto` or
   `transport` (ADR-0036, ADR-0046). Hysteria2 supports HTTP/3 authentication,
   TCP, UDP, a bounded four-connection pool when `mux.mode` is `auto` or
-  `transport`, static-string masquerade, and a bounded Brutal-compatible
-  controller (ADR-0037, ADR-0046).
+  `transport`, static-string or injected-provider masquerade, and a bounded
+  Brutal-compatible controller (ADR-0037, ADR-0046, ADR-0052).
 - **Routing:** exact, suffix, keyword, and injected domain sets; IP CIDR and
   injected IP sets; destination port and port ranges; network; inbound tag;
   and injected process identity.

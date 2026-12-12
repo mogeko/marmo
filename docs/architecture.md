@@ -85,9 +85,9 @@ Everything else is future work (§19):
 | VLESS inbound/outbound (TCP/TLS/WS/H2/gRPC/XHTTP, TCP/UoT/XUDP, Mux.Cool) | gRPC multi-mode (P3-13), XHTTP `auto` (P3-18), packet-up POST migration (P3-19) |
 | VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2/gRPC/XHTTP) | gRPC multi-mode (P3-13), XHTTP `auto` (P3-18), packet-up POST migration (P3-19) |
 | TLS 1.3 client/server, ALPN, mTLS | `http_head` probes, jitter, backoff |
-| QUIC endpoint, stream, and datagram adapters (`quinn`) | injected masquerade (P3-12); Salamander GSO/GRO batching (P3-20) |
+| QUIC endpoint, stream, and datagram adapters (`quinn`) | Salamander GSO/GRO batching (P3-20) |
 | TUIC v5 inbound/outbound over QUIC | — |
-| Hysteria2 inbound/outbound over QUIC | injected masquerade (P3-12); Salamander GSO/GRO batching (P3-20) |
+| Hysteria2 inbound/outbound over QUIC | Salamander GSO/GRO batching (P3-20) |
 | manual/RR/random/fallback/least-latency, TCP probes, root-level H2 pooling | — |
 | domain/suffix/keyword/CIDR/port/range/inbound rules; injected domain/IP sets | TUN, transparent proxying |
 | process rules via an injected `ProcessResolver` | Windows-specific process matching |
@@ -742,8 +742,8 @@ are implemented (P3-7, ADR-0048). Hysteria2
 uses HTTP/3 authentication and QUIC datagrams (ADR-0037); multi-user
 authentication is implemented (P3-11, ADR-0049), Brutal parity is implemented
 (P3-9, ADR-0050), Salamander is implemented (P3-10, ADR-0051), and the
-injected masquerade provider remains a follow-up (P3-12). P3-20 is closed with
-bounded Salamander GSO/GRO batching.
+injected masquerade provider is implemented (P3-12, ADR-0052). P3-20 is closed
+with bounded Salamander GSO/GRO batching.
 
 VLESS supports TCP, simple UoT over every transport, and XUDP over TCP, TLS,
 WebSocket, HTTP/2, and gRPC (XUDP is rejected over XHTTP), with the strict
@@ -803,6 +803,7 @@ uses the same inbound stream budget and outbound HTTP/2 pool as VLESS
 | IP/CIDR | `std` | hand-written compiled ranges; no `ipnet` dependency |
 | Domain keywords | `aho-corasick` | inline `domain_keyword` automata |
 | Domain/IP sets and process identity | embedder-provided | `DomainSet`/`IpSet` and `ProcessResolver`; no library file or OS access |
+| Hysteria2 masquerade file/proxy content | embedder-provided | `MasqueradeProvider`; no library filesystem or upstream HTTP access (ADR-0052) |
 
 Rules:
 
@@ -979,6 +980,12 @@ impl InstanceBuilder {
     // DNS is compiled only with the `dns` feature and conflicts with built-in
     // dns.servers/fallback/tls.
     pub fn dns_resolver(self, resolver: Arc<dyn DnsResolver>) -> Self;
+    pub fn masquerade_provider(
+        self,
+        inbound: impl Into<Arc<str>>,
+        provider: Arc<dyn MasqueradeProvider>,
+        limits: MasqueradeLimits,
+    ) -> Self;
     pub fn build(self) -> Result<Instance, BuildError>;
 }
 
@@ -1142,8 +1149,10 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
   unknown UUIDs), and config validation. The TUIC codec has a fuzz target in
   the CI smoke; reference interop is recorded in
   `docs/protocols/interop.md`.
-- Hysteria2 tests cover HTTP/3 auth success and failure, static masquerade,
-  TCP, UDP, fragmentation, multi-user authentication (two users on one
+- Hysteria2 tests cover HTTP/3 auth success and failure, static and injected
+  provider masquerade (inline and streamed bodies, limits, errors, sanitized
+  requests, and build-time registration), TCP, UDP, fragmentation, multi-user
+  authentication (two users on one
   listener, case-insensitive IDs, cross-credential rejection, unknown IDs, and
   passwords containing `:`), and config validation. The Hysteria2 codec has a
   fuzz target; reference interop is recorded in
@@ -1234,16 +1243,20 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
   malformed `id:password` values all take the same masquerade path. The raw
   shared secret is required for comparison and the library does not own a
   verifier or external auth backend (ADR-0049). Static masquerade content is
-  inline and bounded, and HTTP/3 field sections/headers are bounded by the
-  adapter. The full-cone direct policy is the same as TUIC.
+  inline and bounded; an injected provider supplies file or reverse-proxy
+  content as bounded inline bytes or a bounded stream, and HTTP/3 field
+  sections/headers are bounded by the adapter (ADR-0052). The full-cone direct
+  policy is the same as TUIC.
 - DNS answers are untrusted input. The resolver bounds the address list,
   in-flight queries, cache entries, and the total deadline; TLS verification
   uses the platform store or an explicit inline CA, and plaintext fallback is
   an explicit configuration choice (ADR-0030).
-- Injected `DomainSet`/`IpSet`, `ProcessResolver`, and `DnsResolver`
-  implementations are trusted embedder code. The library bounds tag count,
-  process and DNS cache size, lookup timeout, and in-flight calls, but it
-  cannot verify provider memory bounds, checksums, or platform behavior.
+- Injected `DomainSet`/`IpSet`, `ProcessResolver`, `DnsResolver`, and
+  `MasqueradeProvider` implementations are trusted embedder code. The library
+  bounds tag count, process and DNS cache size, lookup timeout, in-flight
+  calls, masquerade paths/headers/bodies, and provider deadlines, but it
+  cannot verify provider memory bounds, checksums, upstream policy, or
+  platform behavior.
   Process identity is not a security boundary; process names, paths, and DNS
   query names are never logged.
 
@@ -1281,7 +1294,7 @@ The current release line is `0.0.4`. The dependency-ordered work list is in
 | Hysteria2 Brutal approximation | ACK-delay-compensated 1×–2× BDP window, ackRate loss compensation, and BBR fallback; `quinn`'s pacer shape remains approximate (ADR-0050) |
 | Hysteria2 Salamander obfuscation | obfuscation only, not encryption; PSK 4–1024 bytes; 1464/1472 MTU split; P3-10 single-segment; P3-20 bounded batching (ADR-0051) |
 | Hysteria2 Brutal endpoint-wide rate | one rate handle per QUIC endpoint (ADR-0046); an inbound shares the most recent positive client rate; per-connection server rates need a new transport API |
-| Hysteria2 masquerade fingerprinting | static string or 404 in P3-4; P3-12 adds injected file/proxy content |
+| Hysteria2 masquerade fingerprinting | static string, injected file/proxy provider, or 404; embedder owns SSRF and file policy (ADR-0052) |
 | gRPC trailer and half-close mismatch | h2 loopback tests; missing `grpc-status` accepted; reference interop records the observed close behavior |
 | gRPC multi-mode gap | gun mode is the reference default; P3-13 adds `TunMulti` after the P3-5 baseline |
 | DNS dependency churn and MSRV | `hickory-resolver` 0.26.4 is pinned and feature-gated; ADR-0030 records the MSRV bump and review |
