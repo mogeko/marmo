@@ -1278,6 +1278,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn packet_session_migrates_posts_after_the_age_limit() {
+        let dialer = Arc::new(PacketDialer::new());
+        let mut config = packet_config(1, 1, 0);
+        config.reuse.max_requests = None;
+        config.reuse.max_reusable = Some(XmuxRange::exact(1));
+        let pool = packet_pool(Arc::clone(&dialer), config).await;
+        let _stream = pool.open_stream(None).await.expect("packet stream");
+        let poster = dialer
+            .poster
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("packet poster");
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        poster.post("session", 0, b"a").await.expect("post 0");
+        assert_eq!(dialer.dials.load(Ordering::Relaxed), 2);
+        assert_eq!(&*dialer.posts.lock().unwrap(), &[(2, 0)]);
+    }
+
+    #[tokio::test]
     async fn packet_session_falls_back_when_migration_capacity_is_zero() {
         let dialer = Arc::new(PacketDialer::new());
         let pool = packet_pool(Arc::clone(&dialer), packet_config(1, 0, 1)).await;
