@@ -543,7 +543,12 @@ impl<C: SessionConnection> SessionPool<C> {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             slots
                 .iter()
-                .filter(|slot| slot.migration && self.request_ready(slot))
+                .filter(|slot| {
+                    slot.migration
+                        && slot.posts.load(Ordering::Acquire)
+                            < self.config.max_streams_per_connection as u32
+                        && self.request_ready(slot)
+                })
                 .cloned()
                 .collect::<Vec<_>>()
         };
