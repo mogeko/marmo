@@ -5,6 +5,19 @@ API stability; APIs and behavior may change between minor releases.
 
 ## Unreleased
 
+- Add XHTTP auto mode (ADR-0054, P3-18): `transport.mode` accepts `auto` and
+  now defaults to it. Clients resolve `auto` to `packet-up`; inbounds accept
+  `stream-one`, `stream-up`, and `packet-up`, park a download until the first
+  upload claims the kind, keep one upload kind per session ID, and bound
+  unfinished sessions at 128 per inbound. Configs that relied on the implicit
+  `stream-one` default must now set `"mode": "stream-one"` explicitly. Auto
+  interop against Xray 26.11.9 passed for VLESS and VMess over H2 and H3 in
+  both directions.
+
+- Fix XHTTP packet-up session retention: a paired session is released when its
+  download stream ends, so one inbound no longer rejects new sessions after
+  128 lifetime packet-up sessions.
+
 - Add Xray-compatible gRPC multi-mode (ADR-0053, P3-13):
   `transport.multi_mode` selects `POST /{service}/TunMulti` and
   `MultiHunk { repeated bytes data = 1; }` on outbounds. Inbounds accept both

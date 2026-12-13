@@ -570,6 +570,13 @@ fn parses_json_and_typed_accessors_agree() {
 }
 
 #[test]
+fn xhttp_mode_defaults_to_auto() {
+    assert_eq!(XhttpMode::default(), XhttpMode::Auto);
+    let mode: XhttpMode = serde_json::from_str("\"auto\"").expect("mode");
+    assert_eq!(mode, XhttpMode::Auto);
+}
+
+#[test]
 fn xmux_ranges_round_trip() {
     let xmux = Xmux {
         max_connections: Some(XmuxRange::range(1, 3)),

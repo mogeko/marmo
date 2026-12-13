@@ -103,7 +103,8 @@ pub(super) fn validate_transport_shape(
                             "compression, subprotocols, and origins only apply to ws",
                         ));
                     }
-                    let mode = match transport.mode.unwrap_or(XhttpMode::StreamOne) {
+                    let mode = match transport.mode.unwrap_or_default() {
+                        XhttpMode::Auto => marmo_transport::xhttp::XhttpMode::Auto,
                         XhttpMode::StreamOne => marmo_transport::xhttp::XhttpMode::StreamOne,
                         XhttpMode::StreamUp => marmo_transport::xhttp::XhttpMode::StreamUp,
                         XhttpMode::PacketUp => marmo_transport::xhttp::XhttpMode::PacketUp,

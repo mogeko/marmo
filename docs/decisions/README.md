@@ -65,7 +65,7 @@ ADR-0017 onward.
 | [0039](0039-xhttp-stream-one.md) | XHTTP stream-one transport over HTTP/2 | Accepted (2026-12-03); amended (2026-12-06) | H2 stream-one; TLS + h2; padding; P3-14 h3, P3-15 stream-up, P3-16 packet-up follow-ups |
 | [0040](0040-xhttp-h3.md) | XHTTP stream-one over HTTP/3 | Accepted (2026-12-03) | H3 stream-one; exact `h3` ALPN; UDP-only inbound; single outbound connection; P3-17 XMUX follow-up |
 | [0041](0041-xhttp-stream-up.md) | XHTTP stream-up over HTTP/2 and HTTP/3 | Accepted (2026-12-06) | Two requests per session; path session ID; bounded session table; keep-alive; P3-16 reuses the model |
-| [0042](0042-xhttp-packet-up.md) | XHTTP packet-up over HTTP/2 and HTTP/3 | Accepted (2026-12-06) | Sequential POSTs; bounded reorder buffer; separate packet table; auto is P3-18 |
+| [0042](0042-xhttp-packet-up.md) | XHTTP packet-up over HTTP/2 and HTTP/3 | Accepted (2026-12-06) | Sequential POSTs; bounded reorder buffer; separate packet table; auto closed by ADR-0054 |
 | [0043](0043-unified-mux.md) | Connection and session model for multiplexing | Accepted (2026-12-06) | connection plane; carrier contract; one pool and session budget; architecture rewrite |
 | [0044](0044-mux-config.md) | Mux and UDP configuration | Accepted (2026-12-06) | two-axis `mux` object; `xudp` becomes UDP carriage; no booleans; schema 3 |
 | [0045](0045-schema-versioning.md) | Schema revision policy | Accepted (2026-12-06) | single monotonic revision; 3 now; one accepted revision; freeze at the stability milestone |
@@ -77,6 +77,7 @@ ADR-0017 onward.
 | [0051](0051-hysteria2-salamander.md) | Hysteria2 Salamander obfuscation | Accepted (2026-12-11) | flat `obfs`; `AsyncUdpSocket` wrapper; 1464/1472 MTU; single-segment P3-10; P3-20 bounded GSO/GRO batching closed |
 | [0052](0052-hysteria2-masquerade-provider.md) | Hysteria2 injected masquerade provider | Accepted (2026-12-12) | per-inbound provider; async H3; `Bytes`/`Reader` bodies; configurable stream caps; embedder-owned file/proxy and SSRF policy |
 | [0053](0053-grpc-multi-mode.md) | gRPC multi-mode framing (`TunMulti`) | Accepted (2026-12-13) | `MultiHunk` batch framing; both `/Tun` and `/TunMulti` accepted; `transport.multi_mode`; no new pool or stream IDs |
+| [0054](0054-xhttp-auto.md) | XHTTP `auto` mode and server dispatch | Accepted (2026-12-13) | Client `auto` = packet-up; server accepts all three modes; omitted `mode` = `auto`; schema 3 |
 
 ADR-0001, 0003, 0007, 0010, 0013, and 0014 are superseded. ADR-0009 is
 superseded only in its license half; its clean-room protocol rule remains in

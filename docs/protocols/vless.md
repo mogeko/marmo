@@ -178,9 +178,8 @@ single-target UDP subset and cannot be combined with protocol mux.
   `transport` object; there are no arbitrary WS headers, early-data (`?ed=`),
   heartbeat, h2c, gRPC compression, custom metadata, or HTTP/2 WebSocket
   options. gRPC supports gun and `multi_mode` (`TunMulti`/`MultiHunk`)
-  framing under ADR-0053. XHTTP supports `stream-one`, `stream-up`, and
-  `packet-up` over H2 and H3;
-  `auto` is P3-18; XMUX is implemented under ADR-0047.
+  framing under ADR-0053. XHTTP supports `auto`, `stream-one`, `stream-up`,
+  and `packet-up` over H2 and H3; XMUX is implemented under ADR-0047.
 - HTTP/2 transport pooling (non-XHTTP) is fixed at four connections, 16
   streams per connection, and 64 streams in flight. XHTTP H2 uses the XMUX
   policy instead. There is no idle-close timer; a
@@ -202,17 +201,19 @@ releases removed their HTTP/2 transport in favour of XHTTP, so XHTTP is the
 compatibility transport for current Xray peers. P3-6 implements `stream-one`
 over TLS + HTTP/2 under ADR-0039; P3-14 implements `stream-one` over QUIC/H3
 under ADR-0040. `stream-up` is P3-15 under ADR-0041 and `packet-up`
-is P3-16 under ADR-0042, both over H2 and H3; `auto` is P3-18. XMUX is
-implemented under ADR-0047. P3-18 and P3-19 are follow-ups and are not Phase 3
-gate items.
+is P3-16 under ADR-0042, both over H2 and H3. `auto` is implemented under
+ADR-0054: clients resolve it to `packet-up`, and servers accept all three
+modes. XMUX is implemented under ADR-0047. P3-19 remains a follow-up and is
+not a Phase 3 gate item.
 
 Implemented scope:
 
 - `transport.network = "xhttp"` with `path` and `host`, over TLS.
 - ALPN `h2` uses the HTTP/2 path; ALPN exactly `["h3"]` uses the UDP-only QUIC
   path. Mixed `h2`/`h3` lists are rejected.
-- `transport.mode` selects `stream-one` (default), `stream-up`, or
-  `packet-up`.
+- `transport.mode` selects `auto` (default), `stream-one`, `stream-up`, or
+  `packet-up`. `auto` sends `packet-up` from clients and accepts all three
+  modes on servers; an omitted mode means `auto`.
 - `transport.xmux` is the outbound-only Xray-compatible reuse policy. It
   accepts `maxConnections`, `maxConcurrency`, `cMaxReuseTimes`,
   `hMaxRequestTimes`, `hMaxReusableSecs`, and `hKeepAlivePeriod` as integers or
@@ -225,11 +226,14 @@ Implemented scope:
   `GET /path/{session}` paired by session ID. `packet-up`: one download
   `GET /path/{session}` and sequential upload
   `POST /path/{session}/{seq}` requests. An inbound configured for stream-up
-  also accepts stream-one; packet-up accepts only packet-up.
+  also accepts stream-one; packet-up accepts only packet-up. An `auto` inbound
+  accepts all three and claims one upload kind per session ID; a download may
+  arrive before the upload and a kind conflict closes the session.
 - The server bounds unfinished sessions to 128 per inbound, expires unpaired
   sessions after 30 seconds, and writes POST keep-alive padding every 20–80
-  seconds. Packet-up buffers at most 30 POSTs and 8 MiB per session and
-  rejects duplicate or oversized sequences.
+  seconds. An `auto` inbound uses one table for the total bound, not 128 per
+  kind. Packet-up buffers at most 30 POSTs and 8 MiB per session and rejects
+  duplicate or oversized sequences.
 - The client sends `content-type: application/grpc` on upload POST and a
   `Referer` with an `x_padding` value; the server validates both and answers
   with the SSE/CORS response headers plus `x-padding`. See ADR-0039,
@@ -243,7 +247,7 @@ Implemented scope:
   XHTTP, and configuration rejects `mode: "protocol"` and `udp: "xudp"` there.
 - H3 uses the bounded `SessionPool`; XMUX (ADR-0047) defaults to three
   connections and caps the policy at 16, with 64 sessions per connection.
-  `auto` is P3-18.
+  `auto` follows the same H2/H3 resolution (ADR-0054).
 - No h2c, `downloadSettings`, or custom headers. Packet-up POST migration is
   P3-19.
 - Clean-room from the public Xray XHTTP description. Sources: Xray discussion

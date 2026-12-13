@@ -53,7 +53,12 @@ fn vmess_inbound(tls: bool, transport: &str) -> String {
         "grpc-multi" => {
             r#", "transport": { "network": "grpc", "service_name": "svc", "multi_mode": true }"#
         }
-        "xhttp" | "xhttp-h3" => r#", "transport": { "network": "xhttp", "path": "/xhttp" }"#,
+        "xhttp" | "xhttp-h3" => {
+            r#", "transport": { "network": "xhttp", "mode": "stream-one", "path": "/xhttp" }"#
+        }
+        "xhttp-auto" | "xhttp-auto-h3" => {
+            r#", "transport": { "network": "xhttp", "mode": "auto", "path": "/xhttp" }"#
+        }
         "xhttp-up" | "xhttp-up-h3" => {
             r#", "transport": { "network": "xhttp", "mode": "stream-up", "path": "/xhttp" }"#
         }
@@ -85,7 +90,12 @@ fn vmess_outbound(server: SocketAddr, tls: bool, transport: &str) -> String {
         "grpc-multi" => {
             r#", "transport": { "network": "grpc", "service_name": "svc", "multi_mode": true }"#
         }
-        "xhttp" | "xhttp-h3" => r#", "transport": { "network": "xhttp", "path": "/xhttp" }"#,
+        "xhttp" | "xhttp-h3" => {
+            r#", "transport": { "network": "xhttp", "mode": "stream-one", "path": "/xhttp" }"#
+        }
+        "xhttp-auto" | "xhttp-auto-h3" => {
+            r#", "transport": { "network": "xhttp", "mode": "auto", "path": "/xhttp" }"#
+        }
         "xhttp-up" | "xhttp-up-h3" => {
             r#", "transport": { "network": "xhttp", "mode": "stream-up", "path": "/xhttp" }"#
         }
@@ -198,6 +208,16 @@ async fn relays_through_vmess_xhttp() {
 #[tokio::test]
 async fn relays_through_vmess_xhttp_h3() {
     tcp_round_trip(true, "xhttp-h3", "aes-128-gcm", false).await;
+}
+
+#[tokio::test]
+async fn relays_through_vmess_xhttp_auto() {
+    tcp_round_trip(true, "xhttp-auto", "aes-128-gcm", false).await;
+}
+
+#[tokio::test]
+async fn relays_through_vmess_xhttp_auto_h3() {
+    tcp_round_trip(true, "xhttp-auto-h3", "aes-128-gcm", false).await;
 }
 
 #[tokio::test]
