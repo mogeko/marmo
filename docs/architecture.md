@@ -82,8 +82,8 @@ Everything else is future work (§19):
 | HTTP CONNECT outbound | — |
 | Shadowsocks 2022 TCP/UDP | — |
 | Trojan inbound/outbound (TLS, TCP/UDP, fallback) | — |
-| VLESS inbound/outbound (TCP/TLS/WS/H2/gRPC/XHTTP, TCP/UoT/XUDP, Mux.Cool) | XHTTP `auto` (P3-18), packet-up POST migration (P3-19) |
-| VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2/gRPC/XHTTP) | XHTTP `auto` (P3-18), packet-up POST migration (P3-19) |
+| VLESS inbound/outbound (TCP/TLS/WS/H2/gRPC/XHTTP, TCP/UoT/XUDP, Mux.Cool) | packet-up POST migration (P3-19) |
+| VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2/gRPC/XHTTP) | packet-up POST migration (P3-19) |
 | TLS 1.3 client/server, ALPN, mTLS | `http_head` probes, jitter, backoff |
 | QUIC endpoint, stream, and datagram adapters (`quinn`) | Salamander GSO/GRO batching (P3-20) |
 | TUIC v5 inbound/outbound over QUIC | — |
@@ -766,8 +766,10 @@ and download GET pair by a path session ID, with a bounded per-inbound session
 table, 30-second unpaired TTL, and POST keep-alive padding. XHTTP `packet-up`
 is implemented over both transports under ADR-0042: sequential POSTs are
 bounded to 1,000,000 bytes and reordered with a 30-post / 8 MiB per-session
-limit. `auto` (P3-18) remains a follow-up that dispatches all three modes and
-resolves H2/H3 client defaults. XMUX is implemented for XHTTP outbounds under
+limit. XHTTP `auto` is implemented under ADR-0054: clients resolve `auto` to
+`packet-up` on H2 and H3, and servers accept stream-one, stream-up, and
+packet-up with one kind per session and a single bounded session table. XMUX is
+implemented for XHTTP outbounds under
 ADR-0047: `transport.xmux` follows Xray's field names, ranges, defaults, and
 keepalive, with hard connection and session caps. Packet-up POST migration is
 P3-19.
@@ -1064,6 +1066,10 @@ crate-private. `tower` compatibility is not promised.
   `:` and are compared exactly. Duplicate IDs after case folding are rejected.
   The runtime table is a preallocated `HashMap` keyed by the lowercase ID
   (ADR-0049).
+- XHTTP `transport.mode` defaults to `auto` (ADR-0054). Clients resolve `auto`
+  to `packet-up`; servers accept `stream-one`, `stream-up`, and `packet-up`,
+  with one upload kind per session. Explicit `stream-one`, `stream-up`, and
+  `packet-up` keep their previous meanings.
 - XHTTP outbounds accept `transport.xmux`; missing or all-zero values follow
   Xray's defaults, and every explicit policy is capped at 16 physical
   connections and 256 in-flight sessions (ADR-0047). An inbound rejects the
@@ -1275,7 +1281,7 @@ The current release line is `0.0.4`. The dependency-ordered work list is in
 | --- | --- |
 | QUIC, TUIC, Hysteria2 | `quinn` |
 | gRPC transport | `h2` (in-tree framing; gun and `MultiHunk` modes, ADR-0053) |
-| XHTTP transport | `h2`; `quinn` H3; XMUX (ADR-0047); auto (P3-18) |
+| XHTTP transport | `h2`; `quinn` H3; XMUX (ADR-0047); auto (ADR-0054) |
 | Rule sets, GEOIP/GEOSITE | injected `DomainSet`/`IpSet` |
 | Process rules | injected `ProcessResolver` |
 | `http_head` health checks, jitter, backoff | `tokio::time` |
@@ -1318,7 +1324,7 @@ Open questions:
 
 ## 21. Decision index
 
-Current decisions are ADR-0017 through ADR-0053. Historical decisions from the
+Current decisions are ADR-0017 through ADR-0054. Historical decisions from the
 initial implementation are ADR-0001 through ADR-0016 and remain in
 [`docs/decisions/`](decisions/README.md); their bodies are unchanged.
 
@@ -1361,3 +1367,4 @@ initial implementation are ADR-0001 through ADR-0016 and remain in
 | [0051](decisions/0051-hysteria2-salamander.md) | Hysteria2 Salamander obfuscation | Accepted |
 | [0052](decisions/0052-hysteria2-masquerade-provider.md) | Hysteria2 injected masquerade provider | Accepted |
 | [0053](decisions/0053-grpc-multi-mode.md) | gRPC multi-mode framing (`TunMulti`) | Accepted |
+| [0054](decisions/0054-xhttp-auto.md) | XHTTP `auto` mode and server dispatch | Accepted |

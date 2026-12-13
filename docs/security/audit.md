@@ -29,8 +29,8 @@ Adversaries:
 
 Out of scope: a compromised embedder process, OS/kernel bugs, physical access,
 side-channel and micro-architectural attacks, traffic analysis, and protocols
-not implemented in this revision (Hysteria1, gRPC multi-mode, and XHTTP
-auto).
+not implemented in this revision (Hysteria1 and other protocols absent from the
+support matrix).
 
 ## 2. Implemented controls
 
@@ -48,8 +48,11 @@ auto).
   adds path session IDs, a 128-entry per-inbound session table, a 30-second
   unpaired TTL, and bounded keep-alive padding. XHTTP packet-up adds
   canonical sequence IDs, a 1,000,000-byte POST limit, and 30-post / 8 MiB
-  per-session reorder bounds. Request and response bodies remain streamed over
-  H2 or the QUIC/H3 adapter.
+  per-session reorder bounds. XHTTP auto uses one bounded table per inbound
+  (128 sessions total), claims one upload kind per session, parks a download
+  until the first upload, and applies the same 30-second unpaired TTL and
+  packet reorder bounds. Request and response bodies remain streamed over H2
+  or the QUIC/H3 adapter.
 - **Cancellation.** Every connection owns a child token; spawned tasks are
   owned by a `JoinSet`, a `TaskTracker`, or an explicitly held abort handle. A
   dropped handshake does not leave an authenticated session reachable. Process

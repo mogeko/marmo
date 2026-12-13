@@ -18,9 +18,9 @@ proxy protocols, rule-based routing, and latency-aware outbound selection.
   supports TCP, direct UDP, and Mux.Cool. The `mux` object enables client-side
   pooling for both: `mode: "protocol"` selects Mux.Cool and
   `mode: "transport"` uses the HTTP/2 pool. HTTP/2 connections are pooled and
-  carry many streams per connection (ADR-0031, ADR-0044). XHTTP runs
+  carry many streams per connection (ADR-0031, ADR-0044). XHTTP runs `auto`,
   `stream-one`, `stream-up`, and `packet-up` over H2 and H3; `transport.xmux`
-  follows Xray's connection-reuse policy with hard caps (ADR-0039..ADR-0047).
+  follows Xray's connection-reuse policy with hard caps (ADR-0039..ADR-0054).
   TUIC supports TCP,
   native QUIC datagram UDP, and quic-mode stream UDP, with a bounded
   four-connection pool when `mux.mode` is `auto` or `transport` (ADR-0036,

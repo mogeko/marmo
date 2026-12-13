@@ -321,9 +321,8 @@ ECDSA certificate over loopback and `mode: "stream-one"` on the Xray client:
   accepted it with the configured `/xhttp` path.
 - Xray 26.11.9 sends a padded `Referer`; a request without `x_padding` is
   rejected by the marmo inbound.
-- Only `stream-one` was exercised in this section; stream-up and packet-up have
-  their own sections. `auto` is P3-18 and was not tested; XMUX is covered
-  below.
+- Only `stream-one` was exercised in this section; `auto`, stream-up, and
+  packet-up have their own sections. XMUX is covered below.
 
 The tests are ignored by default:
 `cargo test -p marmo --test interop xhttp -- --ignored --nocapture`.
@@ -395,10 +394,28 @@ ECDSA certificate over loopback and `mode: "packet-up"`:
 - marmo VMess XHTTP packet-up outbound -> Xray server: H2 and H3 TCP passed.
 - The marmo server bounds POSTs to 1,000,000 bytes, reorders at most 30 posts
   and 8 MiB per session, and rejects duplicate sequences.
-- `auto` is P3-18 and was not tested; XMUX is covered above.
+- `auto` has its own section; XMUX is covered above.
 
 The tests are ignored by default:
 `cargo test -p marmo --test interop packet_up -- --ignored --nocapture`.
+
+## XHTTP auto
+
+Checked 2026-12-13 against Xray 26.11.9 on macOS arm64, using the fixture
+ECDSA certificate over loopback and `mode: "auto"` on both sides:
+
+- Xray VLESS XHTTP auto client -> marmo inbound: H2 and H3 TCP/XUDP passed.
+- marmo VLESS XHTTP auto outbound -> Xray server: H2 and H3 TCP/XUDP passed.
+- Xray VMess XHTTP auto client -> marmo inbound: H2 and H3 TCP passed.
+- marmo VMess XHTTP auto outbound -> Xray server: H2 and H3 TCP passed.
+- Xray resolves auto to packet-up; the marmo inbound accepts stream-one,
+  stream-up, and packet-up and keeps one upload kind per session.
+- The inbound uses one bounded auto table per inbound (128 sessions total),
+  parks a download until the first upload claims the kind, and expires
+  unpaired sessions after 30 seconds.
+
+The tests are ignored by default:
+`cargo test -p marmo --test interop xhttp_auto -- --ignored --nocapture`.
 
 ## Mux.Cool
 
@@ -416,9 +433,9 @@ The shared codec is documented in [`vless.md`](vless.md) and
 
 - No live third-party servers are used.
 - HTTP/2 reference interop depends on V2Ray or older Xray builds.
-- TUN is out of scope for this record. XHTTP `auto` is P3-18 and is not
-  covered. XMUX is covered above; packet-up mid-session POST migration is
-  P3-19 and is not covered.
+- TUN is out of scope for this record. XHTTP `auto` is covered above; XMUX is
+  covered above; packet-up mid-session POST migration is P3-19 and is not
+  covered.
 - gRPC reference interop covers gun and multi mode for VLESS and VMess.
 - SOCKS5 half-close through reference clients is not a reliable interop
   signal; reference-to-reference control also loses the reply after a client
