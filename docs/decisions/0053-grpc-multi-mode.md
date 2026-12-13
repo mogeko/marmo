@@ -1,6 +1,6 @@
 # ADR-0053: gRPC multi-mode framing (TunMulti)
 
-- Status: Proposed
+- Status: Accepted (2026-12-13)
 - Date: 2026-12-13
 - Deciders: @mogeko
 - Related: ADR-0004, ADR-0016, ADR-0031, ADR-0038, ADR-0043, ADR-0045
@@ -227,7 +227,7 @@ Tests and observation:
 
 ## Approval
 
-- [ ] Accept the recommendation (Xray-compatible `TunMulti` framing, both paths
+- [x] Accept the recommendation (Xray-compatible `TunMulti` framing, both paths
       accepted, `multi_mode` outbound only, schema revision 3).
 - [ ] Accept but bump the schema revision to 4.
 - [ ] Accept but reject `multi_mode` on inbounds instead of ignoring it.
