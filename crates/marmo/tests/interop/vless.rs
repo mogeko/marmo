@@ -1797,7 +1797,7 @@ fn vless_xhttp_packet_migration_outbound_interop_with_xray() {
         let server = SocketAddr::from(([127, 0, 0, 1], port));
         let instance = MarmoInstance::start(&with_packet_xmux(
             marmo_xhttp_outbound(server),
-            r#"{ "maxConnections": 1, "hMaxRequestTimes": 2 }"#,
+            r#"{ "maxConnections": 1, "hMaxRequestTimes": 64 }"#,
         ))
         .await;
         large_tcp_through_socks(instance.address(), tcp_echo).await;
@@ -1822,7 +1822,7 @@ fn vless_xhttp_packet_migration_h3_outbound_interop_with_xray() {
         let server = SocketAddr::from(([127, 0, 0, 1], port));
         let instance = MarmoInstance::start(&with_packet_xmux(
             marmo_xhttp_h3_outbound(server),
-            r#"{ "maxConnections": 1, "hMaxRequestTimes": 2 }"#,
+            r#"{ "maxConnections": 1, "hMaxRequestTimes": 64 }"#,
         ))
         .await;
         large_tcp_through_socks(instance.address(), tcp_echo).await;

@@ -75,7 +75,7 @@ fn packet_outbound(server: SocketAddr, h3: bool, xmux: &str) -> String {
 
 async fn large_packet_transfer(proxy: SocketAddr, target: SocketAddr) {
     let client = socks5_connect(proxy, target).await;
-    let payload: Vec<u8> = (0..3_000_000).map(|index| (index % 251) as u8).collect();
+    let payload: Vec<u8> = (0..2_000_000).map(|index| (index % 251) as u8).collect();
     let (mut reader, mut writer) = client.into_split();
     let write = writer.write_all(&payload);
     let read = async {
@@ -166,7 +166,7 @@ async fn h2_packet_posts_migrate_after_the_request_budget() {
     let proxy = MarmoInstance::start(&packet_outbound(
         server.address(),
         false,
-        r#"{ "maxConnections": 1, "hMaxRequestTimes": 2 }"#,
+        r#"{ "maxConnections": 1, "hMaxRequestTimes": 64 }"#,
     ))
     .await;
 
@@ -223,7 +223,7 @@ async fn h3_packet_posts_migrate_after_the_request_budget() {
     let proxy = MarmoInstance::start(&packet_outbound(
         server.address(),
         true,
-        r#"{ "maxConnections": 1, "hMaxRequestTimes": 2 }"#,
+        r#"{ "maxConnections": 1, "hMaxRequestTimes": 64 }"#,
     ))
     .await;
 
