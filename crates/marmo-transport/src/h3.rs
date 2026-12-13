@@ -4,12 +4,15 @@
 //! that later carries proxy streams and datagrams. This module only owns that
 //! request; the caller keeps the underlying `quinn::Connection`.
 
+use std::fmt;
+use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
-use bytes::{Buf, Bytes};
+use bytes::{Buf, Bytes, BytesMut};
 use h3_quinn::Connection as H3Connection;
 use http::header;
 use http::{Request, Response, StatusCode};
@@ -17,6 +20,7 @@ use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::JoinHandle;
+use tokio::time::timeout;
 
 use crate::BoxStream;
 use crate::quic::QuicConnection;
@@ -28,19 +32,65 @@ use crate::xhttp::{
 const H3_BUFFER: usize = 16 * 1024;
 /// Largest DATA chunk written to H3.
 const H3_CHUNK: usize = 16 * 1024;
+/// Largest response body collected by [`request_with_body`].
+const H3_CLIENT_BODY: usize = 1024 * 1024;
 /// Request streams queued by one server connection.
 const H3_STREAMS: usize = 16;
 
 /// A bounded HTTP/3 response.
 pub type H3Response = Response<()>;
 
+/// A bounded response body.
+pub enum H3Body {
+    /// Inline bytes.
+    Bytes(Bytes),
+    /// A bounded reader delivered in HTTP/3 DATA chunks.
+    Reader(Box<dyn AsyncRead + Send + Unpin + 'static>),
+}
+
+impl fmt::Debug for H3Body {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bytes(bytes) => formatter
+                .debug_struct("Bytes")
+                .field("len", &bytes.len())
+                .finish(),
+            Self::Reader(_) => formatter.write_str("Reader(..)"),
+        }
+    }
+}
+
+/// Limits applied while accepting one HTTP/3 request and sending its reply.
+#[derive(Clone, Copy, Debug)]
+pub struct H3Limits {
+    /// Deadline for the request and response head.
+    pub handshake_timeout: Duration,
+    /// Maximum bytes in the body.
+    pub max_body: u64,
+    /// Maximum time without progress.
+    pub idle_timeout: Duration,
+    /// Maximum total body time.
+    pub total_timeout: Duration,
+}
+
+impl Default for H3Limits {
+    fn default() -> Self {
+        Self {
+            handshake_timeout: Duration::from_secs(10),
+            max_body: 64 * 1024 * 1024,
+            idle_timeout: Duration::from_secs(30),
+            total_timeout: Duration::from_secs(10 * 60),
+        }
+    }
+}
+
 /// A response head plus an optional bounded body.
 #[derive(Debug)]
 pub struct H3Reply {
     /// Response status and headers.
     pub response: H3Response,
-    /// Inline response body.
-    pub body: Vec<u8>,
+    /// Response body.
+    pub body: H3Body,
 }
 
 impl H3Reply {
@@ -49,7 +99,16 @@ impl H3Reply {
     pub fn empty(response: H3Response) -> Self {
         Self {
             response,
-            body: Vec::new(),
+            body: H3Body::Bytes(Bytes::new()),
+        }
+    }
+
+    /// Builds an inline body reply.
+    #[must_use]
+    pub fn from_bytes(response: H3Response, body: impl Into<Bytes>) -> Self {
+        Self {
+            response,
+            body: H3Body::Bytes(body.into()),
         }
     }
 }
@@ -76,6 +135,12 @@ pub enum H3Error {
     /// The adapter was dropped or cancelled.
     #[error("HTTP/3 operation cancelled")]
     Cancelled,
+    /// The response body exceeded its configured limit.
+    #[error("HTTP/3 response body is too large")]
+    BodyTooLarge,
+    /// The response body did not make progress in time.
+    #[error("HTTP/3 response body timed out")]
+    Timeout,
 }
 
 /// Keeps the client HTTP/3 state alive after authentication.
@@ -92,11 +157,21 @@ pub struct H3ClientGuard {
 pub async fn request(
     connection: QuicConnection, request: Request<()>,
 ) -> Result<(H3Response, H3ClientGuard), H3Error> {
+    let (response, _body, guard) = request_with_body(connection, request).await?;
+    Ok((response, guard))
+}
+
+/// Sends one HTTP/3 request and returns its response head, body, and guard.
+///
+/// The returned body is capped at 1 MiB; a larger response is an error.
+pub async fn request_with_body(
+    connection: QuicConnection, request: Request<()>,
+) -> Result<(H3Response, Bytes, H3ClientGuard), H3Error> {
     let (mut client, mut sender) = h3::client::new(H3Connection::new(connection.raw()))
         .await
         .map_err(|error| H3Error::Request(error.to_string()))?;
     let mut request = Box::pin(send_and_receive(&mut sender, request));
-    let response = tokio::select! {
+    let (response, body) = tokio::select! {
         biased;
         _ = client.wait_idle() => return Err(H3Error::Closed),
         result = &mut request => result?,
@@ -104,6 +179,7 @@ pub async fn request(
     drop(request);
     Ok((
         response,
+        body,
         H3ClientGuard {
             _connection: client,
             _sender: sender,
@@ -113,7 +189,7 @@ pub async fn request(
 
 async fn send_and_receive(
     sender: &mut h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>, request: Request<()>,
-) -> Result<H3Response, H3Error> {
+) -> Result<(H3Response, Bytes), H3Error> {
     let mut stream = sender
         .send_request(request)
         .await
@@ -126,18 +202,23 @@ async fn send_and_receive(
         .recv_response()
         .await
         .map_err(|error| H3Error::Request(error.to_string()))?;
-    while let Some(data) = stream
+    let mut body = BytesMut::new();
+    while let Some(mut data) = stream
         .recv_data()
         .await
         .map_err(|error| H3Error::Request(error.to_string()))?
     {
-        let _ = data;
+        let data = data.copy_to_bytes(data.remaining());
+        if data.len() > H3_CLIENT_BODY.saturating_sub(body.len()) {
+            return Err(H3Error::BodyTooLarge);
+        }
+        body.extend_from_slice(&data);
     }
     let _ = stream
         .recv_trailers()
         .await
         .map_err(|error| H3Error::Request(error.to_string()))?;
-    Ok(response)
+    Ok((response, body.freeze()))
 }
 
 /// Keeps the server HTTP/3 state alive after authentication.
@@ -148,6 +229,14 @@ pub struct H3ServerGuard {
     _server: h3::server::Connection<H3Connection, Bytes>,
 }
 
+fn budget(started: &Instant, limits: &H3Limits) -> Result<Duration, H3Error> {
+    let remaining = limits.total_timeout.saturating_sub(started.elapsed());
+    if remaining.is_zero() {
+        return Err(H3Error::Timeout);
+    }
+    Ok(limits.idle_timeout.min(remaining))
+}
+
 /// Accepts one HTTP/3 request, lets `handler` build the response, and returns
 /// a guard that keeps the HTTP/3 state alive while the QUIC connection carries
 /// proxy data.
@@ -155,35 +244,93 @@ pub async fn serve<F>(connection: QuicConnection, handler: F) -> Result<H3Server
 where
     F: FnOnce(&Request<()>) -> H3Reply + Send,
 {
-    let mut server: h3::server::Connection<_, Bytes> =
-        h3::server::Connection::new(H3Connection::new(connection.raw()))
+    serve_with(
+        connection,
+        move |request| {
+            let reply = handler(&request);
+            async move { reply }
+        },
+        H3Limits::default(),
+    )
+    .await
+}
+
+/// Accepts one HTTP/3 request and applies explicit body limits while sending
+/// the reply.
+pub async fn serve_with<F, Fut>(
+    connection: QuicConnection, handler: F, limits: H3Limits,
+) -> Result<H3ServerGuard, H3Error>
+where
+    F: FnOnce(Request<()>) -> Fut + Send,
+    Fut: Future<Output = H3Reply> + Send,
+{
+    let (server, mut stream, body) = timeout(limits.handshake_timeout, async {
+        let mut server: h3::server::Connection<_, Bytes> =
+            h3::server::Connection::new(H3Connection::new(connection.raw()))
+                .await
+                .map_err(|error| H3Error::Request(error.to_string()))?;
+        let Some(resolver) = server
+            .accept()
+            .await
+            .map_err(|error| H3Error::Request(error.to_string()))?
+        else {
+            return Err(H3Error::Closed);
+        };
+        let (request, mut stream) = resolver
+            .resolve_request()
             .await
             .map_err(|error| H3Error::Request(error.to_string()))?;
-    let Some(resolver) = server
-        .accept()
-        .await
-        .map_err(|error| H3Error::Request(error.to_string()))?
-    else {
-        return Err(H3Error::Closed);
-    };
-    let (request, mut stream) = resolver
-        .resolve_request()
-        .await
-        .map_err(|error| H3Error::Request(error.to_string()))?;
-    let reply = handler(&request);
-    stream
-        .send_response(reply.response)
-        .await
-        .map_err(|error| H3Error::Request(error.to_string()))?;
-    if !reply.body.is_empty() {
+        let reply = handler(request).await;
         stream
-            .send_data(Bytes::from(reply.body))
+            .send_response(reply.response)
             .await
             .map_err(|error| H3Error::Request(error.to_string()))?;
+        Ok((server, stream, reply.body))
+    })
+    .await
+    .map_err(|_| H3Error::Timeout)??;
+    let server = server;
+    let started = Instant::now();
+    match body {
+        H3Body::Bytes(bytes) => {
+            if bytes.len() as u64 > limits.max_body {
+                return Err(H3Error::BodyTooLarge);
+            }
+            if !bytes.is_empty() {
+                timeout(limits.idle_timeout, stream.send_data(bytes))
+                    .await
+                    .map_err(|_| H3Error::Timeout)?
+                    .map_err(|error| H3Error::Request(error.to_string()))?;
+            }
+        }
+        H3Body::Reader(mut reader) => {
+            let mut buffer = vec![0_u8; H3_CHUNK];
+            let mut total = 0_u64;
+            loop {
+                let read = timeout(budget(&started, &limits)?, reader.read(&mut buffer))
+                    .await
+                    .map_err(|_| H3Error::Timeout)?
+                    .map_err(|error| H3Error::Request(error.to_string()))?;
+                if read == 0 {
+                    break;
+                }
+                total = total.saturating_add(read as u64);
+                if total > limits.max_body {
+                    return Err(H3Error::BodyTooLarge);
+                }
+                timeout(
+                    budget(&started, &limits)?,
+                    stream.send_data(Bytes::copy_from_slice(&buffer[..read])),
+                )
+                .await
+                .map_err(|_| H3Error::Timeout)?
+                .map_err(|error| H3Error::Request(error.to_string()))?;
+            }
+        }
     }
-    stream
-        .finish()
+    timeout(limits.idle_timeout, stream.finish())
         .await
+        .map_err(|_| H3Error::Timeout)?
         .map_err(|error| H3Error::Request(error.to_string()))?;
     Ok(H3ServerGuard { _server: server })
 }

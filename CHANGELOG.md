@@ -5,6 +5,19 @@ API stability; APIs and behavior may change between minor releases.
 
 ## Unreleased
 
+- Add a Hysteria2 injected masquerade provider (ADR-0052, P3-12):
+  `masquerade.type = "provider"` hands unauthenticated HTTP/3 probes to an
+  embedder-supplied `MasqueradeProvider` registered by inbound tag. The provider
+  returns bounded headers and either an inline `Bytes` body or a streamed
+  `AsyncRead`; the library never opens files or performs outbound HTTP.
+  Requests carry only the origin-form path, sanitized headers, and the QUIC
+  peer address. Defaults are 1 MiB inline, 64 MiB streamed (4 GiB hard maximum),
+  5 s provider call timeout, 30 s idle and 10 min total body deadlines, and 64
+  in-flight calls; `MasqueradeLimits` configures them. `H3Reply` now carries
+  `H3Body::{Bytes, Reader}` and `h3::serve_with` accepts an async handler and
+  body limits. **Breaking:** `MasqueradeKind` gains `Provider`, and `H3Reply`
+  and `h3::serve_with` change shape.
+
 - Add bounded segment-aware GSO/GRO batching to the Hysteria2 Salamander
   wrapper (P3-20): sends carry independent salts per segment, one inner GSO
   batch, a 64-segment cap, buffered salts, and receive-side GRO compaction.

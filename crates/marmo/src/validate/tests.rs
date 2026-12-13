@@ -408,6 +408,43 @@ fn validates_hysteria2() {
         }]}"#;
     assert_path(error(bad_masquerade), "inbounds[0].masquerade.status_code");
 
+    let provider_masquerade = r#"{"inbounds":[{
+            "tag":"hy","protocol":"hysteria2","listen":"127.0.0.1:443","password":"secret",
+            "masquerade":{"type":"provider"},
+            "tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"}
+        }]}"#;
+    assert!(parse(provider_masquerade).is_ok());
+
+    let provider_with_content = r#"{"inbounds":[{
+            "tag":"hy","protocol":"hysteria2","listen":"127.0.0.1:443","password":"secret",
+            "masquerade":{"type":"provider","content":"x"},
+            "tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"}
+        }]}"#;
+    assert_path(
+        error(provider_with_content),
+        "inbounds[0].masquerade.content",
+    );
+
+    let provider_with_headers = r#"{"inbounds":[{
+            "tag":"hy","protocol":"hysteria2","listen":"127.0.0.1:443","password":"secret",
+            "masquerade":{"type":"provider","headers":{"x-test":"v"}},
+            "tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"}
+        }]}"#;
+    assert_path(
+        error(provider_with_headers),
+        "inbounds[0].masquerade.headers",
+    );
+
+    let provider_with_status = r#"{"inbounds":[{
+            "tag":"hy","protocol":"hysteria2","listen":"127.0.0.1:443","password":"secret",
+            "masquerade":{"type":"provider","status_code":201},
+            "tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"}
+        }]}"#;
+    assert_path(
+        error(provider_with_status),
+        "inbounds[0].masquerade.status_code",
+    );
+
     let good_outbound = r#"{"outbounds":[{
             "tag":"hy","protocol":"hysteria2","server":"proxy.example:443","password":"secret",
             "congestion":"bbr","bandwidth":{"up_bps":1000,"down_bps":2000},

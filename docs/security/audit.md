@@ -236,9 +236,12 @@ auto).
   can inject a packet into that client association. This is the intended
   protocol behavior, bounded by the authenticated association and target caps;
   routed outbounds do not use this exception. Hysteria2 uses the same policy.
-- Hysteria2 static masquerade is easy to fingerprint compared with a real
-  site; the injected provider (P3-12) must define its own file/proxy and SSRF
-  policy outside the library.
+- Hysteria2 masquerade is embedder-defined and can still be fingerprinted;
+  the injected provider (ADR-0052) is trusted code and must define its own
+  file, redirect, DNS-rebinding, private-address, metadata-address, and
+  upstream-allowlist policy. The library passes only an origin-form path,
+  sanitized headers, and the QUIC peer address, and it performs no filesystem
+  or upstream HTTP I/O.
 - Hysteria2 Brutal uses an ACK-delay-compensated 1×–2× BDP window and ackRate
   loss compensation, but `quinn`'s pacer shape remains approximate. The rate
   handle is endpoint-wide, so an inbound with several clients shares the most
@@ -295,9 +298,10 @@ auto).
    gated relay tasks, fragment/association bounds, and the authenticated
    full-cone direct exception; rerun sing-box interop.
 7. Review Hysteria2 HTTP/3 auth/handoff, the bounded multi-user table and
-   case-insensitive ID lookup, masquerade bounds, UDP session/fragment bounds,
-   Brutal policy, and Salamander PSK/MTU/buffer bounds; rerun Hysteria
-   reference interop with and without obfs.
+   case-insensitive ID lookup, static and injected-masquerade bounds, provider
+   sanitization and SSRF ownership, UDP session/fragment bounds, Brutal policy,
+   and Salamander PSK/MTU/buffer bounds; rerun Hysteria reference interop with
+   and without obfs.
 8. Review the DNS resolver: explicit upstreams, TLS trust, cache bounds,
    deadline, fallback policy, and the absence of query names in logs.
 9. Run `cargo audit` and `cargo deny --locked check licenses`; record the

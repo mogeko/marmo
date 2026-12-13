@@ -20,6 +20,20 @@ pub enum BuildError {
     /// The configuration has process matchers but no resolver was injected.
     #[error("process rules require .process_resolver(...)")]
     MissingProcessResolver,
+    /// A Hysteria2 provider masquerade has no registered provider.
+    #[error("inbound '{inbound}' masquerade requires .masquerade_provider(...)")]
+    MissingMasqueradeProvider {
+        /// Inbound tag.
+        inbound: String,
+    },
+    /// A masquerade provider registration was rejected.
+    #[error("inbound '{inbound}' masquerade provider failed: {reason}")]
+    MasqueradeProvider {
+        /// Inbound tag.
+        inbound: String,
+        /// Why the registration was rejected.
+        reason: String,
+    },
     /// The DNS runtime could not be built.
     #[error("invalid dns configuration: {reason}")]
     Dns {
