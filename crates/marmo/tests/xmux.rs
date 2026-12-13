@@ -21,7 +21,8 @@ fn inbound(h3: bool) -> String {
             "tag": "vl", "protocol": "vless", "listen": "127.0.0.1:0",
             "uuid": "{UUID}",
             "tls": {{ "certificate": {}, "private_key": {} {alpn} }},
-            "transport": {{ "network": "xhttp", "path": "/xhttp" }}
+            "transport": {{ "network": "xhttp", "mode": "stream-one",
+                            "path": "/xhttp" }}
           }}],
           "outbounds": [{{ "tag": "direct", "protocol": "direct" }}],
           "route": {{ "final": "direct" }}
@@ -47,7 +48,8 @@ fn outbound(server: SocketAddr, h3: bool, xmux: &str) -> String {
             "tag": "vl", "protocol": "vless", "server": "{server}",
             "uuid": "{UUID}", "tls": {tls},
             "transport": {{
-              "network": "xhttp", "path": "/xhttp", "xmux": {xmux}
+              "network": "xhttp", "mode": "stream-one", "path": "/xhttp",
+              "xmux": {xmux}
             }}
           }}],
           "route": {{ "final": "vl" }}

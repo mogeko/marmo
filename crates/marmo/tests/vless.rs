@@ -144,7 +144,8 @@ fn vless_xhttp_inbound() -> String {
         r#"{{ "tag": "vl", "protocol": "vless", "listen": "127.0.0.1:0",
              "uuid": "{UUID}",
              "tls": {{ "certificate": {}, "private_key": {} }},
-             "transport": {{ "network": "xhttp", "path": "/xhttp" }} }}"#,
+             "transport": {{ "network": "xhttp", "mode": "stream-one",
+                             "path": "/xhttp" }} }}"#,
         json_string(SERVER_CERT),
         json_string(SERVER_KEY)
     )
@@ -154,7 +155,8 @@ fn vless_xhttp_outbound(server: SocketAddr) -> String {
     format!(
         r#"{{ "tag": "vl", "protocol": "vless", "server": "{server}",
              "uuid": "{UUID}", "tls": {{ "insecure": true }},
-             "transport": {{ "network": "xhttp", "path": "/xhttp" }} }}"#
+             "transport": {{ "network": "xhttp", "mode": "stream-one",
+                             "path": "/xhttp" }} }}"#
     )
 }
 
@@ -162,7 +164,8 @@ fn vless_xhttp_uot_outbound(server: SocketAddr) -> String {
     format!(
         r#"{{ "tag": "vl", "protocol": "vless", "server": "{server}",
              "uuid": "{UUID}", "tls": {{ "insecure": true }}, "mux": {{ "mode": "off", "udp": "stream" }},
-             "transport": {{ "network": "xhttp", "path": "/xhttp" }} }}"#
+             "transport": {{ "network": "xhttp", "mode": "stream-one",
+                             "path": "/xhttp" }} }}"#
     )
 }
 
@@ -171,7 +174,8 @@ fn vless_xhttp_h3_inbound() -> String {
         r#"{{ "tag": "vl", "protocol": "vless", "listen": "127.0.0.1:0",
              "uuid": "{UUID}",
              "tls": {{ "certificate": {}, "private_key": {}, "alpn": ["h3"] }},
-             "transport": {{ "network": "xhttp", "path": "/xhttp" }} }}"#,
+             "transport": {{ "network": "xhttp", "mode": "stream-one",
+                             "path": "/xhttp" }} }}"#,
         json_string(SERVER_CERT),
         json_string(SERVER_KEY)
     )
@@ -182,7 +186,8 @@ fn vless_xhttp_h3_outbound(server: SocketAddr) -> String {
         r#"{{ "tag": "vl", "protocol": "vless", "server": "{server}",
              "uuid": "{UUID}", "tls": {{ "insecure": true, "alpn": ["h3"],
              "required_alpn": "h3" }},
-             "transport": {{ "network": "xhttp", "path": "/xhttp" }} }}"#
+             "transport": {{ "network": "xhttp", "mode": "stream-one",
+                             "path": "/xhttp" }} }}"#
     )
 }
 
@@ -191,7 +196,70 @@ fn vless_xhttp_h3_uot_outbound(server: SocketAddr) -> String {
         r#"{{ "tag": "vl", "protocol": "vless", "server": "{server}",
              "uuid": "{UUID}", "tls": {{ "insecure": true, "alpn": ["h3"],
              "required_alpn": "h3" }}, "mux": {{ "mode": "off", "udp": "stream" }},
-             "transport": {{ "network": "xhttp", "path": "/xhttp" }} }}"#
+             "transport": {{ "network": "xhttp", "mode": "stream-one",
+                             "path": "/xhttp" }} }}"#
+    )
+}
+
+fn vless_xhttp_auto_inbound() -> String {
+    format!(
+        r#"{{ "tag": "vl", "protocol": "vless", "listen": "127.0.0.1:0",
+             "uuid": "{UUID}",
+             "tls": {{ "certificate": {}, "private_key": {} }},
+             "transport": {{ "network": "xhttp", "mode": "auto",
+                             "path": "/xhttp" }} }}"#,
+        json_string(SERVER_CERT),
+        json_string(SERVER_KEY)
+    )
+}
+
+fn vless_xhttp_auto_outbound(server: SocketAddr) -> String {
+    format!(
+        r#"{{ "tag": "vl", "protocol": "vless", "server": "{server}",
+             "uuid": "{UUID}", "tls": {{ "insecure": true }},
+             "transport": {{ "network": "xhttp", "mode": "auto",
+                             "path": "/xhttp" }} }}"#
+    )
+}
+
+fn vless_xhttp_auto_uot_outbound(server: SocketAddr) -> String {
+    format!(
+        r#"{{ "tag": "vl", "protocol": "vless", "server": "{server}",
+             "uuid": "{UUID}", "tls": {{ "insecure": true }}, "mux": {{ "mode": "off", "udp": "stream" }},
+             "transport": {{ "network": "xhttp", "mode": "auto",
+                             "path": "/xhttp" }} }}"#
+    )
+}
+
+fn vless_xhttp_auto_h3_inbound() -> String {
+    format!(
+        r#"{{ "tag": "vl", "protocol": "vless", "listen": "127.0.0.1:0",
+             "uuid": "{UUID}",
+             "tls": {{ "certificate": {}, "private_key": {}, "alpn": ["h3"] }},
+             "transport": {{ "network": "xhttp", "mode": "auto",
+                             "path": "/xhttp" }} }}"#,
+        json_string(SERVER_CERT),
+        json_string(SERVER_KEY)
+    )
+}
+
+fn vless_xhttp_auto_h3_outbound(server: SocketAddr) -> String {
+    format!(
+        r#"{{ "tag": "vl", "protocol": "vless", "server": "{server}",
+             "uuid": "{UUID}", "tls": {{ "insecure": true, "alpn": ["h3"],
+             "required_alpn": "h3" }},
+             "transport": {{ "network": "xhttp", "mode": "auto",
+                             "path": "/xhttp" }} }}"#
+    )
+}
+
+fn vless_xhttp_auto_h3_uot_outbound(server: SocketAddr) -> String {
+    format!(
+        r#"{{ "tag": "vl", "protocol": "vless", "server": "{server}",
+             "uuid": "{UUID}", "tls": {{ "insecure": true, "alpn": ["h3"],
+             "required_alpn": "h3" }}, "mux": {{ "mode": "off", "udp": "stream" }},
+             "transport": {{ "network": "xhttp", "mode": "auto",
+                             "path": "/xhttp" }} }}"#
     )
 }
 
@@ -879,6 +947,114 @@ async fn relays_through_vless_xhttp_h3_uot() {
         assert!(length >= 10 + payload.len());
         assert_eq!(&reply[10..length], &payload[..]);
     }
+
+    drop(control);
+    front_instance.stop().await;
+    proxy_instance.stop().await;
+    echo_task.shutdown().await;
+}
+
+#[tokio::test]
+async fn relays_through_vless_xhttp_auto() {
+    let (echo, echo_task) = tcp_echo().await;
+    let (front, front_instance, proxy_instance) =
+        ws_chain(vless_xhttp_auto_inbound(), vless_xhttp_auto_outbound).await;
+
+    let mut client = TcpStream::connect(front).await.expect("connect");
+    socks5_connect_on(&mut client, echo).await;
+    let payload: Vec<u8> = (0..128_000).map(|index| (index % 251) as u8).collect();
+    let (mut reader, mut writer) = client.into_split();
+    let write = writer.write_all(&payload);
+    let read = async {
+        let mut received = vec![0_u8; payload.len()];
+        reader.read_exact(&mut received).await.expect("read");
+        received
+    };
+    let (written, echoed) = tokio::join!(write, read);
+    written.expect("write");
+    assert_eq!(echoed, payload);
+    assert!(proxy_instance.metrics().h2_streams_accepted >= 1);
+
+    front_instance.stop().await;
+    proxy_instance.stop().await;
+    echo_task.shutdown().await;
+}
+
+#[tokio::test]
+async fn relays_vless_uot_over_xhttp_auto() {
+    let (echo, echo_task) = udp_echo().await;
+    let (front, front_instance, proxy_instance) =
+        ws_chain(vless_xhttp_auto_inbound(), vless_xhttp_auto_uot_outbound).await;
+
+    let (control, relay) = socks5_udp_associate(front).await;
+    let datagram = UdpSocket::bind(("127.0.0.1", 0)).await.expect("udp bind");
+    let payload: Vec<u8> = (0..8_000).map(|index| (index % 251) as u8).collect();
+    datagram
+        .send_to(&socks5_udp_packet(echo, &payload), relay)
+        .await
+        .expect("send");
+    let mut reply = vec![0_u8; 65_535];
+    let (length, _) = timeout(Duration::from_secs(5), datagram.recv_from(&mut reply))
+        .await
+        .expect("reply timeout")
+        .expect("recv");
+    assert!(length >= 10 + payload.len());
+    assert_eq!(&reply[10..length], &payload[..]);
+
+    drop(control);
+    front_instance.stop().await;
+    proxy_instance.stop().await;
+    echo_task.shutdown().await;
+}
+
+#[tokio::test]
+async fn relays_through_vless_xhttp_auto_h3() {
+    let (echo, echo_task) = tcp_echo().await;
+    let (front, front_instance, proxy_instance) =
+        ws_chain(vless_xhttp_auto_h3_inbound(), vless_xhttp_auto_h3_outbound).await;
+
+    let mut client = TcpStream::connect(front).await.expect("connect");
+    socks5_connect_on(&mut client, echo).await;
+    let payload: Vec<u8> = (0..128_000).map(|index| (index % 251) as u8).collect();
+    let (mut reader, mut writer) = client.into_split();
+    let write = writer.write_all(&payload);
+    let read = async {
+        let mut received = vec![0_u8; payload.len()];
+        reader.read_exact(&mut received).await.expect("read");
+        received
+    };
+    let (written, echoed) = tokio::join!(write, read);
+    written.expect("write");
+    assert_eq!(echoed, payload);
+
+    front_instance.stop().await;
+    proxy_instance.stop().await;
+    echo_task.shutdown().await;
+}
+
+#[tokio::test]
+async fn relays_vless_uot_over_xhttp_auto_h3() {
+    let (echo, echo_task) = udp_echo().await;
+    let (front, front_instance, proxy_instance) = ws_chain(
+        vless_xhttp_auto_h3_inbound(),
+        vless_xhttp_auto_h3_uot_outbound,
+    )
+    .await;
+
+    let (control, relay) = socks5_udp_associate(front).await;
+    let datagram = UdpSocket::bind(("127.0.0.1", 0)).await.expect("udp bind");
+    let payload: Vec<u8> = (0..8_000).map(|index| (index % 251) as u8).collect();
+    datagram
+        .send_to(&socks5_udp_packet(echo, &payload), relay)
+        .await
+        .expect("send");
+    let mut reply = vec![0_u8; 65_535];
+    let (length, _) = timeout(Duration::from_secs(5), datagram.recv_from(&mut reply))
+        .await
+        .expect("reply timeout")
+        .expect("recv");
+    assert!(length >= 10 + payload.len());
+    assert_eq!(&reply[10..length], &payload[..]);
 
     drop(control);
     front_instance.stop().await;

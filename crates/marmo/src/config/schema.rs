@@ -173,8 +173,10 @@ pub enum SniffProtocol {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum XhttpMode {
-    /// One request carries both directions.
+    /// Clients use `packet-up`; servers accept all three modes.
     #[default]
+    Auto,
+    /// One request carries both directions.
     StreamOne,
     /// One upload POST and one download GET.
     StreamUp,

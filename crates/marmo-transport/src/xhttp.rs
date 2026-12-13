@@ -338,20 +338,6 @@ pub(crate) fn validate_stream_up_request<B>(
     Ok((session.to_owned(), role))
 }
 
-/// Validates a packet-up download GET.
-pub(crate) fn validate_packet_download<B>(
-    request: &Request<B>, options: &XhttpOptions,
-) -> Result<String, XhttpError> {
-    if *request.method() != Method::GET {
-        return Err(XhttpError::InvalidRequest);
-    }
-    let session = options
-        .session_id(request.uri().path())
-        .ok_or(XhttpError::InvalidSession)?;
-    validate_request_padding(request.headers(), request.uri())?;
-    Ok(session.to_owned())
-}
-
 /// Validates a packet-up upload POST and returns its session and sequence.
 pub(crate) fn validate_packet_upload<B>(
     request: &Request<B>, options: &XhttpOptions,

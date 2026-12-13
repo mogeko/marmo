@@ -19,7 +19,9 @@ use marmo_transport::h3::{H3ClientOptions, H3ServerOptions};
 use marmo_transport::quic::{QuicClientOptions, QuicCongestion, QuicServerOptions};
 use marmo_transport::tls::{TlsClient, TlsClientOptions, TlsServer, TlsServerOptions};
 use marmo_transport::ws::{WsClient, WsClientOptions, WsServer, WsServerOptions};
-use marmo_transport::xhttp::{XhttpMode, XhttpOptions, XhttpPacketTable, XhttpSessionTable};
+use marmo_transport::xhttp::{
+    XhttpAutoTable, XhttpMode, XhttpOptions, XhttpPacketTable, XhttpSessionTable,
+};
 use marmo_transport::{
     BoxStream, Layer, RelayCounters, RelayError, RelayOptions, relay_with_counters,
 };
@@ -858,6 +860,15 @@ pub(super) type ClientTransport = (
     Option<XmuxPolicy>,
 );
 
+fn xhttp_mode(mode: Option<ConfigXhttpMode>) -> XhttpMode {
+    match mode.unwrap_or_default() {
+        ConfigXhttpMode::Auto => XhttpMode::Auto,
+        ConfigXhttpMode::StreamOne => XhttpMode::StreamOne,
+        ConfigXhttpMode::StreamUp => XhttpMode::StreamUp,
+        ConfigXhttpMode::PacketUp => XhttpMode::PacketUp,
+    }
+}
+
 pub(super) fn server_transport(
     transport: Option<&StreamTransport>, alpn: &[String], tag: &str,
 ) -> Result<ServerTransport, BuildError> {
@@ -884,6 +895,7 @@ pub(super) fn server_transport(
                     mode: H2Mode::Tunnel,
                     sessions: None,
                     packets: None,
+                    auto: None,
                 }),
                 None,
             ))
@@ -904,17 +916,14 @@ pub(super) fn server_transport(
                     mode: H2Mode::Grpc(options),
                     sessions: None,
                     packets: None,
+                    auto: None,
                 }),
                 None,
             ))
         }
         Some(StreamNetwork::Xhttp) => {
             let transport = transport.expect("xhttp transport");
-            let mode = match transport.mode.unwrap_or(ConfigXhttpMode::StreamOne) {
-                ConfigXhttpMode::StreamOne => XhttpMode::StreamOne,
-                ConfigXhttpMode::StreamUp => XhttpMode::StreamUp,
-                ConfigXhttpMode::PacketUp => XhttpMode::PacketUp,
-            };
+            let mode = xhttp_mode(transport.mode);
             let options =
                 XhttpOptions::with_mode(transport.path.clone(), mode).map_err(|error| {
                     BuildError::InboundOption {
@@ -925,6 +934,7 @@ pub(super) fn server_transport(
             let sessions =
                 (mode == XhttpMode::StreamUp).then(|| Arc::new(XhttpSessionTable::new()));
             let packets = (mode == XhttpMode::PacketUp).then(|| Arc::new(XhttpPacketTable::new()));
+            let auto = (mode == XhttpMode::Auto).then(|| Arc::new(XhttpAutoTable::new()));
             if is_h3_alpn(alpn) {
                 return Ok((
                     None,
@@ -933,6 +943,7 @@ pub(super) fn server_transport(
                         xhttp: options,
                         sessions,
                         packets,
+                        auto,
                     }),
                 ));
             }
@@ -943,6 +954,7 @@ pub(super) fn server_transport(
                     mode: H2Mode::Xhttp(options),
                     sessions,
                     packets,
+                    auto,
                 }),
                 None,
             ))
@@ -1005,11 +1017,7 @@ pub(super) fn client_transport(
             ))
         }
         StreamNetwork::Xhttp => {
-            let mode = match transport.mode.unwrap_or(ConfigXhttpMode::StreamOne) {
-                ConfigXhttpMode::StreamOne => XhttpMode::StreamOne,
-                ConfigXhttpMode::StreamUp => XhttpMode::StreamUp,
-                ConfigXhttpMode::PacketUp => XhttpMode::PacketUp,
-            };
+            let mode = xhttp_mode(transport.mode);
             let options =
                 XhttpOptions::with_mode(transport.path.clone(), mode).map_err(|error| {
                     BuildError::OutboundOption {

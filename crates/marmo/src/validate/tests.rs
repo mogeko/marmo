@@ -1127,10 +1127,18 @@ fn validates_xhttp_stream_up_mode() {
     let auto = r#"{"outbounds":[{
             "tag":"vl","protocol":"vless","server":"example.com:443",
             "uuid":"00000000-0000-0000-0000-000000000001",
-            "tls":{"sni":"example.com"},
+            "tls":{"sni":"example.com","alpn":["h2"],"required_alpn":"h2"},
             "transport":{"network":"xhttp","mode":"auto"}
         }]}"#;
-    assert_json_path(error(auto), "outbounds[0].transport.mode");
+    assert!(parse(auto).is_ok());
+
+    let auto_on_h2 = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com"},
+            "transport":{"network":"h2","mode":"auto"}
+        }]}"#;
+    assert_path(error(auto_on_h2), "outbounds[0].transport.mode");
 }
 
 #[test]
@@ -1154,10 +1162,18 @@ fn validates_xhttp_packet_up_mode() {
     let auto = r#"{"outbounds":[{
             "tag":"vl","protocol":"vless","server":"example.com:443",
             "uuid":"00000000-0000-0000-0000-000000000001",
-            "tls":{"sni":"example.com"},
+            "tls":{"sni":"example.com","alpn":["h2"],"required_alpn":"h2"},
             "transport":{"network":"xhttp","mode":"auto"}
         }]}"#;
-    assert_json_path(error(auto), "outbounds[0].transport.mode");
+    assert!(parse(auto).is_ok());
+
+    let auto_on_h2 = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com"},
+            "transport":{"network":"h2","mode":"auto"}
+        }]}"#;
+    assert_path(error(auto_on_h2), "outbounds[0].transport.mode");
 }
 
 #[test]
