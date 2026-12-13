@@ -764,7 +764,10 @@ impl PacketState {
     fn pair(&mut self) -> (Vec<Vec<u8>>, mpsc::Receiver<Vec<u8>>) {
         debug_assert!(!self.paired, "packet session paired twice");
         self.paired = true;
-        let (tx, rx) = mpsc::channel(2);
+        // The server writes accepted POST bodies into this channel. Size it
+        // by the per-session byte bound, not by a tiny constant: a burst that
+        // outpaces the download writer must not close the session.
+        let (tx, rx) = mpsc::channel(MAX_BUFFERED_BYTES / MAX_POST_BYTES);
         self.data = Some(tx);
         let mut initial = Vec::new();
         while let Some(data) = self.pending.remove(&self.expected) {
