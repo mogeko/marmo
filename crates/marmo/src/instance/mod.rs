@@ -19,6 +19,7 @@ use crate::config::Config;
 use crate::direct::Dialer;
 use crate::dns::DnsRuntime;
 use crate::limits::RuntimeLimits;
+use crate::masquerade::{MasqueradeLimits, MasqueradeProvider};
 use crate::metrics::{Metrics, MetricsSink, MetricsSnapshot};
 use crate::outbound::Outbound;
 use crate::process::{ProcessResolver, ProcessRuntime};
@@ -32,7 +33,8 @@ mod error;
 mod serve;
 
 pub(crate) use context::{
-    Context, Hysteria2AuthState, InboundSpec, OutboundSpec, OutboundTlsConfig, TuicCredentials,
+    Context, Hysteria2AuthState, InboundSpec, MasqueradeMode, OutboundSpec, OutboundTlsConfig,
+    TuicCredentials,
 };
 pub use error::{BindError, BuildError, ServeError};
 use serve::BoundInbound;
@@ -63,6 +65,7 @@ impl Instance {
             domain_sets: Vec::new(),
             ip_sets: Vec::new(),
             process_resolver: None,
+            masquerade_providers: Vec::new(),
             #[cfg(feature = "dns")]
             dns_resolver: None,
         }
@@ -107,6 +110,7 @@ pub struct InstanceBuilder {
     domain_sets: Vec<(Arc<str>, Arc<dyn DomainSet>)>,
     ip_sets: Vec<(Arc<str>, Arc<dyn IpSet>)>,
     process_resolver: Option<Arc<dyn ProcessResolver>>,
+    masquerade_providers: Vec<(Arc<str>, Arc<dyn MasqueradeProvider>, MasqueradeLimits)>,
     #[cfg(feature = "dns")]
     dns_resolver: Option<Arc<dyn crate::dns::DnsResolver>>,
 }

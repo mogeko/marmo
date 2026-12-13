@@ -437,6 +437,27 @@ pub(super) fn validate_obfs(
 pub(super) fn validate_masquerade(
     masquerade: &crate::config::Masquerade, base: &str,
 ) -> Result<(), ConfigError> {
+    if matches!(masquerade.kind, crate::config::MasqueradeKind::Provider) {
+        if !masquerade.content.is_empty() {
+            return Err(fail(
+                format!("{base}.content"),
+                "must be empty for provider",
+            ));
+        }
+        if !masquerade.headers.is_empty() {
+            return Err(fail(
+                format!("{base}.headers"),
+                "must be empty for provider",
+            ));
+        }
+        if masquerade.status_code != 200 {
+            return Err(fail(
+                format!("{base}.status_code"),
+                "must be 200 for provider",
+            ));
+        }
+        return Ok(());
+    }
     if masquerade.content.len() > 64 * 1024 {
         return Err(fail(format!("{base}.content"), "must be at most 64 KiB"));
     }

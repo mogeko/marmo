@@ -27,8 +27,8 @@ proxy protocols, rule-based routing, and latency-aware outbound selection.
   ADR-0046).
   Hysteria2 supports HTTP/3 authentication, TCP, and QUIC-datagram UDP, with a
   bounded four-connection pool when `mux.mode` is `auto` or `transport`,
-  static-string masquerade, and a bounded Brutal-compatible controller
-  (ADR-0037, ADR-0046).
+  static-string or injected-provider masquerade, and a bounded
+  Brutal-compatible controller (ADR-0037, ADR-0046, ADR-0052).
 - Routing: exact/suffix/keyword domains, IP CIDR, port and port ranges,
   network, and inbound tags; large domain/IP sets and process identity are
   supplied by the embedder through injected providers.

@@ -5,8 +5,16 @@ mod support;
 use support::*;
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bytes::Bytes;
+use http::{HeaderMap, HeaderValue};
+use marmo::{
+    BuildError, Config, Instance, MasqueradeBody, MasqueradeError, MasqueradeFuture,
+    MasqueradeLimits, MasqueradeProvider, MasqueradeRequest, MasqueradeResponse,
+};
 use marmo_transport::h3;
 use marmo_transport::quic::{QuicClientEndpoint, QuicClientOptions, QuicConnection};
 use serde_json::json;
@@ -600,4 +608,459 @@ async fn relays_a_fragmented_udp_payload() {
     client_instance.stop().await;
     server_instance.stop().await;
     echo_task.shutdown().await;
+}
+
+#[derive(Clone)]
+enum FakeBody {
+    Bytes(Vec<u8>),
+    Reader(Vec<u8>),
+    Error,
+    Sleep(Duration),
+}
+
+#[derive(Clone)]
+struct FakeProvider {
+    calls: Arc<AtomicUsize>,
+    seen: Arc<Mutex<Option<SeenRequest>>>,
+    body: FakeBody,
+    status: u16,
+    headers: HeaderMap,
+}
+
+#[derive(Clone, Debug)]
+struct SeenRequest {
+    method: String,
+    path: String,
+    headers: HeaderMap,
+}
+
+impl FakeProvider {
+    fn new(body: FakeBody) -> Self {
+        Self {
+            calls: Arc::new(AtomicUsize::new(0)),
+            seen: Arc::new(Mutex::new(None)),
+            body,
+            status: 200,
+            headers: HeaderMap::new(),
+        }
+    }
+}
+
+impl MasqueradeProvider for FakeProvider {
+    fn respond<'a>(
+        &'a self, request: &'a MasqueradeRequest,
+    ) -> MasqueradeFuture<'a, Result<MasqueradeResponse, MasqueradeError>> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        *self.seen.lock().expect("seen") = Some(SeenRequest {
+            method: request.method.as_str().to_owned(),
+            path: request.path.clone(),
+            headers: request.headers.clone(),
+        });
+        let body = self.body.clone();
+        let status = self.status;
+        let headers = self.headers.clone();
+        Box::pin(async move {
+            let body = match body {
+                FakeBody::Bytes(bytes) => MasqueradeBody::Bytes(Bytes::from(bytes)),
+                FakeBody::Reader(bytes) => {
+                    MasqueradeBody::Reader(Box::new(std::io::Cursor::new(bytes)))
+                }
+                FakeBody::Error => {
+                    return Err(MasqueradeError::Provider("test provider failed".into()));
+                }
+                FakeBody::Sleep(delay) => {
+                    tokio::time::sleep(delay).await;
+                    MasqueradeBody::Bytes(Bytes::from_static(b"late"))
+                }
+            };
+            Ok(MasqueradeResponse {
+                status,
+                headers,
+                body,
+            })
+        })
+    }
+}
+
+fn provider_config() -> String {
+    json!({
+        "limits": { "max_connections": 16, "handshake_timeout_s": 10, "idle_timeout_s": 10 },
+        "inbounds": [{
+            "tag": "hy2-in",
+            "protocol": "hysteria2",
+            "listen": "127.0.0.1:0",
+            "password": PASSWORD,
+            "congestion": "bbr",
+            "udp": true,
+            "masquerade": { "type": "provider" },
+            "tls": {
+                "certificate": SERVER_CERT,
+                "private_key": SERVER_KEY,
+                "alpn": ["h3"]
+            }
+        }],
+        "route": { "final": "direct" }
+    })
+    .to_string()
+}
+
+async fn provider_server(
+    provider: Arc<FakeProvider>, limits: MasqueradeLimits,
+) -> (SocketAddr, MarmoInstance) {
+    let instance = MarmoInstance::start_with(&provider_config(), move |builder| {
+        builder.masquerade_provider("hy2-in", provider, limits)
+    })
+    .await;
+    (instance.address(), instance)
+}
+
+async fn send_failed_auth(
+    address: SocketAddr, request: http::Request<()>,
+) -> Result<(u16, Bytes), String> {
+    let (endpoint, connection) = auth_client(address).await;
+    let result = h3::request_with_body(connection.clone(), request)
+        .await
+        .map(|(response, body, guard)| {
+            drop(guard);
+            (response.status().as_u16(), body)
+        })
+        .map_err(|error| error.to_string());
+    drop(connection);
+    endpoint.close();
+    result
+}
+
+async fn expect_not_found(provider: FakeProvider, limits: MasqueradeLimits) {
+    let (address, instance) = provider_server(Arc::new(provider), limits).await;
+    let (status, body) = send_failed_auth(address, auth_request("wrong"))
+        .await
+        .expect("response");
+    assert_eq!(status, 404);
+    assert!(body.is_empty());
+    instance.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn provider_serves_failed_auth_and_skips_success() {
+    let _guard = TEST_LOCK.lock().await;
+    let mut provider = FakeProvider::new(FakeBody::Bytes(b"provider-body".to_vec()));
+    provider.headers.insert(
+        http::header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html"),
+    );
+    let provider = Arc::new(provider);
+    let (address, instance) =
+        provider_server(Arc::clone(&provider), MasqueradeLimits::default()).await;
+
+    let (endpoint, connection) = auth_client(address).await;
+    let (response, body, guard) = h3::request_with_body(connection.clone(), auth_request("wrong"))
+        .await
+        .expect("request");
+    assert_eq!(response.status().as_u16(), 200);
+    assert_eq!(&body[..], b"provider-body");
+    assert_eq!(
+        response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok()),
+        Some("text/html")
+    );
+    drop(guard);
+    drop(connection);
+    endpoint.close();
+
+    assert_eq!(provider.calls.load(Ordering::Relaxed), 1);
+    let seen = provider
+        .seen
+        .lock()
+        .expect("seen")
+        .clone()
+        .expect("provider request");
+    assert_eq!(seen.method, "POST");
+    assert_eq!(seen.path, "/auth");
+
+    let (endpoint, connection) = auth_client(address).await;
+    let (response, _body, guard) =
+        h3::request_with_body(connection.clone(), auth_request(PASSWORD))
+            .await
+            .expect("request");
+    assert_eq!(response.status().as_u16(), 233);
+    assert_eq!(provider.calls.load(Ordering::Relaxed), 1);
+    drop(guard);
+    drop(connection);
+    endpoint.close();
+    instance.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn provider_streams_reader_body() {
+    let _guard = TEST_LOCK.lock().await;
+    let payload: Vec<u8> = (0..40_000).map(|index| (index % 251) as u8).collect();
+    let provider = Arc::new(FakeProvider::new(FakeBody::Reader(payload.clone())));
+    let (address, instance) = provider_server(provider, MasqueradeLimits::default()).await;
+    let (status, body) = send_failed_auth(address, auth_request("wrong"))
+        .await
+        .expect("response");
+    assert_eq!(status, 200);
+    assert_eq!(&body[..], payload.as_slice());
+    instance.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn provider_returns_not_found_for_errors_and_limits() {
+    let _guard = TEST_LOCK.lock().await;
+
+    expect_not_found(
+        FakeProvider::new(FakeBody::Error),
+        MasqueradeLimits::default(),
+    )
+    .await;
+
+    let mut oversized = FakeProvider::new(FakeBody::Bytes(vec![b'x'; 16]));
+    oversized.status = 200;
+    let limits = MasqueradeLimits {
+        max_inline_body: 8,
+        ..MasqueradeLimits::default()
+    };
+    expect_not_found(oversized, limits).await;
+
+    for status in [99, 233, 600] {
+        let mut invalid = FakeProvider::new(FakeBody::Bytes(b"x".to_vec()));
+        invalid.status = status;
+        expect_not_found(invalid, MasqueradeLimits::default()).await;
+    }
+
+    let mut many_headers = FakeProvider::new(FakeBody::Bytes(b"x".to_vec()));
+    for index in 0..17 {
+        many_headers.headers.insert(
+            http::HeaderName::from_bytes(format!("x-{index}").as_bytes()).expect("name"),
+            HeaderValue::from_static("v"),
+        );
+    }
+    expect_not_found(many_headers, MasqueradeLimits::default()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn provider_timeout_returns_not_found() {
+    let _guard = TEST_LOCK.lock().await;
+    let provider = FakeProvider::new(FakeBody::Sleep(Duration::from_secs(1)));
+    let limits = MasqueradeLimits {
+        call_timeout: Duration::from_millis(50),
+        ..MasqueradeLimits::default()
+    };
+    expect_not_found(provider, limits).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn provider_stream_body_cap_closes_stream() {
+    let _guard = TEST_LOCK.lock().await;
+    let payload = vec![b'x'; 40_000];
+    let provider = Arc::new(FakeProvider::new(FakeBody::Reader(payload)));
+    let limits = MasqueradeLimits {
+        max_inline_body: 1024,
+        max_stream_body: 20_000,
+        ..MasqueradeLimits::default()
+    };
+    let (address, instance) = provider_server(provider, limits).await;
+    let (endpoint, connection) = auth_client(address).await;
+    let result = timeout(
+        Duration::from_secs(5),
+        h3::request_with_body(connection.clone(), auth_request("wrong")),
+    )
+    .await
+    .expect("request timeout");
+    match result {
+        Err(_) => {}
+        Ok((response, body, guard)) => {
+            assert_eq!(response.status().as_u16(), 200);
+            assert!(body.len() <= 20_000);
+            drop(guard);
+        }
+    }
+    drop(connection);
+    endpoint.close();
+    instance.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn provider_receives_origin_form_path_and_sanitized_headers() {
+    let _guard = TEST_LOCK.lock().await;
+    let provider = Arc::new(FakeProvider::new(FakeBody::Bytes(b"ok".to_vec())));
+    let (address, instance) =
+        provider_server(Arc::clone(&provider), MasqueradeLimits::default()).await;
+    let request = http::Request::builder()
+        .method("GET")
+        .uri("https://hysteria/site/page?q=1")
+        .header("hysteria-auth", "wrong")
+        .header("proxy-authorization", "secret")
+        .header("content-length", "0")
+        .header("x-test", "yes")
+        .body(())
+        .expect("request");
+    let (status, body) = send_failed_auth(address, request).await.expect("response");
+    assert_eq!(status, 200);
+    assert_eq!(&body[..], b"ok");
+
+    let seen = provider
+        .seen
+        .lock()
+        .expect("seen")
+        .clone()
+        .expect("provider request");
+    assert_eq!(seen.path, "/site/page?q=1");
+    assert_eq!(
+        seen.headers
+            .get("x-test")
+            .and_then(|value| value.to_str().ok()),
+        Some("yes")
+    );
+    for name in ["proxy-authorization", "content-length", "hysteria-auth"] {
+        assert!(!seen.headers.contains_key(name), "{name} was forwarded");
+    }
+    instance.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn provider_build_rejects_missing_and_invalid_registrations() {
+    let config = Config::from_json(&provider_config()).expect("config");
+    let error = Instance::builder(config)
+        .build()
+        .err()
+        .expect("build error");
+    assert!(matches!(
+        error,
+        BuildError::MissingMasqueradeProvider { inbound } if inbound == "hy2-in"
+    ));
+
+    let config = Config::from_json(&provider_config()).expect("config");
+    let provider = Arc::new(FakeProvider::new(FakeBody::Bytes(b"x".to_vec())));
+    let error = Instance::builder(config)
+        .masquerade_provider("unknown", provider.clone(), MasqueradeLimits::default())
+        .build()
+        .err()
+        .expect("build error");
+    assert!(matches!(
+        error,
+        BuildError::MasqueradeProvider { inbound, .. } if inbound == "unknown"
+    ));
+
+    let config = Config::from_json(&provider_config()).expect("config");
+    let error = Instance::builder(config)
+        .masquerade_provider("hy2-in", provider.clone(), MasqueradeLimits::default())
+        .masquerade_provider("hy2-in", provider, MasqueradeLimits::default())
+        .build()
+        .err()
+        .expect("build error");
+    assert!(matches!(
+        error,
+        BuildError::MasqueradeProvider { inbound, .. } if inbound == "hy2-in"
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn provider_build_rejects_non_hysteria2_inbound() {
+    let json = json!({
+        "limits": { "max_connections": 8, "handshake_timeout_s": 10, "idle_timeout_s": 10 },
+        "inbounds": [{
+            "tag": "socks",
+            "protocol": "socks5",
+            "listen": "127.0.0.1:0"
+        }],
+        "route": { "final": "direct" }
+    })
+    .to_string();
+    let config = Config::from_json(&json).expect("config");
+    let provider = Arc::new(FakeProvider::new(FakeBody::Bytes(b"x".to_vec())));
+    let error = Instance::builder(config)
+        .masquerade_provider("socks", provider, MasqueradeLimits::default())
+        .build()
+        .err()
+        .expect("build error");
+    assert!(matches!(
+        error,
+        BuildError::MasqueradeProvider { inbound, .. } if inbound == "socks"
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn providers_bind_per_inbound_tag() {
+    let _guard = TEST_LOCK.lock().await;
+    let json = json!({
+        "limits": { "max_connections": 16, "handshake_timeout_s": 10, "idle_timeout_s": 10 },
+        "inbounds": [
+            {
+                "tag": "hy2-a",
+                "protocol": "hysteria2",
+                "listen": "127.0.0.1:0",
+                "password": PASSWORD,
+                "congestion": "bbr",
+                "udp": true,
+                "masquerade": { "type": "provider" },
+                "tls": { "certificate": SERVER_CERT, "private_key": SERVER_KEY, "alpn": ["h3"] }
+            },
+            {
+                "tag": "hy2-b",
+                "protocol": "hysteria2",
+                "listen": "127.0.0.1:0",
+                "password": PASSWORD,
+                "congestion": "bbr",
+                "udp": true,
+                "masquerade": { "type": "provider" },
+                "tls": { "certificate": SERVER_CERT, "private_key": SERVER_KEY, "alpn": ["h3"] }
+            }
+        ],
+        "route": { "final": "direct" }
+    })
+    .to_string();
+    let provider_a = Arc::new(FakeProvider::new(FakeBody::Bytes(b"site-a".to_vec())));
+    let provider_b = Arc::new(FakeProvider::new(FakeBody::Bytes(b"site-b".to_vec())));
+    let instance = MarmoInstance::start_with(&json, move |builder| {
+        builder
+            .masquerade_provider("hy2-a", provider_a, MasqueradeLimits::default())
+            .masquerade_provider("hy2-b", provider_b, MasqueradeLimits::default())
+    })
+    .await;
+    let address = |tag: &str| {
+        instance
+            .addrs
+            .iter()
+            .find(|bound| bound.tag == tag)
+            .expect("inbound")
+            .addr
+    };
+    let (status, body) = send_failed_auth(address("hy2-a"), auth_request("wrong"))
+        .await
+        .expect("response");
+    assert_eq!(status, 200);
+    assert_eq!(&body[..], b"site-a");
+    let (status, body) = send_failed_auth(address("hy2-b"), auth_request("wrong"))
+        .await
+        .expect("response");
+    assert_eq!(status, 200);
+    assert_eq!(&body[..], b"site-b");
+    instance.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn provider_inline_body_boundary() {
+    let _guard = TEST_LOCK.lock().await;
+    let at_limit = vec![b'x'; 1024 * 1024];
+    let provider = Arc::new(FakeProvider::new(FakeBody::Bytes(at_limit.clone())));
+    let (address, instance) = provider_server(provider, MasqueradeLimits::default()).await;
+    let (status, body) = send_failed_auth(address, auth_request("wrong"))
+        .await
+        .expect("response");
+    assert_eq!(status, 200);
+    assert_eq!(body.len(), at_limit.len());
+    instance.stop().await;
+
+    let over_limit = vec![b'x'; 1024 * 1024 + 1];
+    let provider = Arc::new(FakeProvider::new(FakeBody::Bytes(over_limit)));
+    let (address, instance) = provider_server(provider, MasqueradeLimits::default()).await;
+    let (status, body) = send_failed_auth(address, auth_request("wrong"))
+        .await
+        .expect("response");
+    assert_eq!(status, 404);
+    assert!(body.is_empty());
+    instance.stop().await;
 }
