@@ -1,6 +1,6 @@
 # ADR-0055: XHTTP packet-up POST migration
 
-- Status: Proposed
+- Status: Accepted (2026-12-13)
 - Date: 2026-12-13
 - Deciders: @mogeko
 - Related: ADR-0031, ADR-0039, ADR-0040, ADR-0041, ADR-0042, ADR-0043, ADR-0047, ADR-0054
@@ -397,7 +397,7 @@ Tests and observation:
 
 ## Approval
 
-- [ ] Accept the recommendation (bounded migration pool; fallback to the
+- [x] Accept the recommendation (bounded migration pool; fallback to the
       current connection; XHTTP H2/H3 stream budget 128; no config or wire
       change).
 - [ ] Accept but use a strict `maxConnections` and wait for a migration slot

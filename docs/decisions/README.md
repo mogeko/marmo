@@ -78,7 +78,7 @@ ADR-0017 onward.
 | [0052](0052-hysteria2-masquerade-provider.md) | Hysteria2 injected masquerade provider | Accepted (2026-12-12) | per-inbound provider; async H3; `Bytes`/`Reader` bodies; configurable stream caps; embedder-owned file/proxy and SSRF policy |
 | [0053](0053-grpc-multi-mode.md) | gRPC multi-mode framing (`TunMulti`) | Accepted (2026-12-13) | `MultiHunk` batch framing; both `/Tun` and `/TunMulti` accepted; `transport.multi_mode`; no new pool or stream IDs |
 | [0054](0054-xhttp-auto.md) | XHTTP `auto` mode and server dispatch | Accepted (2026-12-13) | Client `auto` = packet-up; server accepts all three modes; omitted `mode` = `auto`; schema 3 |
-| [0055](0055-xhttp-packet-migration.md) | XHTTP packet-up POST migration | Proposed | `PacketPoster` boundary; bounded migration pool; fallback to current connection; XHTTP H2/H3 stream budget 128; schema 3 |
+| [0055](0055-xhttp-packet-migration.md) | XHTTP packet-up POST migration | Accepted (2026-12-13) | `PacketPoster` boundary; bounded migration pool; fallback to current connection; XHTTP H2/H3 stream budget 128; schema 3 |
 
 ADR-0001, 0003, 0007, 0010, 0013, and 0014 are superseded. ADR-0009 is
 superseded only in its license half; its clean-room protocol rule remains in
