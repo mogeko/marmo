@@ -11,6 +11,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const SERVER_CERT: &str = include_str!("../../marmo-transport/tests/fixtures/tls/server.pem");
 const SERVER_KEY: &str = include_str!("../../marmo-transport/tests/fixtures/tls/server.key");
 const UUID: &str = "00112233-4455-6677-8899-aabbccddeeff";
+/// Serialize the two-stream migration and 64-session stress tests.
+static HEAVY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn inbound(h3: bool) -> String {
     let alpn = if h3 { r#", "alpn": ["h3"]"# } else { "" };
@@ -161,6 +163,7 @@ async fn h3_xmux_retires_after_the_reuse_limit() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn h2_packet_posts_migrate_after_the_request_budget() {
+    let _heavy = HEAVY.lock().await;
     let (echo, echo_task) = tcp_echo().await;
     let server = MarmoInstance::start(&packet_inbound(false)).await;
     let proxy = MarmoInstance::start(&packet_outbound(
@@ -180,6 +183,7 @@ async fn h2_packet_posts_migrate_after_the_request_budget() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn h2_packet_streams_fit_the_xhttp_budget() {
+    let _heavy = HEAVY.lock().await;
     let (echo, echo_task) = tcp_echo().await;
     let server = MarmoInstance::start(&packet_inbound(false)).await;
     let proxy = MarmoInstance::start(&packet_outbound(
@@ -199,6 +203,7 @@ async fn h2_packet_streams_fit_the_xhttp_budget() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn h3_packet_streams_fit_the_xhttp_budget() {
+    let _heavy = HEAVY.lock().await;
     let (echo, echo_task) = tcp_echo().await;
     let server = MarmoInstance::start(&packet_inbound(true)).await;
     let proxy = MarmoInstance::start(&packet_outbound(
@@ -218,6 +223,7 @@ async fn h3_packet_streams_fit_the_xhttp_budget() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn h3_packet_posts_migrate_after_the_request_budget() {
+    let _heavy = HEAVY.lock().await;
     let (echo, echo_task) = tcp_echo().await;
     let server = MarmoInstance::start(&packet_inbound(true)).await;
     let proxy = MarmoInstance::start(&packet_outbound(
