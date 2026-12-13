@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -486,14 +486,24 @@ pub(crate) fn pair_server(upload: BoxStream, download: BoxStream) -> BoxStream {
     let (read, upload_write) = tokio::io::split(upload);
     let (_download_read, write) = tokio::io::split(download);
     let task = tokio::spawn(keepalive(upload_write));
-    Box::new(XhttpSessionStream { read, write, task })
+    Box::new(XhttpSessionStream {
+        read,
+        write,
+        task,
+        _guard: None,
+    })
 }
 
 pub(crate) fn pair_client(upload: BoxStream, download: BoxStream) -> BoxStream {
     let (upload_read, write) = tokio::io::split(upload);
     let (read, _download_write) = tokio::io::split(download);
     let task = tokio::spawn(drain(upload_read));
-    Box::new(XhttpSessionStream { read, write, task })
+    Box::new(XhttpSessionStream {
+        read,
+        write,
+        task,
+        _guard: None,
+    })
 }
 
 async fn drain(mut reader: ReadHalf<BoxStream>) {
@@ -529,10 +539,14 @@ fn keepalive_interval() -> u64 {
     20 + u64::from(random[0] % 61)
 }
 
+/// Removes a table entry when the paired stream ends.
+trait SessionGuard: Send {}
+
 struct XhttpSessionStream {
     read: ReadHalf<BoxStream>,
     write: WriteHalf<BoxStream>,
     task: JoinHandle<()>,
+    _guard: Option<Box<dyn SessionGuard>>,
 }
 
 pub(crate) fn packet_client(
@@ -607,18 +621,103 @@ impl AsyncWrite for XhttpSessionStream {
     }
 }
 
-/// A bounded table of packet-up sessions.
-pub struct XhttpPacketTable {
-    sessions: Mutex<HashMap<String, PacketPending>>,
-}
-
-struct PacketPending {
+/// Reorder state shared by the explicit and automatic packet tables.
+struct PacketState {
     expected: u64,
     pending: BTreeMap<u64, Vec<u8>>,
     buffered_bytes: usize,
     paired: bool,
-    created: Instant,
     data: Option<mpsc::Sender<Vec<u8>>>,
+}
+
+impl PacketState {
+    fn new() -> Self {
+        Self {
+            expected: 0,
+            pending: BTreeMap::new(),
+            buffered_bytes: 0,
+            paired: false,
+            data: None,
+        }
+    }
+
+    fn insert(&mut self, sequence: u64, data: Vec<u8>) -> Result<(), XhttpError> {
+        if data.len() > MAX_POST_BYTES {
+            return Err(XhttpError::InvalidRequest);
+        }
+        if sequence < self.expected || self.pending.contains_key(&sequence) {
+            return Err(XhttpError::DuplicateSession);
+        }
+        if sequence > self.expected {
+            self.buffer(sequence, data)?;
+            return Ok(());
+        }
+        if let Some(tx) = self.data.as_ref() {
+            tx.try_send(data)
+                .map_err(|_| XhttpError::SessionTableFull)?;
+            self.expected += 1;
+            while let Some(data) = self.pending.remove(&self.expected) {
+                tx.try_send(data)
+                    .map_err(|_| XhttpError::SessionTableFull)?;
+                self.expected += 1;
+            }
+        } else {
+            self.buffer(sequence, data)?;
+        }
+        Ok(())
+    }
+
+    fn buffer(&mut self, sequence: u64, data: Vec<u8>) -> Result<(), XhttpError> {
+        if self.pending.len() >= MAX_BUFFERED_POSTS
+            || self.buffered_bytes + data.len() > MAX_BUFFERED_BYTES
+        {
+            return Err(XhttpError::SessionTableFull);
+        }
+        self.buffered_bytes += data.len();
+        self.pending.insert(sequence, data);
+        Ok(())
+    }
+
+    fn pair(&mut self) -> (Vec<Vec<u8>>, mpsc::Receiver<Vec<u8>>) {
+        debug_assert!(!self.paired, "packet session paired twice");
+        self.paired = true;
+        let (tx, rx) = mpsc::channel(2);
+        self.data = Some(tx);
+        let mut initial = Vec::new();
+        while let Some(data) = self.pending.remove(&self.expected) {
+            initial.push(data);
+            self.expected += 1;
+        }
+        self.buffered_bytes = 0;
+        (initial, rx)
+    }
+}
+
+/// A bounded table of packet-up sessions.
+pub struct XhttpPacketTable {
+    sessions: Arc<Mutex<HashMap<String, PacketPending>>>,
+}
+
+struct PacketPending {
+    created: Instant,
+    state: PacketState,
+}
+
+struct PacketSessionGuard {
+    sessions: Arc<Mutex<HashMap<String, PacketPending>>>,
+    session: String,
+}
+
+impl SessionGuard for PacketSessionGuard {}
+
+impl Drop for PacketSessionGuard {
+    fn drop(&mut self) {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sessions.remove(&self.session);
+    }
 }
 
 impl std::fmt::Debug for XhttpPacketTable {
@@ -638,7 +737,7 @@ impl XhttpPacketTable {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -660,29 +759,21 @@ impl XhttpPacketTable {
             sessions.insert(
                 session.to_owned(),
                 PacketPending {
-                    expected: 0,
-                    pending: BTreeMap::new(),
-                    buffered_bytes: 0,
-                    paired: false,
                     created: Instant::now(),
-                    data: None,
+                    state: PacketState::new(),
                 },
             );
         }
         let pending = sessions.get_mut(session).expect("session exists");
-        if pending.paired {
+        if pending.state.paired {
             return Err(XhttpError::DuplicateSession);
         }
-        pending.paired = true;
-        let (tx, rx) = mpsc::channel(2);
-        pending.data = Some(tx);
-        let mut initial = Vec::new();
-        while let Some(data) = pending.pending.remove(&pending.expected) {
-            initial.push(data);
-            pending.expected += 1;
-        }
-        pending.buffered_bytes = 0;
-        Ok(Some(packet_stream(download, initial, rx)))
+        let (initial, rx) = pending.state.pair();
+        let guard = Box::new(PacketSessionGuard {
+            sessions: Arc::clone(&self.sessions),
+            session: session.to_owned(),
+        });
+        Ok(Some(packet_stream(download, initial, rx, Some(guard))))
     }
 
     /// Inserts one bounded upload POST.
@@ -706,48 +797,13 @@ impl XhttpPacketTable {
             sessions.insert(
                 session.to_owned(),
                 PacketPending {
-                    expected: 0,
-                    pending: BTreeMap::new(),
-                    buffered_bytes: 0,
-                    paired: false,
                     created: Instant::now(),
-                    data: None,
+                    state: PacketState::new(),
                 },
             );
         }
         let pending = sessions.get_mut(session).expect("session exists");
-        if sequence < pending.expected || pending.pending.contains_key(&sequence) {
-            return Err(XhttpError::DuplicateSession);
-        }
-        if sequence > pending.expected {
-            if pending.pending.len() >= MAX_BUFFERED_POSTS
-                || pending.buffered_bytes + data.len() > MAX_BUFFERED_BYTES
-            {
-                return Err(XhttpError::SessionTableFull);
-            }
-            pending.buffered_bytes += data.len();
-            pending.pending.insert(sequence, data);
-            return Ok(());
-        }
-        if let Some(tx) = pending.data.as_ref() {
-            tx.try_send(data)
-                .map_err(|_| XhttpError::SessionTableFull)?;
-            pending.expected += 1;
-            while let Some(data) = pending.pending.remove(&pending.expected) {
-                tx.try_send(data)
-                    .map_err(|_| XhttpError::SessionTableFull)?;
-                pending.expected += 1;
-            }
-        } else {
-            if pending.pending.len() >= MAX_BUFFERED_POSTS
-                || pending.buffered_bytes + data.len() > MAX_BUFFERED_BYTES
-            {
-                return Err(XhttpError::SessionTableFull);
-            }
-            pending.buffered_bytes += data.len();
-            pending.pending.insert(sequence, data);
-        }
-        Ok(())
+        pending.state.insert(sequence, data)
     }
 
     /// Removes sessions that have waited longer than [`SESSION_TTL`].
@@ -758,13 +814,14 @@ impl XhttpPacketTable {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         sessions.retain(|_, pending| {
-            pending.paired || now.duration_since(pending.created) < SESSION_TTL
+            pending.state.paired || now.duration_since(pending.created) < SESSION_TTL
         });
     }
 }
 
 fn packet_stream(
     download: BoxStream, initial: Vec<Vec<u8>>, mut data: mpsc::Receiver<Vec<u8>>,
+    guard: Option<Box<dyn SessionGuard>>,
 ) -> BoxStream {
     let (read, mut writer) = tokio::io::duplex(PACKET_BUFFER);
     let (_download_read, write) = tokio::io::split(download);
@@ -782,7 +839,12 @@ fn packet_stream(
         }
         let _ = writer.shutdown().await;
     });
-    Box::new(XhttpSessionStream { read, write, task })
+    Box::new(XhttpSessionStream {
+        read,
+        write,
+        task,
+        _guard: guard,
+    })
 }
 
 fn validate_padding(value: &str) -> Result<(), XhttpError> {
@@ -916,6 +978,22 @@ mod tests {
             table.insert_upload("session", 2, vec![0; MAX_POST_BYTES + 1]),
             Err(XhttpError::InvalidRequest)
         ));
+    }
+
+    #[tokio::test]
+    async fn packet_table_releases_paired_sessions() {
+        let table = XhttpPacketTable::new();
+        for index in 0..=MAX_SESSIONS {
+            let session = format!("session-{index}");
+            let (download, _peer) = tokio::io::duplex(64);
+            let stream = table
+                .insert_download(&session, Box::new(download))
+                .expect("insert")
+                .expect("paired");
+            drop(stream);
+        }
+        let sessions = table.sessions.lock().expect("sessions");
+        assert!(sessions.is_empty(), "paired sessions must be released");
     }
 
     #[test]
