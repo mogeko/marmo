@@ -36,12 +36,13 @@ const MAX_XMUX_IN_FLIGHT: usize = 256;
 pub(crate) type H2Pool = SessionPool<H2Connection>;
 
 /// HTTP/2 pool bounds, optionally overridden by XMUX.
-pub(crate) fn pool_config(xmux: Option<XmuxPolicy>) -> SessionPoolConfig {
+pub(crate) fn pool_config(xmux: Option<XmuxPolicy>, packet: bool) -> SessionPoolConfig {
     let Some(policy) = xmux else {
         return SessionPoolConfig {
             max_connections: MAX_CONNECTIONS,
             max_streams_per_connection: MAX_STREAMS,
             max_in_flight: MAX_IN_FLIGHT,
+            max_migrations: 0,
             backpressure: Backpressure::Wait,
             selection: Selection::RoundRobin,
             reuse: ReusePolicy::default(),
@@ -67,6 +68,7 @@ pub(crate) fn pool_config(xmux: Option<XmuxPolicy>) -> SessionPoolConfig {
         max_connections,
         max_streams_per_connection: max_streams,
         max_in_flight: (max_connections * max_streams).min(MAX_XMUX_IN_FLIGHT),
+        max_migrations: if packet { max_connections.min(16) } else { 0 },
         backpressure: Backpressure::Wait,
         selection: Selection::Random,
         reuse: ReusePolicy {
@@ -106,6 +108,7 @@ impl SessionDialer<H2Connection> for H2Dialer {
             Ok(H2Connection {
                 inner: connection,
                 metrics: counted.then(|| Arc::clone(&self.metrics)),
+                packet: self.options.is_packet_up(),
             })
         })
     }
@@ -115,6 +118,7 @@ impl SessionDialer<H2Connection> for H2Dialer {
 pub(crate) struct H2Connection {
     inner: H2ClientConnection,
     metrics: Option<Arc<Metrics>>,
+    packet: bool,
 }
 
 impl Drop for H2Connection {
@@ -148,5 +152,31 @@ impl SessionConnection for H2Connection {
 
     fn requests(&self) -> u32 {
         self.inner.requests()
+    }
+
+    fn is_packet(&self) -> bool {
+        self.packet
+    }
+
+    fn open_packet<'a>(
+        &'a self, poster: Arc<dyn marmo_transport::xhttp::PacketPoster>,
+    ) -> BoxFuture<'a, io::Result<BoxStream>> {
+        Box::pin(async move {
+            self.inner
+                .open_packet(poster)
+                .await
+                .map_err(io::Error::other)
+        })
+    }
+
+    fn send_packet_post<'a>(
+        &'a self, session_path: &'a str, sequence: u64, data: &'a [u8],
+    ) -> BoxFuture<'a, io::Result<()>> {
+        Box::pin(async move {
+            self.inner
+                .send_packet(session_path, sequence, data)
+                .await
+                .map_err(io::Error::other)
+        })
     }
 }

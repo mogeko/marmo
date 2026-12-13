@@ -345,6 +345,14 @@ pub struct H3ClientOptions {
     pub xhttp: XhttpOptions,
 }
 
+impl H3ClientOptions {
+    /// Whether this client opens XHTTP packet-up sessions.
+    #[must_use]
+    pub fn is_packet_up(&self) -> bool {
+        self.xhttp.client_mode() == XhttpMode::PacketUp
+    }
+}
+
 /// Parameters for an XHTTP H3 server.
 #[derive(Clone, Debug)]
 pub struct H3ServerOptions {
@@ -373,6 +381,23 @@ enum AutoRequest {
 #[derive(Clone)]
 pub struct H3ClientConnection {
     inner: Arc<ClientInner>,
+}
+
+struct LocalPacketPoster {
+    connection: H3ClientConnection,
+}
+
+impl xhttp::PacketPoster for LocalPacketPoster {
+    fn post<'a>(
+        &'a self, session_path: &'a str, sequence: u64, data: &'a [u8],
+    ) -> crate::BoxFuture<'a, std::io::Result<()>> {
+        Box::pin(async move {
+            self.connection
+                .send_packet_post(session_path, sequence, data)
+                .await
+                .map_err(std::io::Error::other)
+        })
+    }
 }
 
 struct ClientInner {
@@ -471,6 +496,31 @@ impl H3ClientConnection {
     }
 
     async fn open_stream_packet(&self) -> Result<BoxStream, H3Error> {
+        let poster = Arc::new(LocalPacketPoster {
+            connection: self.clone(),
+        });
+        self.open_packet_with(poster).await
+    }
+
+    /// Opens a packet-up GET and sends each POST through `poster`.
+    ///
+    /// The caller selects the physical connection for every POST. The GET
+    /// always stays on this connection.
+    pub async fn open_packet(
+        &self, poster: Arc<dyn xhttp::PacketPoster>,
+    ) -> Result<BoxStream, H3Error> {
+        let options = &self.inner.options;
+        if options.xhttp.client_mode() != XhttpMode::PacketUp {
+            return Err(H3Error::Request(
+                "packet uploader requires packet-up XHTTP".into(),
+            ));
+        }
+        self.open_packet_with(poster).await
+    }
+
+    async fn open_packet_with(
+        &self, poster: Arc<dyn xhttp::PacketPoster>,
+    ) -> Result<BoxStream, H3Error> {
         let options = &self.inner.options;
         let session = xhttp::generate_session_id()?;
         let path = options.xhttp.session_path(&session);
@@ -486,7 +536,6 @@ impl H3ClientConnection {
             .map_err(|error| H3Error::Request(error.to_string()))?;
         let download = self.open_request(request).await?;
         let (local_read, local_write) = tokio::io::duplex(16 * 1024);
-        let connection = self.clone();
         let task = tokio::spawn(async move {
             let mut local_read = local_read;
             let mut buffer = vec![0_u8; xhttp::MAX_POST_BYTES];
@@ -495,8 +544,8 @@ impl H3ClientConnection {
                 if length == 0 {
                     break;
                 }
-                if connection
-                    .send_packet_post(&path, sequence, &buffer[..length])
+                if poster
+                    .post(&path, sequence, &buffer[..length])
                     .await
                     .is_err()
                 {
@@ -508,7 +557,8 @@ impl H3ClientConnection {
         Ok(xhttp::packet_client(download, local_write, task))
     }
 
-    async fn send_packet_post(
+    /// Sends one packet-up POST on this connection.
+    pub async fn send_packet_post(
         &self, session_path: &str, sequence: u64, data: &[u8],
     ) -> Result<(), H3Error> {
         let path = format!("{session_path}/{sequence}");
@@ -854,14 +904,19 @@ impl H3Server {
                                     }
                                 }
                             }
-                            let _ = stream.finish().await;
                             if failed {
+                                let _ = stream.finish().await;
                                 if sender.send(Err(H3Error::Protocol)).await.is_err() {
                                     break;
                                 }
                                 continue;
                             }
-                            match autos.insert_packet(&session, sequence, data) {
+                            let result = autos.insert_packet(&session, sequence, data);
+                            // End the POST response only after the body is
+                            // accepted, so the client cannot outpace the
+                            // download writer with another POST.
+                            let _ = stream.finish().await;
+                            match result {
                                 Ok(Some(stream)) => {
                                     if sender.send(Ok(stream)).await.is_err() {
                                         break;
@@ -915,9 +970,15 @@ impl H3Server {
                                     }
                                 }
                             }
+                            let result = if failed {
+                                Err(())
+                            } else {
+                                packets
+                                    .insert_upload(&session, sequence, data)
+                                    .map_err(|_| ())
+                            };
                             let _ = stream.finish().await;
-                            if (failed || packets.insert_upload(&session, sequence, data).is_err())
-                                && sender.send(Err(H3Error::Protocol)).await.is_err()
+                            if result.is_err() && sender.send(Err(H3Error::Protocol)).await.is_err()
                             {
                                 break;
                             }
@@ -1163,6 +1224,7 @@ mod tests {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
             },
         )
         .expect("server");
@@ -1204,6 +1266,7 @@ mod tests {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
                 keep_alive: None,
             },
         )
@@ -1244,6 +1307,7 @@ mod tests {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
             },
         )
         .expect("server");
@@ -1285,6 +1349,7 @@ mod tests {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
                 keep_alive: None,
             },
         )
@@ -1324,6 +1389,7 @@ mod tests {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
             },
         )
         .expect("server");
@@ -1365,6 +1431,7 @@ mod tests {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
                 keep_alive: None,
             },
         )
@@ -1402,6 +1469,7 @@ mod tests {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
             },
         )
         .expect("server");
@@ -1449,6 +1517,7 @@ mod tests {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
                 keep_alive: None,
             },
         )
@@ -1511,6 +1580,7 @@ mod tests {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
             },
         )
         .expect("server");
@@ -1556,6 +1626,7 @@ mod tests {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
                 keep_alive: None,
             },
         )
@@ -1595,6 +1666,7 @@ mod tests {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
             },
         )
         .expect("server");
@@ -1637,6 +1709,7 @@ mod tests {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
                 keep_alive: None,
             },
         )

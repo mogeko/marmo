@@ -38,10 +38,10 @@ use crate::xhttp::{
 
 /// Largest HTTP/2 frame advertised.
 const MAX_FRAME: u32 = 16 * 1024;
+/// Default concurrent streams advertised by the H2 server.
+pub const DEFAULT_MAX_STREAMS: u32 = 16;
 /// Largest header list accepted.
 const MAX_HEADER_LIST: u32 = 8 * 1024;
-/// Concurrent streams advertised by the server.
-const MAX_STREAMS: u32 = 16;
 /// How long a read-idle PING waits for its PONG, matching Go's default.
 const PING_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -79,6 +79,14 @@ pub struct H2ClientOptions {
     pub keep_alive: Option<Duration>,
 }
 
+impl H2ClientOptions {
+    /// Whether this client opens XHTTP packet-up sessions.
+    #[must_use]
+    pub fn is_packet_up(&self) -> bool {
+        matches!(&self.mode, H2Mode::Xhttp(xhttp) if xhttp.client_mode() == XhttpMode::PacketUp)
+    }
+}
+
 /// Parameters for an HTTP/2 server.
 #[derive(Clone, Debug)]
 pub struct H2ServerOptions {
@@ -86,6 +94,8 @@ pub struct H2ServerOptions {
     pub path: String,
     /// Stream framing.
     pub mode: H2Mode,
+    /// Concurrent streams advertised to the peer and queued for the caller.
+    pub max_streams: u32,
     /// Shared stream-up session table, when XHTTP stream-up is enabled.
     pub sessions: Option<Arc<XhttpSessionTable>>,
     /// Shared packet-up session table, when XHTTP packet-up is enabled.
@@ -233,6 +243,25 @@ impl AsyncWrite for ActivityStream {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut *self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+struct LocalPacketPoster {
+    connection: H2ClientConnection,
+    xhttp: XhttpOptions,
+    scheme: String,
+}
+
+impl xhttp::PacketPoster for LocalPacketPoster {
+    fn post<'a>(
+        &'a self, session_path: &'a str, sequence: u64, data: &'a [u8],
+    ) -> crate::BoxFuture<'a, std::io::Result<()>> {
+        Box::pin(async move {
+            self.connection
+                .send_packet_post(&self.xhttp, &self.scheme, session_path, sequence, data)
+                .await
+                .map_err(std::io::Error::other)
+        })
     }
 }
 
@@ -464,6 +493,38 @@ impl H2ClientConnection {
     async fn open_stream_packet(
         &self, xhttp: &XhttpOptions, scheme: &str,
     ) -> Result<BoxStream, H2Error> {
+        let poster = Arc::new(LocalPacketPoster {
+            connection: self.clone(),
+            xhttp: xhttp.clone(),
+            scheme: scheme.to_owned(),
+        });
+        self.open_packet_with(xhttp, scheme, poster).await
+    }
+
+    /// Opens a packet-up GET and sends each POST through `poster`.
+    ///
+    /// The caller selects the physical connection for every POST. The GET
+    /// always stays on this connection.
+    pub async fn open_packet(
+        &self, poster: Arc<dyn xhttp::PacketPoster>,
+    ) -> Result<BoxStream, H2Error> {
+        let options = &self.inner.options;
+        validate_options(options)?;
+        let scheme = if options.tls { "https" } else { "http" };
+        let xhttp = match &options.mode {
+            H2Mode::Xhttp(xhttp) if xhttp.client_mode() == XhttpMode::PacketUp => xhttp,
+            _ => {
+                return Err(H2Error::Request(
+                    "packet uploader requires packet-up XHTTP".into(),
+                ));
+            }
+        };
+        self.open_packet_with(xhttp, scheme, poster).await
+    }
+
+    async fn open_packet_with(
+        &self, xhttp: &XhttpOptions, scheme: &str, poster: Arc<dyn xhttp::PacketPoster>,
+    ) -> Result<BoxStream, H2Error> {
         let session = xhttp::generate_session_id()?;
         let path = xhttp.session_path(&session);
         let padding = xhttp::padding()?;
@@ -502,9 +563,6 @@ impl H2ClientConnection {
             false,
         );
         let (local_read, local_write) = tokio::io::duplex(16 * 1024);
-        let connection = self.clone();
-        let xhttp = xhttp.clone();
-        let scheme = scheme.to_owned();
         let task = tokio::spawn(async move {
             let mut local_read = local_read;
             let mut buffer = vec![0_u8; xhttp::MAX_POST_BYTES];
@@ -513,8 +571,8 @@ impl H2ClientConnection {
                 if length == 0 {
                     break;
                 }
-                if connection
-                    .send_packet_post(&xhttp, &scheme, &path, sequence, &buffer[..length])
+                if poster
+                    .post(&path, sequence, &buffer[..length])
                     .await
                     .is_err()
                 {
@@ -526,7 +584,8 @@ impl H2ClientConnection {
         Ok(xhttp::packet_client(download, local_write, task))
     }
 
-    async fn send_packet_post(
+    /// Sends one packet-up POST on this connection.
+    pub async fn send_packet_post(
         &self, xhttp: &XhttpOptions, scheme: &str, session_path: &str, sequence: u64, data: &[u8],
     ) -> Result<(), H2Error> {
         let path = format!("{session_path}/{sequence}");
@@ -577,6 +636,25 @@ impl H2ClientConnection {
         Ok(())
     }
 
+    /// Sends one packet-up POST using this connection's XHTTP options.
+    pub async fn send_packet(
+        &self, session_path: &str, sequence: u64, data: &[u8],
+    ) -> Result<(), H2Error> {
+        let options = &self.inner.options;
+        validate_options(options)?;
+        let scheme = if options.tls { "https" } else { "http" };
+        let xhttp = match &options.mode {
+            H2Mode::Xhttp(xhttp) if xhttp.client_mode() == XhttpMode::PacketUp => xhttp,
+            _ => {
+                return Err(H2Error::Request(
+                    "packet uploader requires packet-up XHTTP".into(),
+                ));
+            }
+        };
+        self.send_packet_post(xhttp, scheme, session_path, sequence, data)
+            .await
+    }
+
     /// Whether the connection driver has finished.
     ///
     /// A finished driver means every later [`open_stream`](Self::open_stream)
@@ -615,7 +693,7 @@ impl H2Server {
         builder
             .max_frame_size(MAX_FRAME)
             .max_header_list_size(MAX_HEADER_LIST)
-            .max_concurrent_streams(MAX_STREAMS);
+            .max_concurrent_streams(self.options.max_streams);
         let mut connection = builder
             .handshake(inner)
             .await
@@ -689,7 +767,7 @@ impl H2Server {
         builder
             .max_frame_size(MAX_FRAME)
             .max_header_list_size(MAX_HEADER_LIST)
-            .max_concurrent_streams(MAX_STREAMS);
+            .max_concurrent_streams(self.options.max_streams);
         let connection = builder
             .handshake(inner)
             .await
@@ -711,7 +789,7 @@ impl H2Server {
             .auto
             .clone()
             .unwrap_or_else(|| Arc::new(XhttpAutoTable::new()));
-        let (sender, streams) = mpsc::channel(MAX_STREAMS as usize);
+        let (sender, streams) = mpsc::channel(self.options.max_streams as usize);
         let driver = tokio::spawn(async move {
             drive_server(connection, path, mode, sessions, packets, auto, sender).await;
         });
@@ -814,14 +892,21 @@ async fn drive_server(
                             let autos = Arc::clone(&autos);
                             let streams = streams.clone();
                             tokio::spawn(async move {
-                                let data = match read_packet_body(stream).await {
+                                let (mut stream, data) = read_packet_body(stream).await;
+                                let data = match data {
                                     Ok(data) => data,
                                     Err(()) => {
+                                        let _ = stream.shutdown().await;
                                         let _ = streams.send(Err(H2Error::Protocol)).await;
                                         return;
                                     }
                                 };
-                                match autos.insert_packet(&session, sequence, data) {
+                                let result = autos.insert_packet(&session, sequence, data);
+                                // End the POST response only after the body is
+                                // accepted, so the client cannot outpace the
+                                // download writer with another POST.
+                                let _ = stream.shutdown().await;
+                                match result {
                                     Ok(Some(stream)) => {
                                         let _ = streams.send(Ok(stream)).await;
                                     }
@@ -854,14 +939,13 @@ async fn drive_server(
                             let packets = Arc::clone(&packets);
                             let streams = streams.clone();
                             tokio::spawn(async move {
-                                let data = match read_packet_body(stream).await {
-                                    Ok(data) => data,
-                                    Err(()) => {
-                                        let _ = streams.send(Err(H2Error::Protocol)).await;
-                                        return;
-                                    }
+                                let (mut stream, data) = read_packet_body(stream).await;
+                                let result = match data {
+                                    Ok(data) => packets.insert_upload(&session, sequence, data),
+                                    Err(()) => Err(xhttp::XhttpError::InvalidRequest),
                                 };
-                                if packets.insert_upload(&session, sequence, data).is_err() {
+                                let _ = stream.shutdown().await;
+                                if result.is_err() {
                                     let _ = streams.send(Err(H2Error::Protocol)).await;
                                 }
                             });
@@ -894,7 +978,7 @@ async fn drive_server(
     }
 }
 
-async fn read_packet_body(mut stream: BoxStream) -> Result<Vec<u8>, ()> {
+async fn read_packet_body(mut stream: BoxStream) -> (BoxStream, Result<Vec<u8>, ()>) {
     let mut data = Vec::new();
     let mut buffer = [0_u8; 16 * 1024];
     loop {
@@ -902,15 +986,14 @@ async fn read_packet_body(mut stream: BoxStream) -> Result<Vec<u8>, ()> {
             Ok(0) => break,
             Ok(length) => {
                 if data.len() + length > xhttp::MAX_POST_BYTES {
-                    return Err(());
+                    return (stream, Err(()));
                 }
                 data.extend_from_slice(&buffer[..length]);
             }
-            Err(_) => return Err(()),
+            Err(_) => return (stream, Err(())),
         }
     }
-    let _ = stream.shutdown().await;
-    Ok(data)
+    (stream, Ok(data))
 }
 
 /// Why the HTTP/2 transport failed.
@@ -1394,6 +1477,7 @@ mod tests {
         H2Server::new(H2ServerOptions {
             path: path.into(),
             mode: H2Mode::Tunnel,
+            max_streams: DEFAULT_MAX_STREAMS,
             sessions: None,
             packets: None,
             auto: None,
@@ -1424,6 +1508,7 @@ mod tests {
         H2Server::new(H2ServerOptions {
             path: "/".into(),
             mode: H2Mode::Grpc(GrpcOptions::new(service).expect("service")),
+            max_streams: DEFAULT_MAX_STREAMS,
             sessions: None,
             packets: None,
             auto: None,
@@ -1446,6 +1531,7 @@ mod tests {
         H2Server::new(H2ServerOptions {
             path: options.path().to_owned(),
             mode: H2Mode::Xhttp(options),
+            max_streams: 128,
             sessions: None,
             packets: None,
             auto: None,
@@ -1468,6 +1554,7 @@ mod tests {
         H2Server::new(H2ServerOptions {
             path: options.path().to_owned(),
             mode: H2Mode::Xhttp(options),
+            max_streams: 128,
             sessions: Some(Arc::new(XhttpSessionTable::new())),
             packets: None,
             auto: None,
@@ -1490,6 +1577,7 @@ mod tests {
         H2Server::new(H2ServerOptions {
             path: options.path().to_owned(),
             mode: H2Mode::Xhttp(options),
+            max_streams: 128,
             sessions: None,
             packets: Some(Arc::new(XhttpPacketTable::new())),
             auto: None,
@@ -1512,6 +1600,7 @@ mod tests {
         H2Server::new(H2ServerOptions {
             path: options.path().to_owned(),
             mode: H2Mode::Xhttp(options),
+            max_streams: 128,
             sessions: None,
             packets: None,
             auto: Some(Arc::new(XhttpAutoTable::new())),

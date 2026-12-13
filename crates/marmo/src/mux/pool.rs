@@ -12,6 +12,7 @@ use std::task::{Context as TaskContext, Poll};
 use std::time::{Duration, Instant};
 
 use marmo_net::Endpoint;
+use marmo_transport::xhttp::PacketPoster;
 use marmo_transport::{BoxFuture, BoxStream};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::runtime::Handle;
@@ -48,6 +49,27 @@ pub(crate) trait SessionConnection: Send + Sync + 'static {
     /// HTTP requests started on this carrier; `0` for carriers without one.
     fn requests(&self) -> u32 {
         0
+    }
+
+    /// Whether this carrier opens packet-up sessions with a POST poster.
+    fn is_packet(&self) -> bool {
+        false
+    }
+
+    /// Opens one packet-up GET and routes POSTs through `poster`.
+    fn open_packet<'a>(
+        &'a self, poster: Arc<dyn PacketPoster>,
+    ) -> BoxFuture<'a, io::Result<BoxStream>> {
+        let _ = poster;
+        Box::pin(async { Err(unsupported("packet upload is not supported")) })
+    }
+
+    /// Sends one packet-up POST on this carrier.
+    fn send_packet_post<'a>(
+        &'a self, session_path: &'a str, sequence: u64, data: &'a [u8],
+    ) -> BoxFuture<'a, io::Result<()>> {
+        let _ = (session_path, sequence, data);
+        Box::pin(async { Err(unsupported("packet upload is not supported")) })
     }
 
     /// Starts cooperative shutdown without waiting.
@@ -107,6 +129,8 @@ pub(crate) struct SessionPoolConfig {
     pub(crate) max_streams_per_connection: usize,
     /// Logical sessions in flight per pool.
     pub(crate) max_in_flight: usize,
+    /// POST-only connections available for packet-up migration.
+    pub(crate) max_migrations: usize,
     /// Behavior at a limit.
     pub(crate) backpressure: Backpressure,
     /// Connection selection strategy.
@@ -162,7 +186,72 @@ struct Slot<C> {
     max_uses: Option<u32>,
     max_age: Option<Duration>,
     max_requests: Option<u32>,
+    migration: bool,
+    posts: AtomicU32,
     _connection_permit: OwnedSemaphorePermit,
+}
+
+struct PostGuard<C> {
+    slot: Arc<Slot<C>>,
+}
+
+impl<C> PostGuard<C> {
+    fn new(slot: &Arc<Slot<C>>) -> Self {
+        slot.posts.fetch_add(1, Ordering::AcqRel);
+        Self {
+            slot: Arc::clone(slot),
+        }
+    }
+}
+
+impl<C> Drop for PostGuard<C> {
+    fn drop(&mut self) {
+        self.slot.posts.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct PacketSession<C> {
+    pool: Arc<SessionPool<C>>,
+    current: Mutex<Arc<Slot<C>>>,
+}
+
+impl<C: SessionConnection> PacketPoster for PacketSession<C> {
+    fn post<'a>(
+        &'a self, session_path: &'a str, sequence: u64, data: &'a [u8],
+    ) -> BoxFuture<'a, io::Result<()>> {
+        Box::pin(async move {
+            let current = {
+                let guard = self
+                    .current
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                Arc::clone(&guard)
+            };
+            if self.pool.request_ready(&current) {
+                let _guard = PostGuard::new(&current);
+                return current
+                    .connection
+                    .send_packet_post(session_path, sequence, data)
+                    .await;
+            }
+            if let Some(slot) = self.pool.migration_slot().await {
+                *self
+                    .current
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::clone(&slot);
+                let _guard = PostGuard::new(&slot);
+                return slot
+                    .connection
+                    .send_packet_post(session_path, sequence, data)
+                    .await;
+            }
+            let _guard = PostGuard::new(&current);
+            current
+                .connection
+                .send_packet_post(session_path, sequence, data)
+                .await
+        })
+    }
 }
 
 /// A bounded pool of multiplexed connections.
@@ -174,6 +263,7 @@ pub(crate) struct SessionPool<C> {
     slots: Mutex<Vec<Arc<Slot<C>>>>,
     permits: Arc<Semaphore>,
     connections: Arc<Semaphore>,
+    migrations: Arc<Semaphore>,
     capacity: watch::Sender<u64>,
     cursor: AtomicUsize,
 }
@@ -198,6 +288,7 @@ impl<C: SessionConnection> SessionPool<C> {
             slots: Mutex::new(Vec::new()),
             permits: Arc::new(Semaphore::new(config.max_in_flight)),
             connections: Arc::new(Semaphore::new(config.max_connections)),
+            migrations: Arc::new(Semaphore::new(config.max_migrations)),
             capacity: watch::channel(0).0,
             cursor: AtomicUsize::new(0),
         })
@@ -226,7 +317,9 @@ impl<C: SessionConnection> SessionPool<C> {
     }
 
     /// Opens one logical stream, waiting while the pool is at its limit.
-    pub(crate) async fn open_stream(&self, target: Option<&Endpoint>) -> io::Result<BoxStream> {
+    pub(crate) async fn open_stream(
+        self: &Arc<Self>, target: Option<&Endpoint>,
+    ) -> io::Result<BoxStream> {
         let pool_permit = self.acquire_in_flight().await?;
         let mut capacity = self.capacity.subscribe();
         let mut failed_streams = 0_u8;
@@ -246,7 +339,17 @@ impl<C: SessionConnection> SessionPool<C> {
             }
             if let Some((slot, stream_permit)) = self.select(preferred.take()) {
                 let guard = CapacityGuard::new(stream_permit, self.capacity.clone());
-                match slot.connection.open_stream(target).await {
+                let opened = if slot.connection.is_packet() {
+                    let session = Arc::new(PacketSession {
+                        pool: Arc::clone(self),
+                        current: Mutex::new(Arc::clone(&slot)),
+                    });
+                    let poster: Arc<dyn PacketPoster> = session;
+                    slot.connection.open_packet(poster).await
+                } else {
+                    slot.connection.open_stream(target).await
+                };
+                match opened {
                     Ok(stream) => {
                         return Ok(Box::new(PooledStream {
                             inner: stream,
@@ -367,27 +470,31 @@ impl<C: SessionConnection> SessionPool<C> {
         }
     }
 
-    fn connection_count(&self) -> usize {
+    fn active_connection_count(&self) -> usize {
         self.slots
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len()
+            .iter()
+            .filter(|slot| !slot.migration)
+            .count()
     }
 
     fn should_fill(&self) -> bool {
         self.config.reuse.eager_fill
             && self.config.max_connections > 0
-            && self.connection_count() < self.config.max_connections
+            && self.active_connection_count() < self.config.max_connections
     }
 
     async fn dial_slot(&self, permit: OwnedSemaphorePermit) -> io::Result<Arc<Slot<C>>> {
         let guard = CapacityGuard::new(permit, self.capacity.clone());
         let connection = self.dialer.dial().await?;
         let permit = guard.take();
-        Ok(self.push_slot(connection, permit))
+        Ok(self.push_slot(connection, permit, false))
     }
 
-    fn push_slot(&self, connection: C, permit: OwnedSemaphorePermit) -> Arc<Slot<C>> {
+    fn push_slot(
+        &self, connection: C, permit: OwnedSemaphorePermit, migration: bool,
+    ) -> Arc<Slot<C>> {
         let limits = SlotLimits::sample(&self.config.reuse);
         let slot = Arc::new(Slot {
             connection,
@@ -398,6 +505,8 @@ impl<C: SessionConnection> SessionPool<C> {
             max_uses: limits.max_uses,
             max_age: limits.max_age,
             max_requests: limits.max_requests,
+            migration,
+            posts: AtomicU32::new(0),
             _connection_permit: permit,
         });
         self.slots
@@ -406,6 +515,52 @@ impl<C: SessionConnection> SessionPool<C> {
             .push(Arc::clone(&slot));
         notify_capacity(&self.capacity);
         slot
+    }
+
+    fn request_ready(&self, slot: &Slot<C>) -> bool {
+        if slot.closed.load(Ordering::Acquire) || slot.connection.is_closed() {
+            return false;
+        }
+        if let Some(age) = slot.max_age
+            && slot.created.elapsed() >= age
+        {
+            return false;
+        }
+        if let Some(max) = slot.max_requests
+            && slot.connection.requests() >= max
+        {
+            return false;
+        }
+        true
+    }
+
+    async fn migration_slot(self: &Arc<Self>) -> Option<Arc<Slot<C>>> {
+        self.prune();
+        let eligible = {
+            let slots = self
+                .slots
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            slots
+                .iter()
+                .filter(|slot| {
+                    slot.migration
+                        && slot.posts.load(Ordering::Acquire)
+                            < self.config.max_streams_per_connection as u32
+                        && self.request_ready(slot)
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        if let Some(slot) = eligible
+            .get(random_index(eligible.len()).unwrap_or(0))
+            .cloned()
+        {
+            return Some(slot);
+        }
+        let permit = self.migrations.clone().try_acquire_owned().ok()?;
+        let connection = self.dialer.dial().await.ok()?;
+        Some(self.push_slot(connection, permit, true))
     }
 
     fn select(
@@ -423,7 +578,9 @@ impl<C: SessionConnection> SessionPool<C> {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             slots
                 .iter()
-                .filter(|slot| !self.exhausted(slot) && slot.streams.available_permits() > 0)
+                .filter(|slot| {
+                    !slot.migration && !self.exhausted(slot) && slot.streams.available_permits() > 0
+                })
                 .cloned()
                 .collect::<Vec<_>>()
         };
@@ -541,8 +698,9 @@ impl<C: SessionConnection> SessionPool<C> {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             slots.retain(|slot| {
                 let dead = slot.closed.load(Ordering::Acquire) || slot.connection.is_closed();
-                let idle =
-                    slot.streams.available_permits() == self.config.max_streams_per_connection;
+                let idle = slot.streams.available_permits()
+                    == self.config.max_streams_per_connection
+                    && slot.posts.load(Ordering::Acquire) == 0;
                 let retire = dead || (idle && self.exhausted(slot));
                 if retire {
                     slot.closed.store(true, Ordering::Release);
@@ -680,6 +838,10 @@ fn would_block() -> io::Error {
     io::Error::new(io::ErrorKind::WouldBlock, "session pool is full")
 }
 
+fn unsupported(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, message)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -716,6 +878,7 @@ mod tests {
             max_connections: connections,
             max_streams_per_connection: streams,
             max_in_flight: connections * streams,
+            max_migrations: 0,
             backpressure: Backpressure::Wait,
             selection: Selection::RoundRobin,
             reuse: ReusePolicy::default(),
@@ -993,6 +1156,168 @@ mod tests {
         assert_eq!(dialer.dials.load(Ordering::Relaxed), 2);
         drop(first);
         drop(second);
+    }
+
+    struct PacketConnection {
+        id: usize,
+        requests: AtomicU32,
+        posts: Arc<Mutex<Vec<(usize, u64)>>>,
+        poster: Arc<Mutex<Option<Arc<dyn PacketPoster>>>>,
+    }
+
+    impl SessionConnection for PacketConnection {
+        fn open_stream<'a>(
+            &'a self, _target: Option<&'a Endpoint>,
+        ) -> BoxFuture<'a, io::Result<BoxStream>> {
+            Box::pin(async {
+                let (stream, _peer) = tokio::io::duplex(64);
+                Ok(Box::new(stream) as BoxStream)
+            })
+        }
+
+        fn requests(&self) -> u32 {
+            self.requests.load(Ordering::Acquire)
+        }
+
+        fn is_packet(&self) -> bool {
+            true
+        }
+
+        fn open_packet<'a>(
+            &'a self, poster: Arc<dyn PacketPoster>,
+        ) -> BoxFuture<'a, io::Result<BoxStream>> {
+            *self.poster.lock().unwrap() = Some(poster);
+            Box::pin(async {
+                let (stream, _peer) = tokio::io::duplex(64);
+                Ok(Box::new(stream) as BoxStream)
+            })
+        }
+
+        fn send_packet_post<'a>(
+            &'a self, _session_path: &'a str, sequence: u64, _data: &'a [u8],
+        ) -> BoxFuture<'a, io::Result<()>> {
+            self.requests.fetch_add(1, Ordering::AcqRel);
+            self.posts.lock().unwrap().push((self.id, sequence));
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct PacketDialer {
+        next: AtomicUsize,
+        dials: AtomicUsize,
+        posts: Arc<Mutex<Vec<(usize, u64)>>>,
+        poster: Arc<Mutex<Option<Arc<dyn PacketPoster>>>>,
+    }
+
+    impl PacketDialer {
+        fn new() -> Self {
+            Self {
+                next: AtomicUsize::new(1),
+                dials: AtomicUsize::new(0),
+                posts: Arc::new(Mutex::new(Vec::new())),
+                poster: Arc::new(Mutex::new(None)),
+            }
+        }
+    }
+
+    impl SessionDialer<PacketConnection> for PacketDialer {
+        fn dial(&self) -> BoxFuture<'_, io::Result<PacketConnection>> {
+            self.dials.fetch_add(1, Ordering::Relaxed);
+            let id = self.next.fetch_add(1, Ordering::Relaxed);
+            let posts = Arc::clone(&self.posts);
+            let poster = Arc::clone(&self.poster);
+            Box::pin(async move {
+                Ok(PacketConnection {
+                    id,
+                    requests: AtomicU32::new(0),
+                    posts,
+                    poster,
+                })
+            })
+        }
+    }
+
+    fn packet_config(connections: usize, migrations: usize, requests: u32) -> SessionPoolConfig {
+        SessionPoolConfig {
+            max_connections: connections,
+            max_streams_per_connection: 4,
+            max_in_flight: 8,
+            max_migrations: migrations,
+            backpressure: Backpressure::Wait,
+            selection: Selection::RoundRobin,
+            reuse: ReusePolicy {
+                max_requests: Some(XmuxRange::exact(requests)),
+                ..ReusePolicy::default()
+            },
+        }
+    }
+
+    async fn packet_pool(
+        dialer: Arc<PacketDialer>, config: SessionPoolConfig,
+    ) -> Arc<SessionPool<PacketConnection>> {
+        SessionPool::new(
+            Handle::current(),
+            CancellationToken::new(),
+            dialer as Arc<dyn SessionDialer<PacketConnection>>,
+            config,
+        )
+    }
+
+    #[tokio::test]
+    async fn packet_session_migrates_posts_after_the_request_budget() {
+        let dialer = Arc::new(PacketDialer::new());
+        let pool = packet_pool(Arc::clone(&dialer), packet_config(1, 1, 1)).await;
+        let _stream = pool.open_stream(None).await.expect("packet stream");
+        let poster = dialer
+            .poster
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("packet poster");
+
+        poster.post("session", 0, b"a").await.expect("post 0");
+        assert_eq!(dialer.dials.load(Ordering::Relaxed), 1);
+        poster.post("session", 1, b"b").await.expect("post 1");
+        assert_eq!(dialer.dials.load(Ordering::Relaxed), 2);
+        assert_eq!(&*dialer.posts.lock().unwrap(), &[(1, 0), (2, 1)]);
+    }
+
+    #[tokio::test]
+    async fn packet_session_migrates_posts_after_the_age_limit() {
+        let dialer = Arc::new(PacketDialer::new());
+        let mut config = packet_config(1, 1, 0);
+        config.reuse.max_requests = None;
+        config.reuse.max_reusable = Some(XmuxRange::exact(1));
+        let pool = packet_pool(Arc::clone(&dialer), config).await;
+        let _stream = pool.open_stream(None).await.expect("packet stream");
+        let poster = dialer
+            .poster
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("packet poster");
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        poster.post("session", 0, b"a").await.expect("post 0");
+        assert_eq!(dialer.dials.load(Ordering::Relaxed), 2);
+        assert_eq!(&*dialer.posts.lock().unwrap(), &[(2, 0)]);
+    }
+
+    #[tokio::test]
+    async fn packet_session_falls_back_when_migration_capacity_is_zero() {
+        let dialer = Arc::new(PacketDialer::new());
+        let pool = packet_pool(Arc::clone(&dialer), packet_config(1, 0, 1)).await;
+        let _stream = pool.open_stream(None).await.expect("packet stream");
+        let poster = dialer
+            .poster
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("packet poster");
+
+        poster.post("session", 0, b"a").await.expect("post 0");
+        poster.post("session", 1, b"b").await.expect("post 1");
+        assert_eq!(dialer.dials.load(Ordering::Relaxed), 1);
+        assert_eq!(&*dialer.posts.lock().unwrap(), &[(1, 0), (1, 1)]);
     }
 
     #[tokio::test]

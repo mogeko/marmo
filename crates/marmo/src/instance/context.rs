@@ -14,7 +14,7 @@ use marmo_proto::trojan::PasswordHash;
 use marmo_proto::vless::Uuid;
 use marmo_proto::vmess::{CmdKey, Security as VmessCipher};
 use marmo_transport::grpc::GrpcOptions;
-use marmo_transport::h2::{H2ClientOptions, H2Mode, H2ServerOptions};
+use marmo_transport::h2::{DEFAULT_MAX_STREAMS, H2ClientOptions, H2Mode, H2ServerOptions};
 use marmo_transport::h3::{H3ClientOptions, H3ServerOptions};
 use marmo_transport::quic::{QuicClientOptions, QuicCongestion, QuicServerOptions};
 use marmo_transport::tls::{TlsClient, TlsClientOptions, TlsServer, TlsServerOptions};
@@ -379,7 +379,7 @@ impl InboundTlsConfig {
     pub(crate) fn quic_options<'a>(
         &'a self, congestion: QuicCongestion,
         brutal_rate: Option<Arc<std::sync::atomic::AtomicU64>>,
-        obfs: Option<marmo_transport::quic::ObfsOptions<'a>>,
+        obfs: Option<marmo_transport::quic::ObfsOptions<'a>>, max_streams: u32,
     ) -> QuicServerOptions<'a> {
         QuicServerOptions {
             certificate: &self.certificate,
@@ -396,6 +396,7 @@ impl InboundTlsConfig {
             congestion: Some(congestion),
             brutal_rate,
             obfs,
+            max_streams,
         }
     }
 }
@@ -621,7 +622,7 @@ impl OutboundTlsConfig {
     pub(crate) fn quic_options<'a>(
         &'a self, idle_timeout: Option<Duration>, congestion: QuicCongestion,
         brutal_rate: Option<Arc<std::sync::atomic::AtomicU64>>, keep_alive: Option<Duration>,
-        obfs: Option<marmo_transport::quic::ObfsOptions<'a>>,
+        obfs: Option<marmo_transport::quic::ObfsOptions<'a>>, max_streams: u32,
     ) -> QuicClientOptions<'a> {
         QuicClientOptions {
             server_name: &self.server_name,
@@ -635,6 +636,7 @@ impl OutboundTlsConfig {
             congestion: Some(congestion),
             brutal_rate,
             obfs,
+            max_streams,
         }
     }
 }
@@ -893,6 +895,7 @@ pub(super) fn server_transport(
                 Some(H2ServerOptions {
                     path: transport.path.clone(),
                     mode: H2Mode::Tunnel,
+                    max_streams: DEFAULT_MAX_STREAMS,
                     sessions: None,
                     packets: None,
                     auto: None,
@@ -914,6 +917,7 @@ pub(super) fn server_transport(
                 Some(H2ServerOptions {
                     path: transport.path.clone(),
                     mode: H2Mode::Grpc(options),
+                    max_streams: DEFAULT_MAX_STREAMS,
                     sessions: None,
                     packets: None,
                     auto: None,
@@ -952,6 +956,7 @@ pub(super) fn server_transport(
                 Some(H2ServerOptions {
                     path: options.path().to_owned(),
                     mode: H2Mode::Xhttp(options),
+                    max_streams: 128,
                     sessions,
                     packets,
                     auto,

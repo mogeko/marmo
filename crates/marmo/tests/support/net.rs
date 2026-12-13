@@ -48,6 +48,7 @@ pub async fn wait_for_quic(address: SocketAddr, alpn: &[String]) {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
                 keep_alive: None,
             },
         )

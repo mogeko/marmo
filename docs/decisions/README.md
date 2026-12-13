@@ -70,7 +70,7 @@ ADR-0017 onward.
 | [0044](0044-mux-config.md) | Mux and UDP configuration | Accepted (2026-12-06) | two-axis `mux` object; `xudp` becomes UDP carriage; no booleans; schema 3 |
 | [0045](0045-schema-versioning.md) | Schema revision policy | Accepted (2026-12-06) | single monotonic revision; 3 now; one accepted revision; freeze at the stability milestone |
 | [0046](0046-quic-pooling.md) | QUIC connection pooling | Accepted (2026-12-07) | four-connection pool; 64 sessions per connection; least-loaded; `mux.mode` for TUIC/Hysteria2 |
-| [0047](0047-xhttp-xmux.md) | XHTTP XMUX connection reuse | Accepted (2026-12-07) | Xray-compatible `transport.xmux`; reference defaults/ranges; bounded reuse policy on `SessionPool`; H2/H3 integration; packet-up migration is P3-19 |
+| [0047](0047-xhttp-xmux.md) | XHTTP XMUX connection reuse | Accepted (2026-12-07) | Xray-compatible `transport.xmux`; reference defaults/ranges; bounded reuse policy on `SessionPool`; H2/H3 integration; packet-up migration closed by ADR-0055 |
 | [0048](0048-tuic-multi-user.md) | TUIC v5 multi-user inbound | Accepted (2026-12-10) | bounded credential table (1024); schema 3; no user-management API |
 | [0049](0049-hysteria2-multi-user.md) | Hysteria2 multi-user authentication | Accepted (2026-12-11) | shared `users` array; ASCII case-insensitive IDs; 1024 entries; schema 3; no verifier storage |
 | [0050](0050-hysteria2-brutal-parity.md) | Hysteria2 Brutal pacing parity within `quinn` 0.11 | Accepted (2026-12-11) | ACK-delay-compensated 1×–2× BDP window; ackRate loss compensation; BBR fallback; CC-RX selection; no fork |
@@ -78,6 +78,7 @@ ADR-0017 onward.
 | [0052](0052-hysteria2-masquerade-provider.md) | Hysteria2 injected masquerade provider | Accepted (2026-12-12) | per-inbound provider; async H3; `Bytes`/`Reader` bodies; configurable stream caps; embedder-owned file/proxy and SSRF policy |
 | [0053](0053-grpc-multi-mode.md) | gRPC multi-mode framing (`TunMulti`) | Accepted (2026-12-13) | `MultiHunk` batch framing; both `/Tun` and `/TunMulti` accepted; `transport.multi_mode`; no new pool or stream IDs |
 | [0054](0054-xhttp-auto.md) | XHTTP `auto` mode and server dispatch | Accepted (2026-12-13) | Client `auto` = packet-up; server accepts all three modes; omitted `mode` = `auto`; schema 3 |
+| [0055](0055-xhttp-packet-migration.md) | XHTTP packet-up POST migration | Accepted (2026-12-13) | `PacketPoster` boundary; bounded migration pool; fallback to current connection; XHTTP H2/H3 stream budget 128; schema 3 |
 
 ADR-0001, 0003, 0007, 0010, 0013, and 0014 are superseded. ADR-0009 is
 superseded only in its license half; its clean-room protocol rule remains in

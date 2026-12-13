@@ -103,7 +103,7 @@ impl Instance {
             let quic = match &kind {
                 InboundKind::Tuic {
                     tls, congestion, ..
-                } => Some((tls, *congestion, None, None)),
+                } => Some((tls, *congestion, None, None, 64)),
                 InboundKind::Hysteria2 {
                     tls,
                     congestion,
@@ -115,22 +115,23 @@ impl Instance {
                     *congestion,
                     Some(Arc::clone(brutal_rate)),
                     obfs.as_ref().map(crate::config::Obfs::transport_options),
+                    64,
                 )),
                 InboundKind::Vless {
                     h3: Some(_), tls, ..
-                } => Some((tls, QuicCongestion::Cubic, None, None)),
+                } => Some((tls, QuicCongestion::Cubic, None, None, 128)),
                 InboundKind::Vmess {
                     h3: Some(_),
                     tls: Some(tls),
                     ..
-                } => Some((tls, QuicCongestion::Cubic, None, None)),
+                } => Some((tls, QuicCongestion::Cubic, None, None, 128)),
                 _ => None,
             };
-            if let Some((tls, congestion, brutal_rate, obfs)) = quic {
+            if let Some((tls, congestion, brutal_rate, obfs, max_streams)) = quic {
                 let endpoint = marmo_transport::quic::QuicServerEndpoint::bind(
                     spec.listen,
                     (limits.max_connections as usize).max(1),
-                    tls.quic_options(congestion, brutal_rate, obfs),
+                    tls.quic_options(congestion, brutal_rate, obfs, max_streams),
                 )
                 .map_err(|error| BindError::Inbound {
                     inbound: spec.tag.to_string(),

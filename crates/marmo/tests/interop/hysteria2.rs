@@ -349,6 +349,7 @@ async fn wait_for_quic(server: SocketAddr) {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
                 keep_alive: None,
             },
         )
@@ -386,6 +387,7 @@ async fn wait_for_quic_obfs(server: SocketAddr) {
                 obfs: Some(ObfsOptions::Salamander {
                     password: OBFS_PASSWORD.as_bytes(),
                 }),
+                max_streams: 64,
                 keep_alive: None,
             },
         )

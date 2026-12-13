@@ -83,6 +83,7 @@ impl QuicClientEndpoint {
             options.keep_alive,
             options.congestion,
             brutal.clone(),
+            options.max_streams,
         )?);
 
         let mut endpoint = build_client_endpoint(local, options.obfs)?;
@@ -195,6 +196,7 @@ impl QuicServerEndpoint {
                 None,
                 options.congestion,
                 brutal.clone(),
+                options.max_streams,
             )?)
             .max_incoming(MAX_QUIC_INCOMING)
             .incoming_buffer_size(INCOMING_BUFFER)

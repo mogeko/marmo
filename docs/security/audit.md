@@ -51,8 +51,13 @@ support matrix).
   per-session reorder bounds. XHTTP auto uses one bounded table per inbound
   (128 sessions total), claims one upload kind per session, parks a download
   until the first upload, and applies the same 30-second unpaired TTL and
-  packet reorder bounds. Request and response bodies remain streamed over H2
-  or the QUIC/H3 adapter.
+  packet reorder bounds. Packet-up POST migration keeps the GET on the original
+  connection, moves exhausted POSTs to a migration pool bounded by
+  `maxConnections + maxMigrations <= 32`, and falls back to the current
+  connection (soft request budget) only when no migration slot is available.
+  XHTTP H2/H3 stream budgets are 128 so 64 sessions can hold a GET and one
+  in-flight POST each. Request and response bodies remain streamed over H2 or
+  the QUIC/H3 adapter.
 - **Cancellation.** Every connection owns a child token; spawned tasks are
   owned by a `JoinSet`, a `TaskTracker`, or an explicitly held abort handle. A
   dropped handshake does not leave an authenticated session reachable. Process
@@ -68,14 +73,16 @@ support matrix).
   cap.
 - **XHTTP XMUX.** XMUX is client-side only. The XHTTP outbound caps physical
   connections at 16 and in-flight sessions at 256; per-connection retirement
-  uses bounded reuse, request, and age limits. H2 keepalive uses byte-level
+  uses bounded reuse, request, and age limits. Packet-up POST migration adds a
+  separate migration pool capped by the same XMUX policy; the fallback path
+  keeps the request budget soft. H2 keepalive uses byte-level
   read-idle activity and a 15-second PONG timeout that closes the connection;
   H3 keepalive uses periodic QUIC PINGs.
   The server does not consume XMUX fields: an inbound rejects them, and the
-  server's own connection and stream budgets remain authoritative. A
-  multi-request session may exceed `hMaxRequestTimes` by its own request
-  count; packet-up is the long-running case, and mid-session migration is
-  P3-19.
+  server's own connection and stream budgets remain authoritative. Packet-up
+  POSTs migrate to a bounded migration pool after `hMaxRequestTimes` or
+  `hMaxReusableSecs`; only the no-slot fallback can exceed the request budget
+  (ADR-0055).
 - **QUIC.** The adapter uses `quinn` 0.11 with default features disabled and
   `aws-lc-rs` only; `ring` is not enabled. TLS 1.3, certificate verification,
   client auth, and ALPN reuse the `rustls` path. ALPN is required and
@@ -203,7 +210,7 @@ support matrix).
 | QUIC | Review `quinn` on upgrades; keep default features off, `ring` out of the graph, ALPN verified, and every window/buffer/queue bounded. |
 | TUIC | Keep authentication constant-time and connection-gated; audit fragment/association bounds; document the authenticated full-cone direct exception; keep reference interop current. |
 | Hysteria2 | Review `h3`/`h3-quinn`, `quinn-proto`, and `blake2` on upgrades; keep HTTP/3 field/masquerade bounds, auth-gated relay, fragmentation bounds, Salamander PSK/MTU/buffer bounds, and reference interop current. |
-| XHTTP XMUX | Keep `transport.xmux` outbound-only, enforce the 16-connection and 256-session caps, and re-check Xray defaults and retirement behavior when the reference changes. Packet-up request-budget overshoot remains bounded per session and tracked as P3-19. |
+| XHTTP XMUX | Keep `transport.xmux` outbound-only, enforce the 16-connection and 256-session caps, and re-check Xray defaults and retirement behavior when the reference changes. Packet-up POST migration is bounded by `maxConnections + maxMigrations`; only the no-slot fallback keeps the request budget soft (ADR-0055). |
 | HTTP/1 | Keep the request/forward/CONNECT parser fuzzed and bounded as it evolves. |
 | Cancellation | Audit every `select!` branch and keep drop-mid-await tests for protocol state machines. |
 | Resource bounds | Re-check every queue, table, and cache on new features; no unbounded per-peer state. |

@@ -82,8 +82,8 @@ Everything else is future work (§19):
 | HTTP CONNECT outbound | — |
 | Shadowsocks 2022 TCP/UDP | — |
 | Trojan inbound/outbound (TLS, TCP/UDP, fallback) | — |
-| VLESS inbound/outbound (TCP/TLS/WS/H2/gRPC/XHTTP, TCP/UoT/XUDP, Mux.Cool) | packet-up POST migration (P3-19) |
-| VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2/gRPC/XHTTP) | packet-up POST migration (P3-19) |
+| VLESS inbound/outbound (TCP/TLS/WS/H2/gRPC/XHTTP, TCP/UoT/XUDP, Mux.Cool) | — |
+| VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2/gRPC/XHTTP) | — |
 | TLS 1.3 client/server, ALPN, mTLS | `http_head` probes, jitter, backoff |
 | QUIC endpoint, stream, and datagram adapters (`quinn`) | Salamander GSO/GRO batching (P3-20) |
 | TUIC v5 inbound/outbound over QUIC | — |
@@ -772,7 +772,12 @@ packet-up with one kind per session and a single bounded session table. XMUX is
 implemented for XHTTP outbounds under
 ADR-0047: `transport.xmux` follows Xray's field names, ranges, defaults, and
 keepalive, with hard connection and session caps. Packet-up POST migration is
-P3-19.
+implemented under ADR-0055: a POST whose connection has exhausted
+`hMaxRequestTimes` or `hMaxReusableSecs` moves to a bounded migration
+connection while the GET stays on the original connection. The total physical
+connection count is `maxConnections + maxMigrations <= 32`, and the XHTTP
+H2/H3 stream budget is 128 so the 64-session XMUX target can hold a GET and one
+in-flight POST per session.
 VMess implements
 the AEAD header only; legacy CFB is not planned. Its inbound terminates
 Mux.Cool for TCP and UDP sessions; the outbound uses direct UDP by default and
@@ -1073,7 +1078,9 @@ crate-private. `tower` compatibility is not promised.
 - XHTTP outbounds accept `transport.xmux`; missing or all-zero values follow
   Xray's defaults, and every explicit policy is capped at 16 physical
   connections and 256 in-flight sessions (ADR-0047). An inbound rejects the
-  field.
+  field. Packet-up POSTs migrate to a bounded migration connection when the
+  current connection exhausts `hMaxRequestTimes` or `hMaxReusableSecs`; the
+  total is capped at `maxConnections + maxMigrations` (ADR-0055).
 - gRPC outbounds accept `transport.multi_mode` (default `false`) to select
   `/TunMulti` and `MultiHunk`; inbounds accept both gRPC methods and ignore
   the field. `multi_mode` is rejected on every other transport and does not
@@ -1301,7 +1308,7 @@ The current release line is `0.0.4`. The dependency-ordered work list is in
 | Hysteria2 inbound credentials | 1024 per inbound; duplicate IDs rejected; IDs ASCII and case-insensitive (ADR-0049) |
 | TUIC full-cone direct replies | only authenticated associations; 128 associations and 128 destinations per association; routed outbounds keep source filtering |
 | TUIC/Hysteria2 stream ceiling | four-connection pool; 64 sessions per connection, least-loaded (ADR-0046) |
-| XHTTP XMUX unbounded growth | explicit 16-connection and 256-session caps; packet-up request-budget overshoot is bounded per session and tracked as P3-19 (ADR-0047) |
+| XHTTP XMUX unbounded growth | explicit 16-connection and 256-session caps; packet-up POSTs migrate to a bounded migration pool and the fallback path keeps the request budget soft (ADR-0047, ADR-0055) |
 | Hysteria2 HTTP/3 dependency and handoff | h3/h3-quinn adapter is isolated; a handoff test proves the QUIC connection survives auth |
 | Hysteria2 Brutal approximation | ACK-delay-compensated 1×–2× BDP window, ackRate loss compensation, and BBR fallback; `quinn`'s pacer shape remains approximate (ADR-0050) |
 | Hysteria2 Salamander obfuscation | obfuscation only, not encryption; PSK 4–1024 bytes; 1464/1472 MTU split; P3-10 single-segment; P3-20 bounded batching (ADR-0051) |
@@ -1324,7 +1331,7 @@ Open questions:
 
 ## 21. Decision index
 
-Current decisions are ADR-0017 through ADR-0054. Historical decisions from the
+Current decisions are ADR-0017 through ADR-0055. Historical decisions from the
 initial implementation are ADR-0001 through ADR-0016 and remain in
 [`docs/decisions/`](decisions/README.md); their bodies are unchanged.
 
@@ -1368,3 +1375,4 @@ initial implementation are ADR-0001 through ADR-0016 and remain in
 | [0052](decisions/0052-hysteria2-masquerade-provider.md) | Hysteria2 injected masquerade provider | Accepted |
 | [0053](decisions/0053-grpc-multi-mode.md) | gRPC multi-mode framing (`TunMulti`) | Accepted |
 | [0054](decisions/0054-xhttp-auto.md) | XHTTP `auto` mode and server dispatch | Accepted |
+| [0055](decisions/0055-xhttp-packet-migration.md) | XHTTP packet-up POST migration | Accepted |
