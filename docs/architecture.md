@@ -82,8 +82,8 @@ Everything else is future work (§19):
 | HTTP CONNECT outbound | — |
 | Shadowsocks 2022 TCP/UDP | — |
 | Trojan inbound/outbound (TLS, TCP/UDP, fallback) | — |
-| VLESS inbound/outbound (TCP/TLS/WS/H2/gRPC/XHTTP, TCP/UoT/XUDP, Mux.Cool) | gRPC multi-mode (P3-13), XHTTP `auto` (P3-18), packet-up POST migration (P3-19) |
-| VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2/gRPC/XHTTP) | gRPC multi-mode (P3-13), XHTTP `auto` (P3-18), packet-up POST migration (P3-19) |
+| VLESS inbound/outbound (TCP/TLS/WS/H2/gRPC/XHTTP, TCP/UoT/XUDP, Mux.Cool) | XHTTP `auto` (P3-18), packet-up POST migration (P3-19) |
+| VMess inbound/outbound (AEAD, TCP/UDP, Mux.Cool, TLS/WS/H2/gRPC/XHTTP) | XHTTP `auto` (P3-18), packet-up POST migration (P3-19) |
 | TLS 1.3 client/server, ALPN, mTLS | `http_head` probes, jitter, backoff |
 | QUIC endpoint, stream, and datagram adapters (`quinn`) | Salamander GSO/GRO batching (P3-20) |
 | TUIC v5 inbound/outbound over QUIC | — |
@@ -754,9 +754,11 @@ physical connections (ADR-0027, ADR-0044). The inbound serves every stream on
 one HTTP/2 connection under the shared session budget; the outbound `H2Pool`
 keeps up to four connections with 16 streams each and 64 streams in flight, so
 protocol mux can nest over pooled HTTP/2 streams when forced (ADR-0031). gRPC
-is in-tree framing over the same HTTP/2 manager,
-gun mode only (`POST /{serviceName}/Tun`, protobuf `Hunk` messages), under
-ADR-0038; `TunMulti` is P3-13. XHTTP `stream-one` is implemented over TLS + h2
+is in-tree framing over the same HTTP/2 manager under ADR-0038: gun mode uses
+`POST /{serviceName}/Tun` with protobuf `Hunk` messages, and `multi_mode` uses
+`POST /{serviceName}/TunMulti` with `MultiHunk` batches (ADR-0053). The inbound
+accepts both methods; `MultiHunk` batches buffers within one logical session
+and is not a second multiplexing layer. XHTTP `stream-one` is implemented over TLS + h2
 under ADR-0039 and over QUIC/H3 under ADR-0040. The H3 inbound is UDP-only; its
 outbound uses the `SessionPool` (three connections by default, or `xmux`).
 XHTTP `stream-up` is implemented over both H2 and H3 under ADR-0041: an upload POST
@@ -784,7 +786,7 @@ uses the same inbound stream budget and outbound HTTP/2 pool as VLESS
 | Cancellation, task tracking | `tokio-util` | `CancellationToken`, `TaskTracker` |
 | TLS 1.3 client/server, ALPN, mTLS | `rustls`, `tokio-rustls` | TLS 1.3 only; platform verifier |
 | HTTP/2 | `h2` | framing, HPACK, flow control, 1xx, trailers |
-| gRPC framing | `h2` | in-tree gRPC messages with `Hunk` payloads and trailers; no `tonic` (ADR-0038) |
+| gRPC framing | `h2` | in-tree gRPC messages with `Hunk`/`MultiHunk` payloads and trailers; no `tonic` (ADR-0038, ADR-0053) |
 | WebSocket | `ws-net` | RFC 6455, permessage-deflate, subprotocols |
 | HTTP/1.1 | `httparse` (+ `hyper` only if needed) | the inbound is minimal; no general server |
 | IDN | `idna` | RFC 3492/UTS-46 canonical form for domains and rules |
@@ -1066,6 +1068,10 @@ crate-private. `tower` compatibility is not promised.
   Xray's defaults, and every explicit policy is capped at 16 physical
   connections and 256 in-flight sessions (ADR-0047). An inbound rejects the
   field.
+- gRPC outbounds accept `transport.multi_mode` (default `false`) to select
+  `/TunMulti` and `MultiHunk`; inbounds accept both gRPC methods and ignore
+  the field. `multi_mode` is rejected on every other transport and does not
+  change `mux.mode`, pooling, or session admission (ADR-0053).
 - Global `limits` (`max_connections`, `handshake_timeout_s`,
   `idle_timeout_s`, `uplink_only_s`, `downlink_only_s`) are validated when the
   `Config` is built and exposed as `RuntimeLimits` with `Duration` values. UDP
@@ -1268,7 +1274,7 @@ The current release line is `0.0.4`. The dependency-ordered work list is in
 | Item | Enabled by |
 | --- | --- |
 | QUIC, TUIC, Hysteria2 | `quinn` |
-| gRPC transport | `h2` (in-tree framing, gun mode; P3-13 multi-mode) |
+| gRPC transport | `h2` (in-tree framing; gun and `MultiHunk` modes, ADR-0053) |
 | XHTTP transport | `h2`; `quinn` H3; XMUX (ADR-0047); auto (P3-18) |
 | Rule sets, GEOIP/GEOSITE | injected `DomainSet`/`IpSet` |
 | Process rules | injected `ProcessResolver` |
@@ -1296,7 +1302,7 @@ The current release line is `0.0.4`. The dependency-ordered work list is in
 | Hysteria2 Brutal endpoint-wide rate | one rate handle per QUIC endpoint (ADR-0046); an inbound shares the most recent positive client rate; per-connection server rates need a new transport API |
 | Hysteria2 masquerade fingerprinting | static string, injected file/proxy provider, or 404; embedder owns SSRF and file policy (ADR-0052) |
 | gRPC trailer and half-close mismatch | h2 loopback tests; missing `grpc-status` accepted; reference interop records the observed close behavior |
-| gRPC multi-mode gap | gun mode is the reference default; P3-13 adds `TunMulti` after the P3-5 baseline |
+| gRPC multi-mode framing | `MultiHunk` batches buffers inside one logical session; no stream IDs or second multiplexer; Xray 26.11.9 interop (ADR-0053) |
 | DNS dependency churn and MSRV | `hickory-resolver` 0.26.4 is pinned and feature-gated; ADR-0030 records the MSRV bump and review |
 | External audit | accepted risk for the 0.x line; revisit before a production-readiness claim or an embedder requirement |
 
@@ -1312,7 +1318,7 @@ Open questions:
 
 ## 21. Decision index
 
-Current decisions are ADR-0017 through ADR-0051. Historical decisions from the
+Current decisions are ADR-0017 through ADR-0053. Historical decisions from the
 initial implementation are ADR-0001 through ADR-0016 and remain in
 [`docs/decisions/`](decisions/README.md); their bodies are unchanged.
 
@@ -1353,3 +1359,5 @@ initial implementation are ADR-0001 through ADR-0016 and remain in
 | [0049](decisions/0049-hysteria2-multi-user.md) | Hysteria2 multi-user authentication | Accepted |
 | [0050](decisions/0050-hysteria2-brutal-parity.md) | Hysteria2 Brutal pacing parity within `quinn` 0.11 | Accepted |
 | [0051](decisions/0051-hysteria2-salamander.md) | Hysteria2 Salamander obfuscation | Accepted |
+| [0052](decisions/0052-hysteria2-masquerade-provider.md) | Hysteria2 injected masquerade provider | Accepted |
+| [0053](decisions/0053-grpc-multi-mode.md) | gRPC multi-mode framing (`TunMulti`) | Accepted |

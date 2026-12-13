@@ -629,6 +629,32 @@ fn parses_xmux_transport_into_typed_outbound() {
 }
 
 #[test]
+fn parses_grpc_multi_mode_into_typed_outbound() {
+    let config = Config::from_json(
+        r#"{
+          "outbounds": [{
+            "tag": "vl", "protocol": "vless", "server": "example.com:443",
+            "uuid": "00000000-0000-0000-0000-000000000001",
+            "tls": { "sni": "example.com", "alpn": ["h2"],
+                     "required_alpn": "h2" },
+            "transport": {
+              "network": "grpc", "service_name": "svc", "multi_mode": true
+            }
+          }]
+        }"#,
+    )
+    .expect("parse");
+    let Outbound::Vless {
+        transport: Some(transport),
+        ..
+    } = &config.outbounds()[0]
+    else {
+        panic!("expected VLESS transport");
+    };
+    assert!(transport.multi_mode);
+}
+
+#[test]
 fn resolves_xmux_defaults_and_bounds() {
     let defaults = XmuxPolicy::resolve(None);
     assert_eq!(defaults.sample_connections(), 3);

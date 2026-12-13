@@ -797,6 +797,14 @@ fn validates_grpc_transport() {
         }]}"#;
     assert!(parse(outbound).is_ok());
 
+    let multi = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com","alpn":["h2"],"required_alpn":"h2"},
+            "transport":{"network":"grpc","service_name":"svc","multi_mode":true}
+        }]}"#;
+    assert!(parse(multi).is_ok());
+
     let inbound = r#"{"inbounds":[{
             "tag":"vl","protocol":"vless","listen":"127.0.0.1:443",
             "uuid":"00000000-0000-0000-0000-000000000001",
@@ -835,6 +843,14 @@ fn validates_grpc_transport() {
             "transport":{"network":"h2","service_name":"svc"}
         }]}"#;
     assert_path(error(service_on_h2), "outbounds[0].transport.service_name");
+
+    let multi_on_h2 = r#"{"outbounds":[{
+            "tag":"vl","protocol":"vless","server":"example.com:443",
+            "uuid":"00000000-0000-0000-0000-000000000001",
+            "tls":{"sni":"example.com"},
+            "transport":{"network":"h2","multi_mode":true}
+        }]}"#;
+    assert_path(error(multi_on_h2), "outbounds[0].transport.multi_mode");
 
     let alpn_mismatch = r#"{"outbounds":[{
             "tag":"vl","protocol":"vless","server":"example.com:443",

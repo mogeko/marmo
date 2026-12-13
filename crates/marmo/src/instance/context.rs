@@ -891,10 +891,12 @@ pub(super) fn server_transport(
         Some(StreamNetwork::Grpc) => {
             let transport = transport.expect("grpc transport");
             let service = transport.service_name.as_deref().unwrap_or_default();
-            let options = GrpcOptions::new(service).map_err(|error| BuildError::InboundOption {
-                tag: tag.to_owned(),
-                reason: error.to_string(),
-            })?;
+            let options = GrpcOptions::new(service)
+                .map(|options| options.with_multi(transport.multi_mode))
+                .map_err(|error| BuildError::InboundOption {
+                    tag: tag.to_owned(),
+                    reason: error.to_string(),
+                })?;
             Ok((
                 None,
                 Some(H2ServerOptions {
@@ -983,8 +985,9 @@ pub(super) fn client_transport(
         )),
         StreamNetwork::Grpc => {
             let service = transport.service_name.as_deref().unwrap_or_default();
-            let options =
-                GrpcOptions::new(service).map_err(|error| BuildError::OutboundOption {
+            let options = GrpcOptions::new(service)
+                .map(|options| options.with_multi(transport.multi_mode))
+                .map_err(|error| BuildError::OutboundOption {
                     tag: tag.to_owned(),
                     reason: error.to_string(),
                 })?;

@@ -285,6 +285,34 @@ fn marmo_grpc_outbound(server: SocketAddr) -> String {
     )
 }
 
+fn xray_grpc_multi_client(socks_port: u16, server: SocketAddr) -> String {
+    xray_grpc_client(socks_port, server).replace(
+        r#""serviceName": "svc""#,
+        r#""serviceName": "svc", "multiMode": true"#,
+    )
+}
+
+fn marmo_grpc_multi_outbound(server: SocketAddr) -> String {
+    marmo_grpc_outbound(server).replace(
+        r#""service_name": "svc""#,
+        r#""service_name": "svc", "multi_mode": true"#,
+    )
+}
+
+fn marmo_grpc_multi_mux_outbound(server: SocketAddr) -> String {
+    format!(
+        r#"{{
+  "limits": {{ "handshake_timeout_s": 5, "idle_timeout_s": 10 }},
+  "inbounds": [{{ "tag": "socks", "protocol": "socks5", "listen": "127.0.0.1:0" }}],
+  "outbounds": [{{ "tag": "vl", "protocol": "vless", "server": "{server}",
+    "uuid": "{UUID}", "tls": {{ "insecure": true }},
+    "transport": {{ "network": "grpc", "service_name": "svc", "multi_mode": true }},
+    "mux": {{ "mode": "protocol" }} }}],
+  "route": {{ "final": "vl" }}
+}}"#
+    )
+}
+
 fn marmo_xhttp_inbound() -> String {
     format!(
         r#"{{
@@ -503,6 +531,69 @@ fn vless_grpc_outbound_interop_with_xray() {
         let xray = start_xray(&xray_vless_grpc_server(port), port).await;
         let server = SocketAddr::from(([127, 0, 0, 1], port));
         let instance = MarmoInstance::start(&marmo_grpc_outbound(server)).await;
+        let proxy = instance.address();
+        tcp_through_socks(proxy, tcp_echo).await;
+        instance.stop().await;
+        drop(xray);
+        tcp_task.shutdown().await;
+    });
+}
+
+#[test]
+#[ignore = "requires a local xray binary"]
+fn vless_grpc_multi_interop_with_xray_client() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (tcp_echo, tcp_task) = tcp_echo().await;
+        let instance = MarmoInstance::start(&marmo_grpc_inbound()).await;
+        let inbound = instance.address();
+        let socks_port = free_port();
+        let xray = start_xray(&xray_grpc_multi_client(socks_port, inbound), socks_port).await;
+        let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
+        tcp_through_socks(socks, tcp_echo).await;
+        instance.stop().await;
+        drop(xray);
+        tcp_task.shutdown().await;
+    });
+}
+
+#[test]
+#[ignore = "requires a local xray binary"]
+fn vless_grpc_multi_outbound_interop_with_xray() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (tcp_echo, tcp_task) = tcp_echo().await;
+        let port = free_port();
+        let xray = start_xray(&xray_vless_grpc_server(port), port).await;
+        let server = SocketAddr::from(([127, 0, 0, 1], port));
+        let instance = MarmoInstance::start(&marmo_grpc_multi_outbound(server)).await;
+        let proxy = instance.address();
+        tcp_through_socks(proxy, tcp_echo).await;
+        instance.stop().await;
+        drop(xray);
+        tcp_task.shutdown().await;
+    });
+}
+
+#[test]
+#[ignore = "requires a local xray binary"]
+fn vless_grpc_multi_mux_outbound_interop_with_xray() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (tcp_echo, tcp_task) = tcp_echo().await;
+        let port = free_port();
+        let xray = start_xray(&xray_vless_grpc_server(port), port).await;
+        let server = SocketAddr::from(([127, 0, 0, 1], port));
+        let instance = MarmoInstance::start(&marmo_grpc_multi_mux_outbound(server)).await;
         let proxy = instance.address();
         tcp_through_socks(proxy, tcp_echo).await;
         instance.stop().await;
@@ -895,6 +986,66 @@ fn vmess_marmo_outbound(server: SocketAddr) -> String {
   "route": {{ "final": "vm" }}
 }}"#
     )
+}
+
+fn xray_vmess_grpc_multi_client(socks_port: u16, server: SocketAddr) -> String {
+    xray_vmess_grpc_client(socks_port, server).replace(
+        r#""serviceName": "svc""#,
+        r#""serviceName": "svc", "multiMode": true"#,
+    )
+}
+
+fn vmess_marmo_grpc_multi_outbound(server: SocketAddr) -> String {
+    vmess_marmo_outbound(server).replace(
+        r#""service_name": "svc""#,
+        r#""service_name": "svc", "multi_mode": true"#,
+    )
+}
+
+#[test]
+#[ignore = "requires a local xray binary"]
+fn vmess_grpc_multi_interop_with_xray_client() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (tcp_echo, tcp_task) = tcp_echo().await;
+        let instance = MarmoInstance::start(&vmess_marmo_inbound()).await;
+        let inbound = instance.address();
+        let socks_port = free_port();
+        let xray = start_xray(
+            &xray_vmess_grpc_multi_client(socks_port, inbound),
+            socks_port,
+        )
+        .await;
+        let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
+        tcp_through_socks(socks, tcp_echo).await;
+        instance.stop().await;
+        drop(xray);
+        tcp_task.shutdown().await;
+    });
+}
+
+#[test]
+#[ignore = "requires a local xray binary"]
+fn vmess_grpc_multi_outbound_interop_with_xray() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (tcp_echo, tcp_task) = tcp_echo().await;
+        let port = free_port();
+        let xray = start_xray(&xray_vmess_grpc_server(port), port).await;
+        let server = SocketAddr::from(([127, 0, 0, 1], port));
+        let instance = MarmoInstance::start(&vmess_marmo_grpc_multi_outbound(server)).await;
+        let proxy = instance.address();
+        tcp_through_socks(proxy, tcp_echo).await;
+        instance.stop().await;
+        drop(xray);
+        tcp_task.shutdown().await;
+    });
 }
 
 #[test]

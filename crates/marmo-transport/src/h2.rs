@@ -30,7 +30,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::BoxStream;
-use crate::grpc::{self, GrpcError, GrpcOptions, GrpcRole, GrpcStream};
+use crate::grpc::{self, GrpcError, GrpcOptions, GrpcRole, GrpcStream, HunkMode};
 use crate::xhttp::{
     self, XhttpError, XhttpMode, XhttpOptions, XhttpPacketTable, XhttpSessionRole,
     XhttpSessionTable,
@@ -314,7 +314,7 @@ impl H2ClientConnection {
         {
             return self.open_stream_packet(xhttp, scheme).await;
         }
-        let (request, kind) = match &options.mode {
+        let (request, hunk_mode) = match &options.mode {
             H2Mode::Tunnel => {
                 let uri = format!("{scheme}://{}{}", options.host, options.path);
                 let request = Request::builder()
@@ -322,7 +322,7 @@ impl H2ClientConnection {
                     .uri(uri)
                     .body(())
                     .map_err(|error| H2Error::Request(error.to_string()))?;
-                (request, StreamKind::Tunnel)
+                (request, None)
             }
             H2Mode::Grpc(grpc) => {
                 if options.path != "/" {
@@ -338,7 +338,7 @@ impl H2ClientConnection {
                     .header(header::TE, "trailers")
                     .body(())
                     .map_err(|error| H2Error::Request(error.to_string()))?;
-                (request, StreamKind::Grpc)
+                (request, Some(grpc.mode()))
             }
             H2Mode::Xhttp(xhttp) => {
                 let padding = xhttp::padding()?;
@@ -351,7 +351,7 @@ impl H2ClientConnection {
                     .header(header::REFERER, referer)
                     .body(())
                     .map_err(|error| H2Error::Request(error.to_string()))?;
-                (request, StreamKind::Xhttp)
+                (request, None)
             }
         };
         self.count_request();
@@ -361,12 +361,12 @@ impl H2ClientConnection {
         let keepalive = KeepAlive::Client {
             _connection: Arc::clone(&self.inner),
         };
-        if kind == StreamKind::Grpc {
+        if let Some(mode) = hunk_mode {
             // gRPC servers send response headers lazily. Return the stream
             // now so the protocol can write its request; the first read
             // resolves and validates the response head.
             let inner = bridge(send, None, Some(response), keepalive, None, true);
-            return Ok(Box::new(GrpcStream::new(inner, GrpcRole::Client)));
+            return Ok(Box::new(GrpcStream::new(inner, GrpcRole::Client, mode)));
         }
         let response = response
             .await
@@ -1118,6 +1118,7 @@ struct RequestParts {
     send: SendStream<Bytes>,
     recv: RecvStream,
     kind: StreamKind,
+    grpc: Option<HunkMode>,
     session: Option<(String, XhttpSessionRole)>,
     packet: Option<PacketRequest>,
 }
@@ -1133,6 +1134,7 @@ fn accept_request(
 ) -> Result<RequestParts, H2Error> {
     let mut session = None;
     let mut packet = None;
+    let mut grpc_mode = None;
     let kind = match mode {
         H2Mode::Tunnel => {
             let valid = matches!(*request.method(), Method::POST | Method::PUT)
@@ -1153,12 +1155,18 @@ fn accept_request(
                 .get(header::CONTENT_TYPE)
                 .and_then(|value| value.to_str().ok())
                 .is_some_and(grpc::is_content_type);
-            let valid = *request.method() == Method::POST
-                && request.uri().path() == options.method_path()
-                && content_type;
-            if !valid {
+            let request_path = request.uri().path();
+            let mode = if request_path == options.method_path_for(HunkMode::Gun) {
+                HunkMode::Gun
+            } else if request_path == options.method_path_for(HunkMode::Multi) {
+                HunkMode::Multi
+            } else {
+                return reject(respond);
+            };
+            if *request.method() != Method::POST || !content_type {
                 return reject(respond);
             }
+            grpc_mode = Some(mode);
             StreamKind::Grpc
         }
         H2Mode::Xhttp(options) if options.mode() == XhttpMode::PacketUp => {
@@ -1213,6 +1221,7 @@ fn accept_request(
         send,
         recv,
         kind,
+        grpc: grpc_mode,
         session,
         packet,
     })
@@ -1228,8 +1237,9 @@ fn reject(respond: &mut h2::server::SendResponse<Bytes>) -> Result<RequestParts,
 }
 
 fn finish_stream(parts: RequestParts, keepalive: KeepAlive) -> BoxStream {
-    let grpc = parts.kind == StreamKind::Grpc;
-    let trailers = grpc.then(grpc::server_trailers);
+    let is_grpc = parts.kind == StreamKind::Grpc;
+    let grpc_mode = parts.grpc;
+    let trailers = is_grpc.then(grpc::server_trailers);
     let stream = bridge(
         parts.send,
         Some(parts.recv),
@@ -1238,8 +1248,8 @@ fn finish_stream(parts: RequestParts, keepalive: KeepAlive) -> BoxStream {
         trailers,
         false,
     );
-    if grpc {
-        Box::new(GrpcStream::new(stream, GrpcRole::Server))
+    if let Some(mode) = grpc_mode {
+        Box::new(GrpcStream::new(stream, GrpcRole::Server, mode))
     } else {
         stream
     }
@@ -1296,6 +1306,16 @@ mod tests {
             path: "/".into(),
             tls: false,
             mode: H2Mode::Grpc(GrpcOptions::new(service).expect("service")),
+            keep_alive: None,
+        })
+    }
+
+    fn grpc_multi_client(service: &str) -> H2Client {
+        H2Client::new(H2ClientOptions {
+            host: "localhost".into(),
+            path: "/".into(),
+            tls: false,
+            mode: H2Mode::Grpc(GrpcOptions::new(service).expect("service").with_multi(true)),
             keep_alive: None,
         })
     }
@@ -1432,6 +1452,32 @@ mod tests {
         });
 
         let mut stream = grpc_client("svc")
+            .connect(Box::new(client_io))
+            .await
+            .expect("connect");
+        stream.write_all(b"ping").await.expect("write");
+        let mut buffer = [0_u8; 4];
+        stream.read_exact(&mut buffer).await.expect("read");
+        assert_eq!(&buffer, b"ping");
+        stream.shutdown().await.expect("shutdown");
+        task.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn echoes_over_grpc_multi() {
+        let (client_io, server_io) = duplex(1024 * 1024);
+        let task = tokio::spawn(async move {
+            let mut stream = grpc_server("svc")
+                .accept(Box::new(server_io))
+                .await
+                .expect("accept");
+            let mut request = vec![0_u8; 4];
+            stream.read_exact(&mut request).await.expect("read");
+            stream.write_all(&request).await.expect("write");
+            stream.shutdown().await.expect("shutdown");
+        });
+
+        let mut stream = grpc_multi_client("svc")
             .connect(Box::new(client_io))
             .await
             .expect("connect");

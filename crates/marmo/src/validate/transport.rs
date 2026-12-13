@@ -15,6 +15,9 @@ pub(super) fn validate_transport_shape(
     if transport.xmux.is_some() && transport.network != StreamNetwork::Xhttp {
         return Err(fail(format!("{base}.xmux"), "only applies to xhttp"));
     }
+    if transport.multi_mode && transport.network != StreamNetwork::Grpc {
+        return Err(fail(format!("{base}.multi_mode"), "only applies to grpc"));
+    }
     match transport.network {
         StreamNetwork::Tcp => {
             if transport.mode.is_some()
@@ -66,6 +69,7 @@ pub(super) fn validate_transport_shape(
                     }
                     let service = transport.service_name.as_deref().unwrap_or_default();
                     marmo_transport::grpc::GrpcOptions::new(service)
+                        .map(|options| options.with_multi(transport.multi_mode))
                         .map(|_| ())
                         .map_err(|error| fail(format!("{base}.service_name"), error.to_string()))?;
                 }

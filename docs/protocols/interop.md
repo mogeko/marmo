@@ -290,13 +290,18 @@ mandatory and even the reference is only 58% of plain.
 ## gRPC
 
 Checked 2026-12-02 against Xray 26.11.9 on macOS arm64, using the fixture ECDSA
-certificate over loopback and `serviceName: "svc"`:
+certificate over loopback and `serviceName: "svc"`. Multi-mode was checked
+again on 2026-12-13 with the same binary:
 
 - Xray VLESS gRPC client -> marmo VLESS inbound: TCP relay passed.
 - marmo VLESS gRPC outbound -> Xray server: TCP relay passed.
 - Xray VMess gRPC client -> marmo VMess inbound: TCP relay passed.
 - marmo VMess gRPC outbound -> Xray server: TCP relay passed.
-- Gun mode only. `multiMode`/`TunMulti` was not exercised; it is P3-13.
+- Gun mode uses `/Tun` + `Hunk`; `multi_mode` uses `/TunMulti` +
+  `MultiHunk`. Xray multi-mode clients and servers passed in both directions
+  for VLESS and VMess, including a Mux.Cool carrier over the multi stream
+  (ADR-0053). `MultiHunk` batches several 8 KiB entries per gRPC message; it
+  does not add stream IDs or connection multiplexing.
 - Xray 26.11.9 logs the gRPC transport as deprecated, but it remains the
   available reference for this wire format.
 - The tests are ignored by default:
@@ -414,7 +419,7 @@ The shared codec is documented in [`vless.md`](vless.md) and
 - TUN is out of scope for this record. XHTTP `auto` is P3-18 and is not
   covered. XMUX is covered above; packet-up mid-session POST migration is
   P3-19 and is not covered.
-- gRPC reference interop covers gun mode only; `TunMulti` is P3-13.
+- gRPC reference interop covers gun and multi mode for VLESS and VMess.
 - SOCKS5 half-close through reference clients is not a reliable interop
   signal; reference-to-reference control also loses the reply after a client
   FIN. The loopback suite covers the marmo half-close contract.

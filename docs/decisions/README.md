@@ -61,7 +61,7 @@ ADR-0017 onward.
 | [0035](0035-quic-endpoint-boundary.md) | QUIC endpoint boundary and `quinn` adapter | Accepted (2026-11-29) | root endpoint + fixed bounds; no config change in P3-2 |
 | [0036](0036-tuic-v5.md) | TUIC v5 inbound and outbound | Accepted (2026-11-29) | v5 only; UDP-only listener; native/quic UDP; full-cone direct |
 | [0037](0037-hysteria2.md) | Hysteria2 inbound and outbound | Accepted (2026-12-01) | HTTP/3 auth; TCP/UDP; static string masquerade; Brutal approximation; P3-9..P3-12 follow-ups |
-| [0038](0038-grpc-transport.md) | gRPC transport over HTTP/2 | Accepted (2026-12-02) | in-tree framing; gun mode; TLS + h2; P3-13 TunMulti follow-up |
+| [0038](0038-grpc-transport.md) | gRPC transport over HTTP/2 | Accepted (2026-12-02) | in-tree framing; gun mode; TLS + h2; P3-13 TunMulti follow-up (closed by ADR-0053) |
 | [0039](0039-xhttp-stream-one.md) | XHTTP stream-one transport over HTTP/2 | Accepted (2026-12-03); amended (2026-12-06) | H2 stream-one; TLS + h2; padding; P3-14 h3, P3-15 stream-up, P3-16 packet-up follow-ups |
 | [0040](0040-xhttp-h3.md) | XHTTP stream-one over HTTP/3 | Accepted (2026-12-03) | H3 stream-one; exact `h3` ALPN; UDP-only inbound; single outbound connection; P3-17 XMUX follow-up |
 | [0041](0041-xhttp-stream-up.md) | XHTTP stream-up over HTTP/2 and HTTP/3 | Accepted (2026-12-06) | Two requests per session; path session ID; bounded session table; keep-alive; P3-16 reuses the model |
@@ -76,6 +76,7 @@ ADR-0017 onward.
 | [0050](0050-hysteria2-brutal-parity.md) | Hysteria2 Brutal pacing parity within `quinn` 0.11 | Accepted (2026-12-11) | ACK-delay-compensated 1×–2× BDP window; ackRate loss compensation; BBR fallback; CC-RX selection; no fork |
 | [0051](0051-hysteria2-salamander.md) | Hysteria2 Salamander obfuscation | Accepted (2026-12-11) | flat `obfs`; `AsyncUdpSocket` wrapper; 1464/1472 MTU; single-segment P3-10; P3-20 bounded GSO/GRO batching closed |
 | [0052](0052-hysteria2-masquerade-provider.md) | Hysteria2 injected masquerade provider | Accepted (2026-12-12) | per-inbound provider; async H3; `Bytes`/`Reader` bodies; configurable stream caps; embedder-owned file/proxy and SSRF policy |
+| [0053](0053-grpc-multi-mode.md) | gRPC multi-mode framing (`TunMulti`) | Accepted (2026-12-13) | `MultiHunk` batch framing; both `/Tun` and `/TunMulti` accepted; `transport.multi_mode`; no new pool or stream IDs |
 
 ADR-0001, 0003, 0007, 0010, 0013, and 0014 are superseded. ADR-0009 is
 superseded only in its license half; its clean-room protocol rule remains in
