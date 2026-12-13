@@ -904,14 +904,19 @@ impl H3Server {
                                     }
                                 }
                             }
-                            let _ = stream.finish().await;
                             if failed {
+                                let _ = stream.finish().await;
                                 if sender.send(Err(H3Error::Protocol)).await.is_err() {
                                     break;
                                 }
                                 continue;
                             }
-                            match autos.insert_packet(&session, sequence, data) {
+                            let result = autos.insert_packet(&session, sequence, data);
+                            // End the POST response only after the body is
+                            // accepted, so the client cannot outpace the
+                            // download writer with another POST.
+                            let _ = stream.finish().await;
+                            match result {
                                 Ok(Some(stream)) => {
                                     if sender.send(Ok(stream)).await.is_err() {
                                         break;
@@ -965,9 +970,15 @@ impl H3Server {
                                     }
                                 }
                             }
+                            let result = if failed {
+                                Err(())
+                            } else {
+                                packets
+                                    .insert_upload(&session, sequence, data)
+                                    .map_err(|_| ())
+                            };
                             let _ = stream.finish().await;
-                            if (failed || packets.insert_upload(&session, sequence, data).is_err())
-                                && sender.send(Err(H3Error::Protocol)).await.is_err()
+                            if result.is_err() && sender.send(Err(H3Error::Protocol)).await.is_err()
                             {
                                 break;
                             }

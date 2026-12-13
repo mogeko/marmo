@@ -892,14 +892,21 @@ async fn drive_server(
                             let autos = Arc::clone(&autos);
                             let streams = streams.clone();
                             tokio::spawn(async move {
-                                let data = match read_packet_body(stream).await {
+                                let (mut stream, data) = read_packet_body(stream).await;
+                                let data = match data {
                                     Ok(data) => data,
                                     Err(()) => {
+                                        let _ = stream.shutdown().await;
                                         let _ = streams.send(Err(H2Error::Protocol)).await;
                                         return;
                                     }
                                 };
-                                match autos.insert_packet(&session, sequence, data) {
+                                let result = autos.insert_packet(&session, sequence, data);
+                                // End the POST response only after the body is
+                                // accepted, so the client cannot outpace the
+                                // download writer with another POST.
+                                let _ = stream.shutdown().await;
+                                match result {
                                     Ok(Some(stream)) => {
                                         let _ = streams.send(Ok(stream)).await;
                                     }
@@ -932,14 +939,13 @@ async fn drive_server(
                             let packets = Arc::clone(&packets);
                             let streams = streams.clone();
                             tokio::spawn(async move {
-                                let data = match read_packet_body(stream).await {
-                                    Ok(data) => data,
-                                    Err(()) => {
-                                        let _ = streams.send(Err(H2Error::Protocol)).await;
-                                        return;
-                                    }
+                                let (mut stream, data) = read_packet_body(stream).await;
+                                let result = match data {
+                                    Ok(data) => packets.insert_upload(&session, sequence, data),
+                                    Err(()) => Err(xhttp::XhttpError::InvalidRequest),
                                 };
-                                if packets.insert_upload(&session, sequence, data).is_err() {
+                                let _ = stream.shutdown().await;
+                                if result.is_err() {
                                     let _ = streams.send(Err(H2Error::Protocol)).await;
                                 }
                             });
@@ -972,7 +978,7 @@ async fn drive_server(
     }
 }
 
-async fn read_packet_body(mut stream: BoxStream) -> Result<Vec<u8>, ()> {
+async fn read_packet_body(mut stream: BoxStream) -> (BoxStream, Result<Vec<u8>, ()>) {
     let mut data = Vec::new();
     let mut buffer = [0_u8; 16 * 1024];
     loop {
@@ -980,15 +986,14 @@ async fn read_packet_body(mut stream: BoxStream) -> Result<Vec<u8>, ()> {
             Ok(0) => break,
             Ok(length) => {
                 if data.len() + length > xhttp::MAX_POST_BYTES {
-                    return Err(());
+                    return (stream, Err(()));
                 }
                 data.extend_from_slice(&buffer[..length]);
             }
-            Err(_) => return Err(()),
+            Err(_) => return (stream, Err(())),
         }
     }
-    let _ = stream.shutdown().await;
-    Ok(data)
+    (stream, Ok(data))
 }
 
 /// Why the HTTP/2 transport failed.
