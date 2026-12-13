@@ -236,6 +236,25 @@ impl AsyncWrite for ActivityStream {
     }
 }
 
+struct LocalPacketPoster {
+    connection: H2ClientConnection,
+    xhttp: XhttpOptions,
+    scheme: String,
+}
+
+impl xhttp::PacketPoster for LocalPacketPoster {
+    fn post<'a>(
+        &'a self, session_path: &'a str, sequence: u64, data: &'a [u8],
+    ) -> crate::BoxFuture<'a, std::io::Result<()>> {
+        Box::pin(async move {
+            self.connection
+                .send_packet_post(&self.xhttp, &self.scheme, session_path, sequence, data)
+                .await
+                .map_err(std::io::Error::other)
+        })
+    }
+}
+
 struct ClientInner {
     options: H2ClientOptions,
     sender: h2::client::SendRequest<Bytes>,
@@ -464,6 +483,38 @@ impl H2ClientConnection {
     async fn open_stream_packet(
         &self, xhttp: &XhttpOptions, scheme: &str,
     ) -> Result<BoxStream, H2Error> {
+        let poster = Arc::new(LocalPacketPoster {
+            connection: self.clone(),
+            xhttp: xhttp.clone(),
+            scheme: scheme.to_owned(),
+        });
+        self.open_packet_with(xhttp, scheme, poster).await
+    }
+
+    /// Opens a packet-up GET and sends each POST through `poster`.
+    ///
+    /// The caller selects the physical connection for every POST. The GET
+    /// always stays on this connection.
+    pub async fn open_packet(
+        &self, poster: Arc<dyn xhttp::PacketPoster>,
+    ) -> Result<BoxStream, H2Error> {
+        let options = &self.inner.options;
+        validate_options(options)?;
+        let scheme = if options.tls { "https" } else { "http" };
+        let xhttp = match &options.mode {
+            H2Mode::Xhttp(xhttp) if xhttp.client_mode() == XhttpMode::PacketUp => xhttp,
+            _ => {
+                return Err(H2Error::Request(
+                    "packet uploader requires packet-up XHTTP".into(),
+                ));
+            }
+        };
+        self.open_packet_with(xhttp, scheme, poster).await
+    }
+
+    async fn open_packet_with(
+        &self, xhttp: &XhttpOptions, scheme: &str, poster: Arc<dyn xhttp::PacketPoster>,
+    ) -> Result<BoxStream, H2Error> {
         let session = xhttp::generate_session_id()?;
         let path = xhttp.session_path(&session);
         let padding = xhttp::padding()?;
@@ -502,9 +553,6 @@ impl H2ClientConnection {
             false,
         );
         let (local_read, local_write) = tokio::io::duplex(16 * 1024);
-        let connection = self.clone();
-        let xhttp = xhttp.clone();
-        let scheme = scheme.to_owned();
         let task = tokio::spawn(async move {
             let mut local_read = local_read;
             let mut buffer = vec![0_u8; xhttp::MAX_POST_BYTES];
@@ -513,8 +561,8 @@ impl H2ClientConnection {
                 if length == 0 {
                     break;
                 }
-                if connection
-                    .send_packet_post(&xhttp, &scheme, &path, sequence, &buffer[..length])
+                if poster
+                    .post(&path, sequence, &buffer[..length])
                     .await
                     .is_err()
                 {
@@ -526,7 +574,8 @@ impl H2ClientConnection {
         Ok(xhttp::packet_client(download, local_write, task))
     }
 
-    async fn send_packet_post(
+    /// Sends one packet-up POST on this connection.
+    pub async fn send_packet_post(
         &self, xhttp: &XhttpOptions, scheme: &str, session_path: &str, sequence: u64, data: &[u8],
     ) -> Result<(), H2Error> {
         let path = format!("{session_path}/{sequence}");

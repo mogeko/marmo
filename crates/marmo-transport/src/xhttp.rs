@@ -7,6 +7,7 @@
 //! fixed response headers; transport adapters own request lifecycles.
 
 use std::collections::{BTreeMap, HashMap};
+use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -19,7 +20,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, Rea
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::BoxStream;
+use crate::{BoxFuture, BoxStream};
 
 /// Smallest response padding generated.
 pub const MIN_PADDING: usize = 100;
@@ -49,6 +50,18 @@ pub const PADDING_KEY: &str = "x_padding";
 pub const CONTENT_TYPE: &str = "application/grpc";
 /// Downstream response content type.
 pub const RESPONSE_CONTENT_TYPE: &str = "text/event-stream";
+
+/// Sends one packet-up POST on a selected physical connection.
+///
+/// The transport adapter owns the GET and the upload loop; the caller owns
+/// physical-connection selection. A poster is called sequentially, one POST at
+/// a time, with the session path and sequence produced by the adapter.
+pub trait PacketPoster: Send + Sync {
+    /// Sends one bounded POST body and waits for the response to finish.
+    fn post<'a>(
+        &'a self, session_path: &'a str, sequence: u64, data: &'a [u8],
+    ) -> BoxFuture<'a, io::Result<()>>;
+}
 
 /// XHTTP stream shape.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

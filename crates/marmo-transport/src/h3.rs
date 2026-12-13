@@ -375,6 +375,23 @@ pub struct H3ClientConnection {
     inner: Arc<ClientInner>,
 }
 
+struct LocalPacketPoster {
+    connection: H3ClientConnection,
+}
+
+impl xhttp::PacketPoster for LocalPacketPoster {
+    fn post<'a>(
+        &'a self, session_path: &'a str, sequence: u64, data: &'a [u8],
+    ) -> crate::BoxFuture<'a, std::io::Result<()>> {
+        Box::pin(async move {
+            self.connection
+                .send_packet_post(session_path, sequence, data)
+                .await
+                .map_err(std::io::Error::other)
+        })
+    }
+}
+
 struct ClientInner {
     options: H3ClientOptions,
     sender: Mutex<h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>>,
@@ -471,6 +488,31 @@ impl H3ClientConnection {
     }
 
     async fn open_stream_packet(&self) -> Result<BoxStream, H3Error> {
+        let poster = Arc::new(LocalPacketPoster {
+            connection: self.clone(),
+        });
+        self.open_packet_with(poster).await
+    }
+
+    /// Opens a packet-up GET and sends each POST through `poster`.
+    ///
+    /// The caller selects the physical connection for every POST. The GET
+    /// always stays on this connection.
+    pub async fn open_packet(
+        &self, poster: Arc<dyn xhttp::PacketPoster>,
+    ) -> Result<BoxStream, H3Error> {
+        let options = &self.inner.options;
+        if options.xhttp.client_mode() != XhttpMode::PacketUp {
+            return Err(H3Error::Request(
+                "packet uploader requires packet-up XHTTP".into(),
+            ));
+        }
+        self.open_packet_with(poster).await
+    }
+
+    async fn open_packet_with(
+        &self, poster: Arc<dyn xhttp::PacketPoster>,
+    ) -> Result<BoxStream, H3Error> {
         let options = &self.inner.options;
         let session = xhttp::generate_session_id()?;
         let path = options.xhttp.session_path(&session);
@@ -486,7 +528,6 @@ impl H3ClientConnection {
             .map_err(|error| H3Error::Request(error.to_string()))?;
         let download = self.open_request(request).await?;
         let (local_read, local_write) = tokio::io::duplex(16 * 1024);
-        let connection = self.clone();
         let task = tokio::spawn(async move {
             let mut local_read = local_read;
             let mut buffer = vec![0_u8; xhttp::MAX_POST_BYTES];
@@ -495,8 +536,8 @@ impl H3ClientConnection {
                 if length == 0 {
                     break;
                 }
-                if connection
-                    .send_packet_post(&path, sequence, &buffer[..length])
+                if poster
+                    .post(&path, sequence, &buffer[..length])
                     .await
                     .is_err()
                 {
@@ -508,7 +549,8 @@ impl H3ClientConnection {
         Ok(xhttp::packet_client(download, local_write, task))
     }
 
-    async fn send_packet_post(
+    /// Sends one packet-up POST on this connection.
+    pub async fn send_packet_post(
         &self, session_path: &str, sequence: u64, data: &[u8],
     ) -> Result<(), H3Error> {
         let path = format!("{session_path}/{sequence}");
