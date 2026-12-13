@@ -187,7 +187,27 @@ struct Slot<C> {
     max_age: Option<Duration>,
     max_requests: Option<u32>,
     migration: bool,
+    posts: AtomicU32,
     _connection_permit: OwnedSemaphorePermit,
+}
+
+struct PostGuard<C> {
+    slot: Arc<Slot<C>>,
+}
+
+impl<C> PostGuard<C> {
+    fn new(slot: &Arc<Slot<C>>) -> Self {
+        slot.posts.fetch_add(1, Ordering::AcqRel);
+        Self {
+            slot: Arc::clone(slot),
+        }
+    }
+}
+
+impl<C> Drop for PostGuard<C> {
+    fn drop(&mut self) {
+        self.slot.posts.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 struct PacketSession<C> {
@@ -208,6 +228,7 @@ impl<C: SessionConnection> PacketPoster for PacketSession<C> {
                 Arc::clone(&guard)
             };
             if self.pool.request_ready(&current) {
+                let _guard = PostGuard::new(&current);
                 return current
                     .connection
                     .send_packet_post(session_path, sequence, data)
@@ -218,11 +239,13 @@ impl<C: SessionConnection> PacketPoster for PacketSession<C> {
                     .current
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::clone(&slot);
+                let _guard = PostGuard::new(&slot);
                 return slot
                     .connection
                     .send_packet_post(session_path, sequence, data)
                     .await;
             }
+            let _guard = PostGuard::new(&current);
             current
                 .connection
                 .send_packet_post(session_path, sequence, data)
@@ -483,6 +506,7 @@ impl<C: SessionConnection> SessionPool<C> {
             max_age: limits.max_age,
             max_requests: limits.max_requests,
             migration,
+            posts: AtomicU32::new(0),
             _connection_permit: permit,
         });
         self.slots
@@ -669,8 +693,9 @@ impl<C: SessionConnection> SessionPool<C> {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             slots.retain(|slot| {
                 let dead = slot.closed.load(Ordering::Acquire) || slot.connection.is_closed();
-                let idle =
-                    slot.streams.available_permits() == self.config.max_streams_per_connection;
+                let idle = slot.streams.available_permits()
+                    == self.config.max_streams_per_connection
+                    && slot.posts.load(Ordering::Acquire) == 0;
                 let retire = dead || (idle && self.exhausted(slot));
                 if retire {
                     slot.closed.store(true, Ordering::Release);
