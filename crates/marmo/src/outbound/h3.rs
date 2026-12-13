@@ -36,12 +36,13 @@ const DEFAULT_STREAMS: usize = 64;
 pub(crate) type H3Pool = SessionPool<H3Connection>;
 
 /// H3 pool bounds, optionally overridden by XMUX.
-pub(crate) fn pool_config(xmux: Option<XmuxPolicy>) -> SessionPoolConfig {
+pub(crate) fn pool_config(xmux: Option<XmuxPolicy>, packet: bool) -> SessionPoolConfig {
     let Some(policy) = xmux else {
         return SessionPoolConfig {
             max_connections: DEFAULT_CONNECTIONS,
             max_streams_per_connection: DEFAULT_STREAMS,
             max_in_flight: DEFAULT_CONNECTIONS * DEFAULT_STREAMS,
+            max_migrations: 0,
             backpressure: Backpressure::Wait,
             selection: Selection::LeastLoaded,
             reuse: ReusePolicy::default(),
@@ -67,6 +68,7 @@ pub(crate) fn pool_config(xmux: Option<XmuxPolicy>) -> SessionPoolConfig {
         max_connections,
         max_streams_per_connection: max_streams,
         max_in_flight: (max_connections * max_streams).min(MAX_XMUX_IN_FLIGHT),
+        max_migrations: if packet { max_connections.min(16) } else { 0 },
         backpressure: Backpressure::Wait,
         selection: Selection::Random,
         reuse: ReusePolicy {
@@ -82,6 +84,7 @@ pub(crate) fn pool_config(xmux: Option<XmuxPolicy>) -> SessionPoolConfig {
 pub(crate) struct H3Connection {
     inner: H3ClientConnection,
     metrics: Arc<Metrics>,
+    packet: bool,
 }
 
 impl Drop for H3Connection {
@@ -115,6 +118,32 @@ impl SessionConnection for H3Connection {
     fn requests(&self) -> u32 {
         self.inner.requests()
     }
+
+    fn is_packet(&self) -> bool {
+        self.packet
+    }
+
+    fn open_packet<'a>(
+        &'a self, poster: Arc<dyn marmo_transport::xhttp::PacketPoster>,
+    ) -> BoxFuture<'a, io::Result<marmo_transport::BoxStream>> {
+        Box::pin(async move {
+            self.inner
+                .open_packet(poster)
+                .await
+                .map_err(|error| io::Error::other(error.to_string()))
+        })
+    }
+
+    fn send_packet_post<'a>(
+        &'a self, session_path: &'a str, sequence: u64, data: &'a [u8],
+    ) -> BoxFuture<'a, io::Result<()>> {
+        Box::pin(async move {
+            self.inner
+                .send_packet_post(session_path, sequence, data)
+                .await
+                .map_err(|error| io::Error::other(error.to_string()))
+        })
+    }
 }
 
 /// Dials QUIC and performs the H3 handshake for one pool slot.
@@ -147,6 +176,7 @@ impl SessionDialer<H3Connection> for H3Dialer {
             Ok(H3Connection {
                 inner: connection,
                 metrics: Arc::clone(&self.metrics),
+                packet: self.options.is_packet_up(),
             })
         })
     }
@@ -182,23 +212,23 @@ impl H3Transport {
             xmux,
             metrics,
         } = config;
+        let packet = options.is_packet_up();
         let keep_alive = xmux.and_then(XmuxPolicy::h3_keep_alive);
-        let config = pool_config(xmux);
-        let quic = tls.quic_options(None, QuicCongestion::Cubic, None, keep_alive, None);
-        let endpoint = QuicClientEndpoint::bind_with_limit(
-            SocketAddr::from(([0, 0, 0, 0], 0)),
-            quic,
-            config.max_connections,
-        )
-        .or_else(|_| {
-            let quic = tls.quic_options(None, QuicCongestion::Cubic, None, keep_alive, None);
-            QuicClientEndpoint::bind_with_limit(
-                SocketAddr::from(([0_u16; 8], 0)),
-                quic,
-                config.max_connections,
-            )
-        })
-        .map_err(|error| io::Error::other(error.to_string()))?;
+        let config = pool_config(xmux, packet);
+        let limit = config.max_connections + config.max_migrations;
+        let quic = tls.quic_options(None, QuicCongestion::Cubic, None, keep_alive, None, 128);
+        let endpoint =
+            QuicClientEndpoint::bind_with_limit(SocketAddr::from(([0, 0, 0, 0], 0)), quic, limit)
+                .or_else(|_| {
+                    let quic =
+                        tls.quic_options(None, QuicCongestion::Cubic, None, keep_alive, None, 128);
+                    QuicClientEndpoint::bind_with_limit(
+                        SocketAddr::from(([0_u16; 8], 0)),
+                        quic,
+                        limit,
+                    )
+                })
+                .map_err(|error| io::Error::other(error.to_string()))?;
         let pool_dialer = Arc::new(H3Dialer {
             endpoint: endpoint.clone(),
             server,
@@ -206,7 +236,12 @@ impl H3Transport {
             dialer,
             metrics,
         });
-        let pool = H3Pool::new(runtime, token.child_token(), pool_dialer, pool_config(xmux));
+        let pool = H3Pool::new(
+            runtime,
+            token.child_token(),
+            pool_dialer,
+            pool_config(xmux, packet),
+        );
         Ok(Arc::new(Self {
             pool,
             endpoint,

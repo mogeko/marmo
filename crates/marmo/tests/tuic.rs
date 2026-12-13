@@ -195,6 +195,7 @@ async fn quic_client(server: SocketAddr) -> (QuicClientEndpoint, QuicConnection)
             congestion: None,
             brutal_rate: None,
             obfs: None,
+            max_streams: 64,
             keep_alive: None,
         },
     )

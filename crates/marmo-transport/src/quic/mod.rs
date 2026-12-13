@@ -93,6 +93,8 @@ pub struct QuicClientOptions<'a> {
     pub brutal_rate: Option<Arc<AtomicU64>>,
     /// Optional Hysteria2 Salamander obfuscation.
     pub obfs: Option<ObfsOptions<'a>>,
+    /// Concurrent bidirectional streams advertised to the peer.
+    pub max_streams: u32,
 }
 
 impl QuicClientOptions<'_> {
@@ -111,6 +113,7 @@ impl QuicClientOptions<'_> {
             congestion: None,
             brutal_rate: None,
             obfs: None,
+            max_streams: MAX_QUIC_STREAMS,
         }
     }
 }
@@ -135,6 +138,7 @@ impl std::fmt::Debug for QuicClientOptions<'_> {
             .field("congestion", &self.congestion)
             .field("brutal_rate", &self.brutal_rate)
             .field("obfs", &self.obfs)
+            .field("max_streams", &self.max_streams)
             .finish()
     }
 }
@@ -162,6 +166,8 @@ pub struct QuicServerOptions<'a> {
     pub brutal_rate: Option<Arc<AtomicU64>>,
     /// Optional Hysteria2 Salamander obfuscation.
     pub obfs: Option<ObfsOptions<'a>>,
+    /// Concurrent bidirectional streams advertised to the peer.
+    pub max_streams: u32,
 }
 
 impl QuicServerOptions<'_> {
@@ -182,6 +188,7 @@ impl QuicServerOptions<'_> {
             congestion: None,
             brutal_rate: None,
             obfs: None,
+            max_streams: MAX_QUIC_STREAMS,
         }
     }
 }
@@ -199,6 +206,7 @@ impl std::fmt::Debug for QuicServerOptions<'_> {
             .field("congestion", &self.congestion)
             .field("brutal_rate", &self.brutal_rate)
             .field("obfs", &self.obfs)
+            .field("max_streams", &self.max_streams)
             .finish()
     }
 }
@@ -229,13 +237,13 @@ fn idle_timeout(value: Option<Duration>) -> Result<IdleTimeout, QuicError> {
 
 fn transport_config(
     value: Option<Duration>, keep_alive: Option<Duration>, congestion: Option<QuicCongestion>,
-    brutal_rate: Option<Arc<AtomicU64>>,
+    brutal_rate: Option<Arc<AtomicU64>>, max_streams: u32,
 ) -> Result<Arc<TransportConfig>, QuicError> {
     let mut config = TransportConfig::default();
     config
         .max_idle_timeout(Some(idle_timeout(value)?))
-        .max_concurrent_bidi_streams(VarInt::from_u32(MAX_QUIC_STREAMS))
-        .max_concurrent_uni_streams(VarInt::from_u32(MAX_QUIC_STREAMS))
+        .max_concurrent_bidi_streams(VarInt::from_u32(max_streams))
+        .max_concurrent_uni_streams(VarInt::from_u32(max_streams))
         .stream_receive_window(VarInt::from_u32(STREAM_RECEIVE_WINDOW))
         .receive_window(VarInt::from_u32(CONNECTION_RECEIVE_WINDOW))
         .send_window(SEND_WINDOW)

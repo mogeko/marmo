@@ -165,7 +165,7 @@ impl crate::outbound::Outbound for VlessOutbound {
                 runtime.clone(),
                 token.clone(),
                 dialer,
-                pool_config(self.xmux),
+                pool_config(self.xmux, options.is_packet_up()),
             );
             tasks.push(pool.supervisor());
             let _ = self.h2_pool.set(pool);

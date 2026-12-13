@@ -28,6 +28,7 @@ fn server_endpoint(alpns: &[String], max_connections: usize) -> QuicServerEndpoi
             congestion: None,
             brutal_rate: None,
             obfs: None,
+            max_streams: 64,
         },
     )
     .expect("server endpoint")
@@ -47,6 +48,7 @@ fn client_endpoint(alpns: &[String]) -> QuicClientEndpoint {
             congestion: None,
             brutal_rate: None,
             obfs: None,
+            max_streams: 64,
             keep_alive: None,
         },
     )
@@ -68,6 +70,7 @@ fn server_endpoint_with_obfs(alpns: &[String], password: &[u8]) -> QuicServerEnd
             congestion: None,
             brutal_rate: None,
             obfs: Some(ObfsOptions::Salamander { password }),
+            max_streams: 64,
         },
     )
     .expect("server endpoint")
@@ -87,6 +90,7 @@ fn client_endpoint_with_obfs(alpns: &[String], password: &[u8]) -> QuicClientEnd
             congestion: None,
             brutal_rate: None,
             obfs: Some(ObfsOptions::Salamander { password }),
+            max_streams: 64,
             keep_alive: None,
         },
     )
@@ -315,6 +319,7 @@ async fn idle_timeout_closes_the_connection() {
             congestion: None,
             brutal_rate: None,
             obfs: None,
+            max_streams: 64,
         },
     )
     .expect("server endpoint");
@@ -337,6 +342,7 @@ async fn idle_timeout_closes_the_connection() {
             congestion: None,
             brutal_rate: None,
             obfs: None,
+            max_streams: 64,
             keep_alive: None,
         },
     )

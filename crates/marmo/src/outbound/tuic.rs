@@ -96,12 +96,12 @@ impl Outbound for TuicOutbound {
         }
         let options = self
             .tls
-            .quic_options(None, self.congestion, None, None, None);
+            .quic_options(None, self.congestion, None, None, None, 64);
         let endpoint = QuicClientEndpoint::bind(SocketAddr::from(([0_u16; 8], 0)), options)
             .or_else(|_| {
                 let options = self
                     .tls
-                    .quic_options(None, self.congestion, None, None, None);
+                    .quic_options(None, self.congestion, None, None, None, 64);
                 QuicClientEndpoint::bind(SocketAddr::from(([0, 0, 0, 0], 0)), options)
             });
         let Ok(endpoint) = endpoint else {
@@ -154,6 +154,7 @@ fn pool_config(connections: usize) -> SessionPoolConfig {
         max_connections: connections,
         max_streams_per_connection: 64,
         max_in_flight: connections * 64,
+        max_migrations: 0,
         backpressure: Backpressure::Wait,
         selection: Selection::LeastLoaded,
         reuse: ReusePolicy::default(),

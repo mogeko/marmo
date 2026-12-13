@@ -345,6 +345,14 @@ pub struct H3ClientOptions {
     pub xhttp: XhttpOptions,
 }
 
+impl H3ClientOptions {
+    /// Whether this client opens XHTTP packet-up sessions.
+    #[must_use]
+    pub fn is_packet_up(&self) -> bool {
+        self.xhttp.client_mode() == XhttpMode::PacketUp
+    }
+}
+
 /// Parameters for an XHTTP H3 server.
 #[derive(Clone, Debug)]
 pub struct H3ServerOptions {
@@ -1205,6 +1213,7 @@ mod tests {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
             },
         )
         .expect("server");
@@ -1246,6 +1255,7 @@ mod tests {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
                 keep_alive: None,
             },
         )
@@ -1286,6 +1296,7 @@ mod tests {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
             },
         )
         .expect("server");
@@ -1327,6 +1338,7 @@ mod tests {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
                 keep_alive: None,
             },
         )
@@ -1366,6 +1378,7 @@ mod tests {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
             },
         )
         .expect("server");
@@ -1407,6 +1420,7 @@ mod tests {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
                 keep_alive: None,
             },
         )
@@ -1444,6 +1458,7 @@ mod tests {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
             },
         )
         .expect("server");
@@ -1491,6 +1506,7 @@ mod tests {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
                 keep_alive: None,
             },
         )
@@ -1553,6 +1569,7 @@ mod tests {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
             },
         )
         .expect("server");
@@ -1598,6 +1615,7 @@ mod tests {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
                 keep_alive: None,
             },
         )
@@ -1637,6 +1655,7 @@ mod tests {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
             },
         )
         .expect("server");
@@ -1679,6 +1698,7 @@ mod tests {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
+                max_streams: 64,
                 keep_alive: None,
             },
         )

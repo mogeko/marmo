@@ -65,6 +65,29 @@ async fn echo_session(proxy: SocketAddr, target: SocketAddr) {
     assert_eq!(&buffer, b"xmux");
 }
 
+fn packet_inbound(h3: bool) -> String {
+    inbound(h3).replace(r#""mode": "stream-one""#, r#""mode": "auto""#)
+}
+
+fn packet_outbound(server: SocketAddr, h3: bool, xmux: &str) -> String {
+    outbound(server, h3, xmux).replace(r#""mode": "stream-one""#, r#""mode": "auto""#)
+}
+
+async fn large_packet_transfer(proxy: SocketAddr, target: SocketAddr) {
+    let client = socks5_connect(proxy, target).await;
+    let payload: Vec<u8> = (0..3_000_000).map(|index| (index % 251) as u8).collect();
+    let (mut reader, mut writer) = client.into_split();
+    let write = writer.write_all(&payload);
+    let read = async {
+        let mut received = vec![0_u8; payload.len()];
+        reader.read_exact(&mut received).await.expect("read");
+        received
+    };
+    let (written, echoed) = tokio::join!(write, read);
+    written.expect("write");
+    assert_eq!(echoed, payload);
+}
+
 async fn concurrent_sessions(proxy: SocketAddr, target: SocketAddr, count: usize) {
     let mut tasks = Vec::new();
     for _ in 0..count {
@@ -130,6 +153,44 @@ async fn h3_xmux_retires_after_the_reuse_limit() {
     let snapshot = proxy.metrics();
     assert_eq!(snapshot.xhttp_connections_opened, 3);
     assert_eq!(snapshot.xhttp_connections_active, 1);
+
+    proxy.stop().await;
+    server.stop().await;
+    echo_task.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn h2_packet_posts_migrate_after_the_request_budget() {
+    let (echo, echo_task) = tcp_echo().await;
+    let server = MarmoInstance::start(&packet_inbound(false)).await;
+    let proxy = MarmoInstance::start(&packet_outbound(
+        server.address(),
+        false,
+        r#"{ "maxConnections": 1, "hMaxRequestTimes": 2 }"#,
+    ))
+    .await;
+
+    large_packet_transfer(proxy.address(), echo).await;
+    assert!(proxy.metrics().xhttp_connections_opened >= 2);
+
+    proxy.stop().await;
+    server.stop().await;
+    echo_task.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn h3_packet_posts_migrate_after_the_request_budget() {
+    let (echo, echo_task) = tcp_echo().await;
+    let server = MarmoInstance::start(&packet_inbound(true)).await;
+    let proxy = MarmoInstance::start(&packet_outbound(
+        server.address(),
+        true,
+        r#"{ "maxConnections": 1, "hMaxRequestTimes": 2 }"#,
+    ))
+    .await;
+
+    large_packet_transfer(proxy.address(), echo).await;
+    assert!(proxy.metrics().xhttp_connections_opened >= 2);
 
     proxy.stop().await;
     server.stop().await;
