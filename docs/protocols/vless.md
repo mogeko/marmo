@@ -204,7 +204,7 @@ under ADR-0040. `stream-up` is P3-15 under ADR-0041 and `packet-up`
 is P3-16 under ADR-0042, both over H2 and H3. `auto` is implemented under
 ADR-0054: clients resolve it to `packet-up`, and servers accept all three
 modes. XMUX is implemented under ADR-0047, and packet-up POST migration is
-implemented under ADR-0055. P3-19 is not a Phase 3 gate item.
+implemented under ADR-0055. P3-19 is complete and is not a Phase 3 gate item.
 
 Implemented scope:
 
