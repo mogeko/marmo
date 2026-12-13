@@ -954,6 +954,39 @@ async fn relays_through_vless_xhttp_h3_uot() {
     echo_task.shutdown().await;
 }
 
+fn vless_xhttp_default_inbound() -> String {
+    vless_xhttp_auto_inbound().replace(r#""mode": "auto","#, "")
+}
+
+fn vless_xhttp_default_outbound(server: SocketAddr) -> String {
+    vless_xhttp_auto_outbound(server).replace(r#""mode": "auto","#, "")
+}
+
+#[tokio::test]
+async fn relays_through_vless_xhttp_defaults_to_auto() {
+    let (echo, echo_task) = tcp_echo().await;
+    let (front, front_instance, proxy_instance) =
+        ws_chain(vless_xhttp_default_inbound(), vless_xhttp_default_outbound).await;
+
+    let mut client = TcpStream::connect(front).await.expect("connect");
+    socks5_connect_on(&mut client, echo).await;
+    let payload: Vec<u8> = (0..128_000).map(|index| (index % 251) as u8).collect();
+    let (mut reader, mut writer) = client.into_split();
+    let write = writer.write_all(&payload);
+    let read = async {
+        let mut received = vec![0_u8; payload.len()];
+        reader.read_exact(&mut received).await.expect("read");
+        received
+    };
+    let (written, echoed) = tokio::join!(write, read);
+    written.expect("write");
+    assert_eq!(echoed, payload);
+
+    front_instance.stop().await;
+    proxy_instance.stop().await;
+    echo_task.shutdown().await;
+}
+
 #[tokio::test]
 async fn relays_through_vless_xhttp_auto() {
     let (echo, echo_task) = tcp_echo().await;
