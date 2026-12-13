@@ -60,6 +60,43 @@ pub enum XhttpMode {
     StreamUp,
     /// Sequential upload POSTs and one download GET.
     PacketUp,
+    /// Clients use `packet-up`; servers accept all three modes.
+    Auto,
+}
+
+impl XhttpMode {
+    /// The mode a client uses for this configuration.
+    #[must_use]
+    pub const fn client_mode(self) -> Self {
+        match self {
+            Self::Auto => Self::PacketUp,
+            mode => mode,
+        }
+    }
+
+    /// Whether a server in this mode accepts a stream-one request.
+    #[must_use]
+    pub const fn accepts_stream_one(self) -> bool {
+        matches!(self, Self::StreamOne | Self::StreamUp | Self::Auto)
+    }
+
+    /// Whether a server in this mode accepts a stream-up upload.
+    #[must_use]
+    pub const fn accepts_stream_up(self) -> bool {
+        matches!(self, Self::StreamUp | Self::Auto)
+    }
+
+    /// Whether a server in this mode accepts a packet-up upload.
+    #[must_use]
+    pub const fn accepts_packet_up(self) -> bool {
+        matches!(self, Self::PacketUp | Self::Auto)
+    }
+
+    /// Whether a server in this mode accepts a session download.
+    #[must_use]
+    pub const fn accepts_download(self) -> bool {
+        matches!(self, Self::StreamUp | Self::PacketUp | Self::Auto)
+    }
 }
 
 /// Which half of a stream-up session a request carries.
@@ -143,6 +180,15 @@ impl XhttpOptions {
     #[must_use]
     pub fn mode(&self) -> XhttpMode {
         self.mode
+    }
+
+    /// Returns the mode a client actually uses.
+    ///
+    /// [`XhttpMode::Auto`] resolves to [`XhttpMode::PacketUp`], matching Xray
+    /// when REALITY and `downloadSettings` are absent (ADR-0054).
+    #[must_use]
+    pub fn client_mode(&self) -> XhttpMode {
+        self.mode.client_mode()
     }
 
     /// Whether a request path matches the configured base path.
@@ -240,6 +286,9 @@ pub enum XhttpError {
     /// A session already has this half.
     #[error("duplicate XHTTP session")]
     DuplicateSession,
+    /// A session ID was claimed by a different upload kind.
+    #[error("XHTTP session kind conflict")]
+    SessionKind,
     /// The bounded session table is full.
     #[error("XHTTP session table is full")]
     SessionTableFull,
@@ -315,6 +364,41 @@ pub(crate) fn validate_packet_upload<B>(
         .ok_or(XhttpError::InvalidSession)?;
     validate_request_padding(request.headers(), request.uri())?;
     Ok((session.to_owned(), sequence))
+}
+
+/// The request shape of one XHTTP server request.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum XhttpRequestKind {
+    /// One request carries both directions.
+    StreamOne,
+    /// The upload half of a stream-up session.
+    StreamUpUpload { session: String },
+    /// One packet-up POST with its sequence number.
+    PacketUpload { session: String, sequence: u64 },
+    /// The download half shared by stream-up and packet-up.
+    Download { session: String },
+}
+
+/// Classifies one XHTTP request by path shape and method.
+pub(crate) fn classify_request<B>(
+    request: &Request<B>, options: &XhttpOptions,
+) -> Result<XhttpRequestKind, XhttpError> {
+    let path = request.uri().path();
+    if options.packet_parts(path).is_some() {
+        let (session, sequence) = validate_packet_upload(request, options)?;
+        return Ok(XhttpRequestKind::PacketUpload { session, sequence });
+    }
+    if options.session_id(path).is_some() {
+        let (session, role) = validate_stream_up_request(request, options)?;
+        return Ok(match role {
+            XhttpSessionRole::Upload => XhttpRequestKind::StreamUpUpload { session },
+            XhttpSessionRole::Download => XhttpRequestKind::Download { session },
+        });
+    }
+    if options.matches_path(path) && validate_request(request, options) {
+        return Ok(XhttpRequestKind::StreamOne);
+    }
+    Err(XhttpError::InvalidRequest)
 }
 
 fn canonical_sequence(sequence: &str) -> Option<u64> {
@@ -819,6 +903,228 @@ impl XhttpPacketTable {
     }
 }
 
+/// A bounded table of `auto` sessions.
+///
+/// A session ID has one upload kind, claimed by the first upload. A download
+/// half may arrive first and is parked until the kind is known.
+pub struct XhttpAutoTable {
+    sessions: Arc<Mutex<HashMap<String, AutoPending>>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AutoKind {
+    StreamUp,
+    PacketUp,
+}
+
+struct AutoPending {
+    created: Instant,
+    token: Arc<()>,
+    kind: Option<AutoKind>,
+    download: Option<BoxStream>,
+    stream: Option<BoxStream>,
+    packet: Option<PacketState>,
+}
+
+struct AutoSessionGuard {
+    sessions: Arc<Mutex<HashMap<String, AutoPending>>>,
+    session: String,
+    token: Arc<()>,
+}
+
+impl SessionGuard for AutoSessionGuard {}
+
+impl Drop for AutoSessionGuard {
+    fn drop(&mut self) {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = sessions.get(&self.session).map(|pending| &pending.token);
+        if current.is_some_and(|token| Arc::ptr_eq(token, &self.token)) {
+            sessions.remove(&self.session);
+        }
+    }
+}
+
+impl std::fmt::Debug for XhttpAutoTable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("XhttpAutoTable").finish_non_exhaustive()
+    }
+}
+
+impl Default for XhttpAutoTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl XhttpAutoTable {
+    /// Builds an empty table.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Inserts a kind-neutral download half and returns the paired stream when
+    /// an upload has already claimed the session.
+    pub(crate) fn insert_download(
+        &self, session: &str, download: BoxStream,
+    ) -> Result<Option<BoxStream>, XhttpError> {
+        if !valid_session_id(session) {
+            return Err(XhttpError::InvalidSession);
+        }
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let pending = auto_session(&mut sessions, session)?;
+        match pending.kind {
+            None => {
+                if pending.download.is_some() {
+                    return Err(XhttpError::DuplicateSession);
+                }
+                pending.download = Some(download);
+                Ok(None)
+            }
+            Some(AutoKind::StreamUp) => {
+                if pending.download.is_some() {
+                    return Err(XhttpError::DuplicateSession);
+                }
+                pending.download = Some(download);
+                if pending.stream.is_none() {
+                    return Ok(None);
+                }
+                let pending = sessions.remove(session).expect("session exists");
+                let upload = pending.stream.expect("upload half");
+                let download = pending.download.expect("download half");
+                Ok(Some(pair_server(upload, download)))
+            }
+            Some(AutoKind::PacketUp) => {
+                let packet = pending.packet.as_mut().expect("packet state");
+                if packet.paired {
+                    return Err(XhttpError::DuplicateSession);
+                }
+                let (initial, rx) = packet.pair();
+                let guard = Box::new(AutoSessionGuard {
+                    sessions: Arc::clone(&self.sessions),
+                    session: session.to_owned(),
+                    token: Arc::clone(&pending.token),
+                });
+                Ok(Some(packet_stream(download, initial, rx, Some(guard))))
+            }
+        }
+    }
+
+    /// Inserts a stream-up upload and returns the paired stream when the
+    /// download half is already present.
+    pub(crate) fn insert_stream_up(
+        &self, session: &str, upload: BoxStream,
+    ) -> Result<Option<BoxStream>, XhttpError> {
+        if !valid_session_id(session) {
+            return Err(XhttpError::InvalidSession);
+        }
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let pending = auto_session(&mut sessions, session)?;
+        if pending.kind == Some(AutoKind::PacketUp) {
+            sessions.remove(session);
+            return Err(XhttpError::SessionKind);
+        }
+        if pending.stream.is_some() {
+            return Err(XhttpError::DuplicateSession);
+        }
+        pending.kind = Some(AutoKind::StreamUp);
+        pending.stream = Some(upload);
+        if pending.download.is_none() {
+            return Ok(None);
+        }
+        let pending = sessions.remove(session).expect("session exists");
+        let upload = pending.stream.expect("upload half");
+        let download = pending.download.expect("download half");
+        Ok(Some(pair_server(upload, download)))
+    }
+
+    /// Inserts one packet-up POST and returns the paired stream when the
+    /// download half is already present.
+    pub(crate) fn insert_packet(
+        &self, session: &str, sequence: u64, data: Vec<u8>,
+    ) -> Result<Option<BoxStream>, XhttpError> {
+        if !valid_session_id(session) {
+            return Err(XhttpError::InvalidSession);
+        }
+        if data.len() > MAX_POST_BYTES {
+            return Err(XhttpError::InvalidRequest);
+        }
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let pending = auto_session(&mut sessions, session)?;
+        if pending.kind == Some(AutoKind::StreamUp) {
+            sessions.remove(session);
+            return Err(XhttpError::SessionKind);
+        }
+        pending.kind = Some(AutoKind::PacketUp);
+        let packet = pending.packet.get_or_insert_with(PacketState::new);
+        if let Err(error) = packet.insert(sequence, data) {
+            sessions.remove(session);
+            return Err(error);
+        }
+        if packet.paired || pending.download.is_none() {
+            return Ok(None);
+        }
+        let (initial, rx) = packet.pair();
+        let download = pending.download.take().expect("download half");
+        let guard = Box::new(AutoSessionGuard {
+            sessions: Arc::clone(&self.sessions),
+            session: session.to_owned(),
+            token: Arc::clone(&pending.token),
+        });
+        Ok(Some(packet_stream(download, initial, rx, Some(guard))))
+    }
+
+    /// Removes unpaired sessions that have waited longer than [`SESSION_TTL`].
+    pub(crate) fn expire(&self) {
+        let now = Instant::now();
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sessions.retain(|_, pending| {
+            let paired = pending.kind == Some(AutoKind::PacketUp)
+                && pending.packet.as_ref().is_some_and(|packet| packet.paired);
+            paired || now.duration_since(pending.created) < SESSION_TTL
+        });
+    }
+}
+
+fn auto_session<'a>(
+    sessions: &'a mut HashMap<String, AutoPending>, session: &str,
+) -> Result<&'a mut AutoPending, XhttpError> {
+    if !sessions.contains_key(session) {
+        if sessions.len() >= MAX_SESSIONS {
+            return Err(XhttpError::SessionTableFull);
+        }
+        sessions.insert(
+            session.to_owned(),
+            AutoPending {
+                created: Instant::now(),
+                token: Arc::new(()),
+                kind: None,
+                download: None,
+                stream: None,
+                packet: None,
+            },
+        );
+    }
+    Ok(sessions.get_mut(session).expect("session exists"))
+}
+
 fn packet_stream(
     download: BoxStream, initial: Vec<Vec<u8>>, mut data: mpsc::Receiver<Vec<u8>>,
     guard: Option<Box<dyn SessionGuard>>,
@@ -978,6 +1284,270 @@ mod tests {
             table.insert_upload("session", 2, vec![0; MAX_POST_BYTES + 1]),
             Err(XhttpError::InvalidRequest)
         ));
+    }
+
+    fn xhttp_request(method: Method, path: &str, content_type: bool) -> Request<()> {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::REFERER, "https://example.com/xhttp/?x_padding=XXX");
+        if content_type {
+            builder = builder.header(header::CONTENT_TYPE, CONTENT_TYPE);
+        }
+        builder.body(()).expect("request")
+    }
+
+    fn duplex_stream() -> (BoxStream, tokio::io::DuplexStream) {
+        let (stream, peer) = tokio::io::duplex(128);
+        (Box::new(stream), peer)
+    }
+
+    #[test]
+    fn auto_client_mode_resolves_to_packet_up() {
+        for (mode, expected) in [
+            (XhttpMode::Auto, XhttpMode::PacketUp),
+            (XhttpMode::StreamOne, XhttpMode::StreamOne),
+            (XhttpMode::StreamUp, XhttpMode::StreamUp),
+            (XhttpMode::PacketUp, XhttpMode::PacketUp),
+        ] {
+            let options = XhttpOptions::with_mode("/xhttp", mode).expect("options");
+            assert_eq!(options.client_mode(), expected);
+        }
+    }
+
+    #[test]
+    fn auto_mode_accepts_every_server_mode() {
+        assert!(XhttpMode::Auto.accepts_stream_one());
+        assert!(XhttpMode::Auto.accepts_stream_up());
+        assert!(XhttpMode::Auto.accepts_packet_up());
+        assert!(XhttpMode::Auto.accepts_download());
+        assert!(XhttpMode::StreamUp.accepts_stream_one());
+        assert!(!XhttpMode::StreamUp.accepts_packet_up());
+        assert!(XhttpMode::PacketUp.accepts_packet_up());
+        assert!(!XhttpMode::PacketUp.accepts_stream_one());
+    }
+
+    #[test]
+    fn classifies_xhttp_request_shapes() {
+        let options = XhttpOptions::with_mode("/xhttp", XhttpMode::Auto).expect("options");
+        let stream_one = xhttp_request(Method::POST, "/xhttp/", true);
+        assert_eq!(
+            classify_request(&stream_one, &options).expect("kind"),
+            XhttpRequestKind::StreamOne
+        );
+        let upload = xhttp_request(Method::POST, "/xhttp/session", true);
+        assert_eq!(
+            classify_request(&upload, &options).expect("kind"),
+            XhttpRequestKind::StreamUpUpload {
+                session: "session".into()
+            }
+        );
+        let packet = xhttp_request(Method::POST, "/xhttp/session/1", false);
+        assert_eq!(
+            classify_request(&packet, &options).expect("kind"),
+            XhttpRequestKind::PacketUpload {
+                session: "session".into(),
+                sequence: 1
+            }
+        );
+        let download = xhttp_request(Method::GET, "/xhttp/session", false);
+        assert_eq!(
+            classify_request(&download, &options).expect("kind"),
+            XhttpRequestKind::Download {
+                session: "session".into()
+            }
+        );
+        assert!(classify_request(&xhttp_request(Method::GET, "/xhttp/", false), &options).is_err());
+        assert!(
+            classify_request(
+                &xhttp_request(Method::POST, "/xhttp/session/01", false),
+                &options
+            )
+            .is_err()
+        );
+        assert!(
+            classify_request(
+                &xhttp_request(Method::POST, "/xhttp/session", false),
+                &options
+            )
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_table_pairs_stream_up_in_either_order() {
+        let table = XhttpAutoTable::new();
+        let (download, mut download_peer) = duplex_stream();
+        assert!(
+            table
+                .insert_download("first", download)
+                .expect("insert")
+                .is_none()
+        );
+        let (upload, mut upload_peer) = duplex_stream();
+        let mut paired = table
+            .insert_stream_up("first", upload)
+            .expect("insert")
+            .expect("paired");
+        upload_peer.write_all(b"up").await.expect("write");
+        let mut buffer = [0_u8; 2];
+        paired.read_exact(&mut buffer).await.expect("read");
+        assert_eq!(&buffer, b"up");
+        paired.write_all(b"down").await.expect("write");
+        let mut buffer = [0_u8; 4];
+        download_peer.read_exact(&mut buffer).await.expect("read");
+        assert_eq!(&buffer, b"down");
+
+        let (upload, mut upload_peer) = duplex_stream();
+        assert!(
+            table
+                .insert_stream_up("second", upload)
+                .expect("insert")
+                .is_none()
+        );
+        let (download, mut download_peer) = duplex_stream();
+        let mut paired = table
+            .insert_download("second", download)
+            .expect("insert")
+            .expect("paired");
+        upload_peer.write_all(b"up").await.expect("write");
+        let mut buffer = [0_u8; 2];
+        paired.read_exact(&mut buffer).await.expect("read");
+        assert_eq!(&buffer, b"up");
+        paired.write_all(b"down").await.expect("write");
+        let mut buffer = [0_u8; 4];
+        download_peer.read_exact(&mut buffer).await.expect("read");
+        assert_eq!(&buffer, b"down");
+    }
+
+    #[tokio::test]
+    async fn auto_table_orders_packet_uploads() {
+        let table = XhttpAutoTable::new();
+        let (download, _download_peer) = duplex_stream();
+        assert!(
+            table
+                .insert_download("packet", download)
+                .expect("insert")
+                .is_none()
+        );
+        let mut paired = table
+            .insert_packet("packet", 1, vec![1])
+            .expect("insert")
+            .expect("paired");
+        assert!(
+            table
+                .insert_packet("packet", 0, vec![0])
+                .expect("insert")
+                .is_none()
+        );
+        let mut buffer = [0_u8; 2];
+        paired.read_exact(&mut buffer).await.expect("read");
+        assert_eq!(buffer, [0, 1]);
+        assert!(
+            table
+                .insert_packet("packet", 2, vec![2])
+                .expect("insert")
+                .is_none()
+        );
+        let mut byte = [0_u8; 1];
+        paired.read_exact(&mut byte).await.expect("read");
+        assert_eq!(byte, [2]);
+        drop(paired);
+        assert!(table.sessions.lock().expect("sessions").is_empty());
+
+        assert!(
+            table
+                .insert_packet("upload-first", 1, vec![1])
+                .expect("insert")
+                .is_none()
+        );
+        assert!(
+            table
+                .insert_packet("upload-first", 0, vec![0])
+                .expect("insert")
+                .is_none()
+        );
+        let (download, _download_peer) = duplex_stream();
+        let mut paired = table
+            .insert_download("upload-first", download)
+            .expect("insert")
+            .expect("paired");
+        let mut buffer = [0_u8; 2];
+        paired.read_exact(&mut buffer).await.expect("read");
+        assert_eq!(buffer, [0, 1]);
+    }
+
+    #[tokio::test]
+    async fn auto_table_rejects_kind_conflict() {
+        let table = XhttpAutoTable::new();
+        assert!(
+            table
+                .insert_packet("conflict", 0, vec![0])
+                .expect("insert")
+                .is_none()
+        );
+        let (upload, _peer) = duplex_stream();
+        assert!(matches!(
+            table.insert_stream_up("conflict", upload),
+            Err(XhttpError::SessionKind)
+        ));
+        assert!(table.sessions.lock().expect("sessions").is_empty());
+        let (download, _peer) = duplex_stream();
+        assert!(
+            table
+                .insert_download("conflict", download)
+                .expect("insert")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_table_bounds_sessions() {
+        let table = XhttpAutoTable::new();
+        for index in 0..MAX_SESSIONS {
+            let (download, _peer) = duplex_stream();
+            assert!(
+                table
+                    .insert_download(&format!("session-{index}"), download)
+                    .expect("insert")
+                    .is_none()
+            );
+        }
+        let (download, _peer) = duplex_stream();
+        assert!(matches!(
+            table.insert_download("overflow", download),
+            Err(XhttpError::SessionTableFull)
+        ));
+    }
+
+    #[tokio::test]
+    async fn auto_table_expires_unpaired_but_keeps_paired_packet_sessions() {
+        let table = XhttpAutoTable::new();
+        let (download, _peer) = duplex_stream();
+        table.insert_download("unpaired", download).expect("insert");
+        {
+            let mut sessions = table.sessions.lock().expect("sessions");
+            sessions.get_mut("unpaired").expect("session").created =
+                Instant::now() - SESSION_TTL - Duration::from_secs(1);
+        }
+        table.expire();
+        assert!(table.sessions.lock().expect("sessions").is_empty());
+
+        let (download, _peer) = duplex_stream();
+        table.insert_packet("paired", 0, vec![0]).expect("insert");
+        let stream = table
+            .insert_download("paired", download)
+            .expect("insert")
+            .expect("paired");
+        {
+            let mut sessions = table.sessions.lock().expect("sessions");
+            sessions.get_mut("paired").expect("session").created =
+                Instant::now() - SESSION_TTL - Duration::from_secs(1);
+        }
+        table.expire();
+        assert_eq!(table.sessions.lock().expect("sessions").len(), 1);
+        drop(stream);
+        assert!(table.sessions.lock().expect("sessions").is_empty());
     }
 
     #[tokio::test]

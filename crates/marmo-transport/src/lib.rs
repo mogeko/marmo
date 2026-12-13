@@ -42,7 +42,8 @@ pub use tls::{
 };
 pub use ws::{WsClient, WsClientOptions, WsConnection, WsError, WsServer, WsServerOptions};
 pub use xhttp::{
-    XhttpError, XhttpMode, XhttpOptions, XhttpPacketTable, XhttpSessionRole, XhttpSessionTable,
+    XhttpAutoTable, XhttpError, XhttpMode, XhttpOptions, XhttpPacketTable, XhttpSessionRole,
+    XhttpSessionTable,
 };
 
 /// Duplex, ordered bytes with half-close support.
