@@ -76,6 +76,7 @@ ADR-0017 onward.
 | [0050](0050-hysteria2-brutal-parity.md) | Hysteria2 Brutal pacing parity within `quinn` 0.11 | Accepted (2026-12-11) | ACK-delay-compensated 1×–2× BDP window; ackRate loss compensation; BBR fallback; CC-RX selection; no fork |
 | [0051](0051-hysteria2-salamander.md) | Hysteria2 Salamander obfuscation | Accepted (2026-12-11) | flat `obfs`; `AsyncUdpSocket` wrapper; 1464/1472 MTU; single-segment P3-10; P3-20 bounded GSO/GRO batching closed |
 | [0052](0052-hysteria2-masquerade-provider.md) | Hysteria2 injected masquerade provider | Accepted (2026-12-12) | per-inbound provider; async H3; `Bytes`/`Reader` bodies; configurable stream caps; embedder-owned file/proxy and SSRF policy |
+| [0053](0053-grpc-multi-mode.md) | gRPC multi-mode framing (`TunMulti`) | Proposed | `MultiHunk` batch framing; both `/Tun` and `/TunMulti` accepted; `transport.multi_mode`; no new pool or stream IDs |
 
 ADR-0001, 0003, 0007, 0010, 0013, and 0014 are superseded. ADR-0009 is
 superseded only in its license half; its clean-room protocol rule remains in
