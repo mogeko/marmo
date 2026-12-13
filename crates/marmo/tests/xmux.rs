@@ -178,6 +178,44 @@ async fn h2_packet_posts_migrate_after_the_request_budget() {
     echo_task.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn h2_packet_streams_fit_the_xhttp_budget() {
+    let (echo, echo_task) = tcp_echo().await;
+    let server = MarmoInstance::start(&packet_inbound(false)).await;
+    let proxy = MarmoInstance::start(&packet_outbound(
+        server.address(),
+        false,
+        r#"{ "maxConnections": 1 }"#,
+    ))
+    .await;
+
+    concurrent_sessions(proxy.address(), echo, 64).await;
+    assert_eq!(proxy.metrics().xhttp_connections_opened, 1);
+
+    proxy.stop().await;
+    server.stop().await;
+    echo_task.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn h3_packet_streams_fit_the_xhttp_budget() {
+    let (echo, echo_task) = tcp_echo().await;
+    let server = MarmoInstance::start(&packet_inbound(true)).await;
+    let proxy = MarmoInstance::start(&packet_outbound(
+        server.address(),
+        true,
+        r#"{ "maxConnections": 1 }"#,
+    ))
+    .await;
+
+    concurrent_sessions(proxy.address(), echo, 64).await;
+    assert_eq!(proxy.metrics().xhttp_connections_opened, 1);
+
+    proxy.stop().await;
+    server.stop().await;
+    echo_task.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn h3_packet_posts_migrate_after_the_request_budget() {
     let (echo, echo_task) = tcp_echo().await;
