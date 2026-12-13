@@ -5,6 +5,17 @@ API stability; APIs and behavior may change between minor releases.
 
 ## Unreleased
 
+- Add Xray-compatible gRPC multi-mode (ADR-0053, P3-13):
+  `transport.multi_mode` selects `POST /{service}/TunMulti` and
+  `MultiHunk { repeated bytes data = 1; }` on outbounds. Inbounds accept both
+  `/Tun` and `/TunMulti` and select the parser from the path. Entries are
+  concatenated into the same byte stream, so multi mode batches buffers within
+  one logical session; it adds no stream IDs, second multiplexer, pool, or
+  admission rule. The decoder caps each message at 1024 entries and keeps the
+  4 MiB message limit. Reference interop against Xray 26.11.9 passed for
+  VLESS and VMess in both directions, including Mux.Cool over the multi
+  stream.
+
 - Add a Hysteria2 injected masquerade provider (ADR-0052, P3-12):
   `masquerade.type = "provider"` hands unauthenticated HTTP/3 probes to an
   embedder-supplied `MasqueradeProvider` registered by inbound tag. The provider

@@ -50,6 +50,9 @@ fn vmess_inbound(tls: bool, transport: &str) -> String {
         "ws" => r#", "transport": { "network": "ws", "path": "/ws", "subprotocols": ["marmo"] }"#,
         "h2" => r#", "transport": { "network": "h2", "path": "/h2" }"#,
         "grpc" => r#", "transport": { "network": "grpc", "service_name": "svc" }"#,
+        "grpc-multi" => {
+            r#", "transport": { "network": "grpc", "service_name": "svc", "multi_mode": true }"#
+        }
         "xhttp" | "xhttp-h3" => r#", "transport": { "network": "xhttp", "path": "/xhttp" }"#,
         "xhttp-up" | "xhttp-up-h3" => {
             r#", "transport": { "network": "xhttp", "mode": "stream-up", "path": "/xhttp" }"#
@@ -79,6 +82,9 @@ fn vmess_outbound(server: SocketAddr, tls: bool, transport: &str) -> String {
         "ws" => r#", "transport": { "network": "ws", "path": "/ws", "subprotocols": ["marmo"] }"#,
         "h2" => r#", "transport": { "network": "h2", "path": "/h2" }"#,
         "grpc" => r#", "transport": { "network": "grpc", "service_name": "svc" }"#,
+        "grpc-multi" => {
+            r#", "transport": { "network": "grpc", "service_name": "svc", "multi_mode": true }"#
+        }
         "xhttp" | "xhttp-h3" => r#", "transport": { "network": "xhttp", "path": "/xhttp" }"#,
         "xhttp-up" | "xhttp-up-h3" => {
             r#", "transport": { "network": "xhttp", "mode": "stream-up", "path": "/xhttp" }"#
@@ -177,6 +183,11 @@ async fn relays_through_vmess_h2() {
 #[tokio::test]
 async fn relays_through_vmess_grpc() {
     tcp_round_trip(true, "grpc", "aes-128-gcm", false).await;
+}
+
+#[tokio::test]
+async fn relays_through_vmess_grpc_multi() {
+    tcp_round_trip(true, "grpc-multi", "aes-128-gcm", false).await;
 }
 
 #[tokio::test]

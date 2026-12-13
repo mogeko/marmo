@@ -79,9 +79,8 @@ connection plane and `mux` configuration under ADR-0043/ADR-0044.
 
 ## Phase 3 — QUIC, TUIC, Hysteria2, gRPC, XHTTP
 
-**Status: in progress.** P3-1 through P3-12, P3-14 through P3-17, and P3-20
-are complete. P3-13 is a Phase 3 follow-up; P3-18 and P3-19 are XHTTP follow-ups
-and are not gate items.
+**Status: in progress.** P3-1 through P3-17 and P3-20 are complete. P3-18 and
+P3-19 are XHTTP follow-ups and are not gate items.
 
 | ID | Item | Status | Depends on | Exit criteria | Estimate |
 | --- | --- | --- | --- | --- | --- |
@@ -97,7 +96,7 @@ and are not gate items.
 | P3-10 | Hysteria2 Salamander obfuscation | Done | P3-4 | BLAKE2b-256 key/salt packet wrapper, 1464/1472 MTU split, bounded buffers, reference interop, single-segment GSO/GRO (ADR-0051) | 3–4 d |
 | P3-11 | Hysteria2 multi-user authentication | Done | P3-4 | Bounded user table (1024), ASCII case-insensitive auth IDs, duplicate rejection, secret zeroization, multi-user and reference tests (ADR-0049) | 1 d |
 | P3-12 | Hysteria2 injected masquerade provider | Done | P3-4 | Embedder-supplied file/proxy response source, bounded inline/streamed body, sanitized request, no library filesystem I/O, explicit proxy SSRF policy (ADR-0052) | 3–4 d |
-| P3-13 | gRPC multi-mode (`TunMulti`) | Planned (follow-up) | P3-5 | `multiMode: true`, `TunMulti`, bounded hunk framing and stream IDs, Xray interop | 1–2 d |
+| P3-13 | gRPC multi-mode (`TunMulti`) | Done | P3-5 | `transport.multi_mode`, `MultiHunk` batch framing, both `/Tun` and `/TunMulti` accepted, bounded entry count, Xray 26.11.9 interop (ADR-0053) | 2 d |
 | P3-14 | XHTTP `h3` stream-one | Done | P3-6, P3-2 | QUIC endpoint reuse, exact `h3` ALPN, UDP-only inbound, VLESS/VMess interop, bounded bodies (ADR-0040) | 2–3 d |
 | P3-15 | XHTTP stream-up | Done | P3-6, P3-14 | H2 and H3 upload POST + download GET, path session IDs, bounded session table/TTL, keep-alives, Xray interop (ADR-0041) | 5–6 d |
 | P3-16 | XHTTP packet-up | Done | P3-6, P3-14 | H2 and H3 sequential POST framing with session and sequence, bounded reorder buffer, `scMaxEachPostBytes`, CDN interop; auto is P3-18 (ADR-0042) | 5–6 d |
@@ -141,15 +140,18 @@ filesystem or upstream HTTP I/O. P3-20 is closed with bounded GSO/GRO batching
 and buffered salts. Port hopping, ACLs, and sniffing are deployment features
 outside the library.
 
-gRPC landed in P3-5 under ADR-0038 with gun mode only
+gRPC landed in P3-5 under ADR-0038 with gun mode
 (`POST /{serviceName}/Tun`), protobuf `Hunk` payloads, and Xray interop in both
-directions for VLESS and VMess. `TunMulti` / `multiMode` is P3-13: it follows
-the P3-5 gun baseline in the Phase 3 follow-up window, may run alongside P3-6
-through P3-12, and is not a Phase 3 gate item. Phase 4 does not depend on it.
+directions for VLESS and VMess. P3-13 is closed under ADR-0053:
+`transport.multi_mode` selects `POST /{serviceName}/TunMulti` and
+`MultiHunk { repeated bytes data = 1; }`. The inbound accepts both methods;
+multi mode batches buffers within one logical session and adds no stream IDs
+or second multiplexer. Xray 26.11.9 passes in both directions for VLESS and
+VMess, including Mux.Cool over the multi stream.
 
 **Phase 3 gate:** QUIC adapter bounded and cancellable; TUIC and Hysteria2
-interop against self-hosted reference implementations; gRPC gun
-framing/trailer tests (P3-13 multi-mode is not a gate item); XHTTP ADR and H2
+interop against self-hosted reference implementations; gRPC gun and multi
+framing/trailer tests; XHTTP ADR and H2
 stream-one interop, plus P3-14 h3, P3-15 stream-up, P3-16 packet-up, and P3-17
 XMUX, are complete; P3-18 auto and P3-19 migration are not gate items;
 fuzz/decoder coverage where a new codec exists; docs updated.
@@ -187,7 +189,7 @@ P1 core (net, config, relay, limits)
   +--> P2-2 Trojan --+
   +--> P2-7 VMess --+--> P2-14 client mux
   +--> P2-3 TLS -----+--> P2-4 WS/H2 --+--> P2-12 H2 pooling
-  |                                    +--> P3-5 gRPC --> P3-13 gRPC TunMulti
+  |                                    +--> P3-5 gRPC --> P3-13 gRPC TunMulti (done)
   |                                    +--> P3-6 XHTTP stream-one
   |                                           |--> P3-14 XHTTP h3 --> P3-17 XHTTP XMUX (ADR-0047) --> P3-19 packet-up POST migration (also needs P3-16)
   |                                           |         |--> P3-15 XHTTP stream-up --> P3-18 XHTTP auto (conditional)
@@ -222,8 +224,9 @@ P1 core (net, config, relay, limits)
    reorder buffering. P3-17 is closed: XMUX follows Xray's field names, ranges,
    defaults, and keepalive with hard connection and session caps (ADR-0047).
    `auto` is P3-18 and depends on both P3-15 and P3-16. P3-19 follows P3-16 and
-   P3-17 for packet-up POST migration. P3-13 `TunMulti` follows the gun baseline and is
-   not a gate item.
+   P3-17 for packet-up POST migration. P3-13 is closed under ADR-0053:
+   `multi_mode` selects `TunMulti`/`MultiHunk` batching without changing
+   connection or session reuse.
 4. P3-7 is closed: it adds a bounded multi-user credential table to the TUIC
    inbound without changing the wire format (ADR-0048). P3-8 adds bounded QUIC
    connection pooling to TUIC and Hysteria2 (ADR-0046).

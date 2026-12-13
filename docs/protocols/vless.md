@@ -27,8 +27,11 @@ and gRPC framing (ADR-0018, ADR-0021, ADR-0038).
   `content-type: application/grpc` and `te: trailers`. Each gRPC message has
   the standard five-byte header and a protobuf `Hunk { bytes data = 1; }`
   payload; the response ends with `grpc-status` trailers. It requires ALPN
-  `h2`. Only gun mode is implemented; `multiMode`/`TunMulti` is P3-13
-  (ADR-0038).
+  `h2`. An outbound with `transport.multi_mode: true` uses
+  `POST /{service_name}/TunMulti` and `MultiHunk { repeated bytes data = 1; }`;
+  entries are concatenated into the same byte stream, so this is a batching
+  mode for one logical session, not a multiplexer. The inbound accepts both
+  methods and selects the parser from the path (ADR-0038, ADR-0053).
 - Inbound UUID authentication uses a constant-time comparison, then routes and
   connects to the selected outbound. The empty response header is sent only
   after the outbound connection is established.
@@ -53,8 +56,10 @@ and gRPC framing (ADR-0018, ADR-0021, ADR-0038).
   - `transport.network` is `tcp`, `ws`, `h2`, or `grpc`; `ws`/`h2`/`grpc`
     reject an invalid path/host, `compression`/`subprotocols` are WS-only, and
     `h2`/`grpc` require TLS with an ALPN list containing `h2`; a configured WS
-    ALPN list must contain `http/1.1`. `grpc` requires `path` to remain `/`
-    and validates `service_name` as an ASCII path prefix.
+    ALPN list must contain `http/1.1`. `grpc` requires `path` to remain `/`,
+    validates `service_name` as an ASCII path prefix, and accepts
+    `multi_mode` (default `false`); `multi_mode` is rejected on every other
+    transport.
   - The inbound enforces the configured path but not the configured `host`;
     host checking is outbound-only for now.
 - Request header: version `0`, 16-byte UUID, zero addon length, command `1`
@@ -172,8 +177,9 @@ single-target UDP subset and cannot be combined with protocol mux.
 - WebSocket/HTTP/2/gRPC/XHTTP are configured only through the VLESS
   `transport` object; there are no arbitrary WS headers, early-data (`?ed=`),
   heartbeat, h2c, gRPC compression, custom metadata, or HTTP/2 WebSocket
-  options. gRPC supports gun mode only; `multiMode`/`TunMulti` is P3-13. XHTTP
-  supports `stream-one`, `stream-up`, and `packet-up` over H2 and H3;
+  options. gRPC supports gun and `multi_mode` (`TunMulti`/`MultiHunk`)
+  framing under ADR-0053. XHTTP supports `stream-one`, `stream-up`, and
+  `packet-up` over H2 and H3;
   `auto` is P3-18; XMUX is implemented under ADR-0047.
 - HTTP/2 transport pooling (non-XHTTP) is fixed at four connections, 16
   streams per connection, and 64 streams in flight. XHTTP H2 uses the XMUX

@@ -438,8 +438,11 @@ pub struct StreamTransport {
     pub path: String,
     /// HTTP `Host`/`:authority` for outbounds.
     pub host: Option<String>,
-    /// gRPC service name; the method path is `/{service_name}/Tun`.
+    /// gRPC service name; the method path is `/{service_name}/Tun` or
+    /// `/{service_name}/TunMulti`.
     pub service_name: Option<String>,
+    /// Select the gRPC `TunMulti` method and `MultiHunk` framing on outbounds.
+    pub multi_mode: bool,
     /// WebSocket permessage-deflate.
     pub compression: bool,
     /// WebSocket subprotocols in preference order.
@@ -458,6 +461,7 @@ impl Default for StreamTransport {
             path: "/".into(),
             host: None,
             service_name: None,
+            multi_mode: false,
             compression: false,
             subprotocols: None,
             origins: None,

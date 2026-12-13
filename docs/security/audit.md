@@ -41,7 +41,9 @@ auto).
   UDP packets, WebSocket messages, and HTTP/2 frames have fixed bounds checked
   before allocation or copying. gRPC gun mode validates `POST`, the service
   path, `application/grpc`, a 4 MiB message cap, the protobuf `Hunk` field, and
-  `grpc-status` trailers. XHTTP stream-one validates `POST`, the normalized
+  `grpc-status` trailers; multi mode additionally bounds each `MultiHunk` to
+  1024 data entries, rejects unknown fields and trailing bytes, and concatenates
+  entries into the same stream (ADR-0053). XHTTP stream-one validates `POST`, the normalized
   path, `application/grpc`, and a bounded `x_padding` value; XHTTP stream-up
   adds path session IDs, a 128-entry per-inbound session table, a 30-second
   unpaired TTL, and bounded keep-alive padding. XHTTP packet-up adds

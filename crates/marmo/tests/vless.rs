@@ -122,6 +122,15 @@ fn vless_grpc_outbound(server: SocketAddr) -> String {
     )
 }
 
+fn vless_grpc_multi_outbound(server: SocketAddr) -> String {
+    format!(
+        r#"{{ "tag": "vl", "protocol": "vless", "server": "{server}",
+             "uuid": "{UUID}", "tls": {{ "insecure": true }},
+             "transport": {{ "network": "grpc", "service_name": "svc",
+                             "multi_mode": true }} }}"#
+    )
+}
+
 fn vless_xudp_outbound(server: SocketAddr) -> String {
     format!(
         r#"{{ "tag": "vl", "protocol": "vless", "server": "{server}",
@@ -635,6 +644,32 @@ async fn relays_through_vless_grpc() {
     let (echo, echo_task) = tcp_echo().await;
     let (front, front_instance, proxy_instance) =
         ws_chain(vless_grpc_inbound(), vless_grpc_outbound).await;
+
+    let mut client = TcpStream::connect(front).await.expect("connect");
+    socks5_connect_on(&mut client, echo).await;
+    let payload: Vec<u8> = (0..64_000).map(|index| (index % 251) as u8).collect();
+    let (mut reader, mut writer) = client.into_split();
+    let write = writer.write_all(&payload);
+    let read = async {
+        let mut received = vec![0_u8; payload.len()];
+        reader.read_exact(&mut received).await.expect("read");
+        received
+    };
+    let (written, echoed) = tokio::join!(write, read);
+    written.expect("write");
+    assert_eq!(echoed, payload);
+    assert!(proxy_instance.metrics().h2_streams_accepted >= 1);
+
+    front_instance.stop().await;
+    proxy_instance.stop().await;
+    echo_task.shutdown().await;
+}
+
+#[tokio::test]
+async fn relays_through_vless_grpc_multi() {
+    let (echo, echo_task) = tcp_echo().await;
+    let (front, front_instance, proxy_instance) =
+        ws_chain(vless_grpc_inbound(), vless_grpc_multi_outbound).await;
 
     let mut client = TcpStream::connect(front).await.expect("connect");
     socks5_connect_on(&mut client, echo).await;
