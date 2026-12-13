@@ -363,6 +363,33 @@ ECDSA certificate over loopback and `transport.xmux` on the marmo outbound:
 The tests are ignored by default:
 `cargo test -p marmo --test interop xmux -- --ignored --nocapture`.
 
+## XHTTP packet-up migration
+
+Checked 2026-12-13 against Xray 26.11.9 on macOS arm64, using the fixture
+ECDSA certificate over loopback, `mode: "auto"`, a 3 MB payload, and
+`xmux: { "maxConnections": 1, "hMaxRequestTimes": 2 }`:
+
+- marmo VLESS XHTTP H2 outbound -> Xray server: the 3 MB echo passed and the
+  snapshot reported at least two XHTTP connections opened. The GET stayed on
+  the original connection and POSTs migrated after the request budget was
+  exhausted.
+- marmo VLESS XHTTP H3 outbound -> Xray server: the same test passed over QUIC.
+- Xray VLESS XHTTP H2 client -> marmo inbound: passed. The Xray client migrated
+  POSTs to a second physical connection; the marmo inbound paired them by
+  session path.
+- Xray VLESS XHTTP H3 client -> marmo inbound: the reference client failed.
+  Xray 26.11.9 logs the exhausted migration client with `Running = 0` and
+  `LeftRequests = 0`, closes its H3 transport, and the download ends with an
+  early EOF. Marmo's inbound accepts migrated POSTs over H3 in the loopback
+  suite, so this is recorded as a reference limitation, not a marmo server
+  rejection.
+- The migration connections are bounded by `maxConnections + maxMigrations`;
+  the marmo loopback test also covers the fallback path when no migration slot
+  is available.
+
+The tests are ignored by default:
+`cargo test -p marmo --test interop xhttp_packet_migration -- --ignored --nocapture`.
+
 ## XHTTP stream-up
 
 Checked 2026-12-05 against Xray 26.11.9 on macOS arm64, using the fixture
@@ -433,9 +460,10 @@ The shared codec is documented in [`vless.md`](vless.md) and
 
 - No live third-party servers are used.
 - HTTP/2 reference interop depends on V2Ray or older Xray builds.
-- TUN is out of scope for this record. XHTTP `auto` is covered above; XMUX is
-  covered above; packet-up mid-session POST migration is P3-19 and is not
-  covered.
+- TUN is out of scope for this record. XHTTP `auto`, XMUX, and packet-up POST
+  migration are covered above. Xray 26.11.9's H3 client closes migration
+  connections, so the H3 client -> marmo inbound migration case is a reference
+  limitation; marmo's H3 outbound and loopback server paths pass.
 - gRPC reference interop covers gun and multi mode for VLESS and VMess.
 - SOCKS5 half-close through reference clients is not a reliable interop
   signal; reference-to-reference control also loses the reply after a client

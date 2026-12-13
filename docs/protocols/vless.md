@@ -203,8 +203,8 @@ over TLS + HTTP/2 under ADR-0039; P3-14 implements `stream-one` over QUIC/H3
 under ADR-0040. `stream-up` is P3-15 under ADR-0041 and `packet-up`
 is P3-16 under ADR-0042, both over H2 and H3. `auto` is implemented under
 ADR-0054: clients resolve it to `packet-up`, and servers accept all three
-modes. XMUX is implemented under ADR-0047. P3-19 remains a follow-up and is
-not a Phase 3 gate item.
+modes. XMUX is implemented under ADR-0047, and packet-up POST migration is
+implemented under ADR-0055. P3-19 is not a Phase 3 gate item.
 
 Implemented scope:
 
@@ -220,7 +220,8 @@ Implemented scope:
   `"from-to"` strings. Missing or all-zero XMUX follows Xray's defaults (three
   connections, 600..900 requests, 1800..3000 seconds, 45/10-second keepalive).
   Marmo caps the policy at 16 connections and 256 sessions; an inbound rejects
-  the field. Packet-up POST migration is P3-19.
+  the field. Packet-up POSTs migrate to a bounded migration connection when the
+  request or age budget is exhausted (ADR-0055).
 - `stream-one`: one HTTP request/response whose bodies carry the VLESS byte
   stream. `stream-up`: an upload `POST /path/{session}` and download
   `GET /path/{session}` paired by session ID. `packet-up`: one download
@@ -228,7 +229,10 @@ Implemented scope:
   `POST /path/{session}/{seq}` requests. An inbound configured for stream-up
   also accepts stream-one; packet-up accepts only packet-up. An `auto` inbound
   accepts all three and claims one upload kind per session ID; a download may
-  arrive before the upload and a kind conflict closes the session.
+  arrive before the upload and a kind conflict closes the session. A packet-up
+  session keeps its GET on the original connection and moves POSTs to a
+  migration connection after the request budget or age limit; the total is
+  bounded by `maxConnections + maxMigrations`.
 - The server bounds unfinished sessions to 128 per inbound, expires unpaired
   sessions after 30 seconds, and writes POST keep-alive padding every 20–80
   seconds. An `auto` inbound uses one table for the total bound, not 128 per
@@ -249,7 +253,7 @@ Implemented scope:
   connections and caps the policy at 16, with 64 sessions per connection.
   `auto` follows the same H2/H3 resolution (ADR-0054).
 - No h2c, `downloadSettings`, or custom headers. Packet-up POST migration is
-  P3-19.
+  implemented under ADR-0055.
 - Clean-room from the public Xray XHTTP description. Sources: Xray discussion
   4113 (2024-12-05), the Xray XHTTP documentation page, and Xray 26.11.9
   behavior. Reference results are in [`interop.md`](interop.md).

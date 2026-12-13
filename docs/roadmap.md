@@ -13,7 +13,7 @@
 | 0 | Decisions, workspace, CI, baseline | Complete |
 | 1 | Minimal usable proxy | Complete |
 | 2 | Full protocol/transport set, routing depth, selectors, DNS | Complete |
-| 3 | QUIC, TUIC, Hysteria2, gRPC, XHTTP | In progress |
+| 3 | QUIC, TUIC, Hysteria2, gRPC, XHTTP | Complete |
 | 4 | TUN/transparent, platform hardening, production-readiness review | Not started |
 
 Phase 2 is closed; Phase 3 is the only remaining implementation phase before
@@ -79,8 +79,8 @@ connection plane and `mux` configuration under ADR-0043/ADR-0044.
 
 ## Phase 3 — QUIC, TUIC, Hysteria2, gRPC, XHTTP
 
-**Status: in progress.** P3-1 through P3-18 and P3-20 are complete. P3-19 is
-the remaining XHTTP follow-up and is not a gate item.
+**Status: complete.** P3-1 through P3-20 are complete. P3-19 was the remaining
+XHTTP follow-up and is not a gate item.
 
 | ID | Item | Status | Depends on | Exit criteria | Estimate |
 | --- | --- | --- | --- | --- | --- |
@@ -102,7 +102,7 @@ the remaining XHTTP follow-up and is not a gate item.
 | P3-16 | XHTTP packet-up | Done | P3-6, P3-14 | H2 and H3 sequential POST framing with session and sequence, bounded reorder buffer, `scMaxEachPostBytes`, CDN interop; auto is P3-18 (ADR-0042) | 5–6 d |
 | P3-17 | XHTTP XMUX connection reuse | Done | P3-6; P3-14 for h3 | Xray-compatible `transport.xmux` defaults and ranges, bounded `maxConcurrency`, `maxConnections`, `cMaxReuseTimes`, `hMaxRequestTimes`, `hMaxReusableSecs`, `hKeepAlivePeriod`; H2/H3 outbound integration; no unbounded connections; Xray interop; packet-up migration is P3-19 (ADR-0047) | 4–6 d |
 | P3-18 | XHTTP `auto` mode | Done | P3-15, P3-16 | Client `auto` resolves to packet-up; server dispatches stream-one, stream-up, and packet-up over H2/H3; one upload kind per session; omitted mode defaults to auto; Xray interop (ADR-0054) | 3–5 d |
-| P3-19 | XHTTP packet-up POST migration | Planned (follow-up) | P3-16, P3-17 | Migrate packet-up POSTs to a fresh physical connection when `hMaxRequestTimes` is exhausted without breaking the download stream; bounded; Xray interop | 1–2 d |
+| P3-19 | XHTTP packet-up POST migration | Done | P3-16, P3-17 | Packet-up POSTs migrate to a bounded migration connection when `hMaxRequestTimes` or `hMaxReusableSecs` is exhausted; GET stays on the original connection; total connections bounded; Xray interop (ADR-0055) | 5–7 d |
 | P3-20 | Hysteria2 Salamander GSO/GRO batching | Done | P3-10 | Bounded segment-aware sends, buffered salts, 64-segment cap, GRO compaction, no MTU/interop regression; Linux benchmark +36% over P3-10 single-segment (444.9 vs 327.4 MiB/s) and above Hysteria 2.14.0 Salamander (238.7 MiB/s). The former ≥95%-of-plain target is withdrawn because per-packet BLAKE2b is mandatory (ADR-0051) | 1–2 d |
 
 XHTTP is newer than ADR-0002: current Xray releases removed HTTP/2 in favour
@@ -117,11 +117,12 @@ closed under ADR-0054: clients resolve it to `packet-up`; servers dispatch all
 three modes with one kind per session and a single bounded session table. P3-17
 is closed: `transport.xmux` provides bounded connection-reuse policy for H2 and
 H3, aligned with Xray's field names, ranges, defaults, and keepalive behavior
-(ADR-0047), with every connection and session hard-capped. P3-19 is the
-packet-up POST migration split out of P3-17 because it crosses the HTTP
-adapter/pool boundary. Phase 4 does not depend on P3-17 or P3-19.
-`downloadSettings`, custom headers, and other Xray `extra` settings remain out
-of scope until a separate measured need.
+(ADR-0047), with every connection and session hard-capped. P3-19 is closed
+under ADR-0055: packet-up POSTs move to a bounded migration connection while
+the GET stays on the original connection, and the XHTTP H2/H3 stream budget is
+128. Phase 4 does not depend on P3-17 or P3-19. `downloadSettings`, custom
+headers, and other Xray `extra` settings remain out of scope until a separate
+measured need.
 
 TUIC v5 is the current protocol version; v4 is the obsolete, incompatible
 generation and is not planned (a new ADR and an embedder requirement would be
@@ -154,8 +155,8 @@ VMess, including Mux.Cool over the multi stream.
 interop against self-hosted reference implementations; gRPC gun and multi
 framing/trailer tests; XHTTP ADR and H2
 stream-one interop, plus P3-14 h3, P3-15 stream-up, P3-16 packet-up, P3-17
-XMUX, and P3-18 auto, are complete; P3-19 migration is not a gate item;
-fuzz/decoder coverage where a new codec exists; docs updated.
+XMUX, P3-18 auto, and P3-19 migration, are complete; fuzz/decoder coverage
+where a new codec exists; docs updated.
 
 Open question: whether `quinn` will expose a controller-provided pacing rate;
 if so, ADR-0050 can be superseded with the reference 2× BDP window and an exact
@@ -192,7 +193,7 @@ P1 core (net, config, relay, limits)
   +--> P2-3 TLS -----+--> P2-4 WS/H2 --+--> P2-12 H2 pooling
   |                                    +--> P3-5 gRPC --> P3-13 gRPC TunMulti (done)
   |                                    +--> P3-6 XHTTP stream-one
-  |                                           |--> P3-14 XHTTP h3 --> P3-17 XHTTP XMUX (ADR-0047) --> P3-19 packet-up POST migration (also needs P3-16)
+  |                                           |--> P3-14 XHTTP h3 --> P3-17 XHTTP XMUX (ADR-0047) --> P3-19 packet-up POST migration (done)
   |                                           |         |--> P3-15 XHTTP stream-up --> P3-18 XHTTP auto (done)
   |                                           +--> P3-16 XHTTP packet-up --> P3-18 XHTTP auto (done)
   +--> P2-5 selectors/health
@@ -226,8 +227,9 @@ P1 core (net, config, relay, limits)
    defaults, and keepalive with hard connection and session caps (ADR-0047).
    `auto` is closed under ADR-0054: clients resolve it to `packet-up`, servers
    accept all three modes, omitted `mode` defaults to `auto`, and the server
-   keeps one upload kind and one bounded session table per inbound. P3-19
-   follows P3-16 and P3-17 for packet-up POST migration. P3-13 is closed under
+   keeps one upload kind and one bounded session table per inbound. P3-19 is
+   closed under ADR-0055: packet-up POSTs migrate to a bounded connection pool
+   while the GET stays on the original connection. P3-13 is closed under
    ADR-0053: `multi_mode` selects `TunMulti`/`MultiHunk` batching without
    changing connection or session reuse.
 4. P3-7 is closed: it adds a bounded multi-user credential table to the TUIC

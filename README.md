@@ -20,7 +20,8 @@ proxy protocols, rule-based routing, and latency-aware outbound selection.
   `mode: "transport"` uses the HTTP/2 pool. HTTP/2 connections are pooled and
   carry many streams per connection (ADR-0031, ADR-0044). XHTTP runs `auto`,
   `stream-one`, `stream-up`, and `packet-up` over H2 and H3; `transport.xmux`
-  follows Xray's connection-reuse policy with hard caps (ADR-0039..ADR-0054).
+  follows Xray's connection-reuse policy with hard caps, and packet-up POSTs
+  migrate to a bounded connection after the request budget (ADR-0039..ADR-0055).
   TUIC supports TCP,
   native QUIC datagram UDP, and quic-mode stream UDP, with a bounded
   four-connection pool when `mux.mode` is `auto` or `transport` (ADR-0036,

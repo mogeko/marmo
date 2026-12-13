@@ -70,7 +70,7 @@ ADR-0017 onward.
 | [0044](0044-mux-config.md) | Mux and UDP configuration | Accepted (2026-12-06) | two-axis `mux` object; `xudp` becomes UDP carriage; no booleans; schema 3 |
 | [0045](0045-schema-versioning.md) | Schema revision policy | Accepted (2026-12-06) | single monotonic revision; 3 now; one accepted revision; freeze at the stability milestone |
 | [0046](0046-quic-pooling.md) | QUIC connection pooling | Accepted (2026-12-07) | four-connection pool; 64 sessions per connection; least-loaded; `mux.mode` for TUIC/Hysteria2 |
-| [0047](0047-xhttp-xmux.md) | XHTTP XMUX connection reuse | Accepted (2026-12-07) | Xray-compatible `transport.xmux`; reference defaults/ranges; bounded reuse policy on `SessionPool`; H2/H3 integration; packet-up migration is P3-19 |
+| [0047](0047-xhttp-xmux.md) | XHTTP XMUX connection reuse | Accepted (2026-12-07) | Xray-compatible `transport.xmux`; reference defaults/ranges; bounded reuse policy on `SessionPool`; H2/H3 integration; packet-up migration closed by ADR-0055 |
 | [0048](0048-tuic-multi-user.md) | TUIC v5 multi-user inbound | Accepted (2026-12-10) | bounded credential table (1024); schema 3; no user-management API |
 | [0049](0049-hysteria2-multi-user.md) | Hysteria2 multi-user authentication | Accepted (2026-12-11) | shared `users` array; ASCII case-insensitive IDs; 1024 entries; schema 3; no verifier storage |
 | [0050](0050-hysteria2-brutal-parity.md) | Hysteria2 Brutal pacing parity within `quinn` 0.11 | Accepted (2026-12-11) | ACK-delay-compensated 1×–2× BDP window; ackRate loss compensation; BBR fallback; CC-RX selection; no fork |

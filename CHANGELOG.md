@@ -5,6 +5,16 @@ API stability; APIs and behavior may change between minor releases.
 
 ## Unreleased
 
+- Add XHTTP packet-up POST migration (ADR-0055, P3-19): a packet-up session
+  keeps its download GET on the original connection and moves POSTs to a
+  bounded migration connection when `hMaxRequestTimes` or `hMaxReusableSecs`
+  is exhausted. The migration pool is capped at
+  `maxConnections + maxMigrations <= 32`; XHTTP H2/H3 stream budgets rise to
+  128 for the 64-session XMUX target. The no-slot fallback keeps the request
+  budget soft. XMUX interop passed for marmo outbounds over H2/H3 and for an
+  Xray H2 client; Xray 26.11.9's H3 client closes migration connections and is
+  recorded as a reference limitation.
+
 - Add XHTTP auto mode (ADR-0054, P3-18): `transport.mode` accepts `auto` and
   now defaults to it. Clients resolve `auto` to `packet-up`; inbounds accept
   `stream-one`, `stream-up`, and `packet-up`, park a download until the first
