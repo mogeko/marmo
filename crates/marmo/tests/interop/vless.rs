@@ -57,6 +57,21 @@ async fn tcp_through_socks(proxy: SocketAddr, target: SocketAddr) {
     assert_eq!(echoed, payload);
 }
 
+async fn large_tcp_through_socks(proxy: SocketAddr, target: SocketAddr) {
+    let client = socks5_connect(proxy, target).await;
+    let payload: Vec<u8> = (0..3_000_000).map(|index| (index % 251) as u8).collect();
+    let (mut reader, mut writer) = client.into_split();
+    let write = writer.write_all(&payload);
+    let read = async {
+        let mut received = vec![0_u8; payload.len()];
+        reader.read_exact(&mut received).await.expect("read");
+        received
+    };
+    let (written, echoed) = tokio::join!(write, read);
+    written.expect("write");
+    assert_eq!(echoed, payload);
+}
+
 async fn udp_through_socks(proxy: SocketAddr, target: SocketAddr) {
     let (control, relay) = socks5_udp_associate(proxy).await;
     let datagram = UdpSocket::bind(("127.0.0.1", 0)).await.expect("udp bind");
@@ -1750,6 +1765,122 @@ fn with_xmux(config: String, xmux: &str) -> String {
             r#""transport": {{ "network": "xhttp", "mode": "stream-one", "path": "/xhttp", "xmux": {xmux} }}"#
         ),
     )
+}
+
+fn with_packet_xmux(config: String, xmux: &str) -> String {
+    config.replace(
+        r#""transport": { "network": "xhttp", "mode": "stream-one", "path": "/xhttp" }"#,
+        &format!(
+            r#""transport": {{ "network": "xhttp", "mode": "auto", "path": "/xhttp", "xmux": {xmux} }}"#
+        ),
+    )
+}
+
+fn xray_packet_client(config: String) -> String {
+    config.replace(
+        r#""xhttpSettings": { "path": "/xhttp", "mode": "stream-one" }"#,
+        r#""xhttpSettings": { "path": "/xhttp", "mode": "auto", "xmux": { "maxConnections": 1, "hMaxRequestTimes": 2 } }"#,
+    )
+}
+
+#[test]
+#[ignore = "requires a local xray binary"]
+fn vless_xhttp_packet_migration_outbound_interop_with_xray() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (tcp_echo, tcp_task) = tcp_echo().await;
+        let port = free_port();
+        let xray = start_xray(&xray_auto(xray_vless_xhttp_server(port)), port).await;
+        let server = SocketAddr::from(([127, 0, 0, 1], port));
+        let instance = MarmoInstance::start(&with_packet_xmux(
+            marmo_xhttp_outbound(server),
+            r#"{ "maxConnections": 1, "hMaxRequestTimes": 2 }"#,
+        ))
+        .await;
+        large_tcp_through_socks(instance.address(), tcp_echo).await;
+        assert!(instance.metrics().xhttp_connections_opened >= 2);
+        instance.stop().await;
+        drop(xray);
+        tcp_task.shutdown().await;
+    });
+}
+
+#[test]
+#[ignore = "requires a local xray binary"]
+fn vless_xhttp_packet_migration_h3_outbound_interop_with_xray() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (tcp_echo, tcp_task) = tcp_echo().await;
+        let port = free_port();
+        let xray = start_xray_h3(&xray_auto(xray_vless_xhttp_h3_server(port)), port).await;
+        let server = SocketAddr::from(([127, 0, 0, 1], port));
+        let instance = MarmoInstance::start(&with_packet_xmux(
+            marmo_xhttp_h3_outbound(server),
+            r#"{ "maxConnections": 1, "hMaxRequestTimes": 2 }"#,
+        ))
+        .await;
+        large_tcp_through_socks(instance.address(), tcp_echo).await;
+        assert!(instance.metrics().xhttp_connections_opened >= 2);
+        instance.stop().await;
+        drop(xray);
+        tcp_task.shutdown().await;
+    });
+}
+
+#[test]
+#[ignore = "requires a local xray binary"]
+fn vless_xhttp_packet_migration_interop_with_xray_client() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (tcp_echo, tcp_task) = tcp_echo().await;
+        let instance = MarmoInstance::start(&marmo_auto(marmo_xhttp_inbound())).await;
+        let inbound = instance.address();
+        let socks_port = free_port();
+        let xray = start_xray(
+            &xray_packet_client(xray_xhttp_client(socks_port, inbound)),
+            socks_port,
+        )
+        .await;
+        let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
+        large_tcp_through_socks(socks, tcp_echo).await;
+        instance.stop().await;
+        drop(xray);
+        tcp_task.shutdown().await;
+    });
+}
+
+#[test]
+#[ignore = "requires a local xray binary; Xray 26.11.9 H3 client closes migration connections"]
+fn vless_xhttp_packet_migration_h3_interop_with_xray_client() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (tcp_echo, tcp_task) = tcp_echo().await;
+        let instance = MarmoInstance::start(&marmo_auto(marmo_xhttp_h3_inbound())).await;
+        let inbound = instance.address();
+        let socks_port = free_port();
+        let xray = start_xray(
+            &xray_packet_client(xray_xhttp_h3_client(socks_port, inbound)),
+            socks_port,
+        )
+        .await;
+        let socks = SocketAddr::from(([127, 0, 0, 1], socks_port));
+        large_tcp_through_socks(socks, tcp_echo).await;
+        instance.stop().await;
+        drop(xray);
+        tcp_task.shutdown().await;
+    });
 }
 
 #[test]
