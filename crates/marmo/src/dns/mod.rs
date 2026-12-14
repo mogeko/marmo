@@ -9,9 +9,15 @@
 pub(crate) struct DnsRuntime;
 
 #[cfg(feature = "dns")]
-mod imp;
+mod api;
+#[cfg(feature = "dns")]
+mod hickory;
+#[cfg(feature = "dns")]
+mod runtime;
 
 #[cfg(feature = "dns")]
-pub use imp::{DnsAnswer, DnsError, DnsFuture, DnsResolver};
+pub(crate) use self::api::DnsBuildError;
 #[cfg(feature = "dns")]
-pub(crate) use imp::{DnsBuildError, DnsRuntime};
+pub use self::api::{DnsAnswer, DnsError, DnsFuture, DnsResolver};
+#[cfg(feature = "dns")]
+pub(crate) use self::runtime::DnsRuntime;
