@@ -1,93 +1,101 @@
 //! Inbound protocol and transport validation.
 
+use super::super::model::Inbound;
+use super::super::model::auth::Obfs;
+use super::super::model::auth::{Hysteria2Auth, Hysteria2User, TuicUser};
+use super::conversion_endpoint;
+use super::conversion_error;
+use super::conversion_method_text;
+use super::conversion_secret_text;
+use super::conversion_uuid_text;
 use super::transport::{is_h3_alpn, validate_alpn, validate_transport_shape};
 use super::*;
 
-pub(super) fn validate_inbounds(inbounds: &[RawInbound]) -> Result<(), ConfigError> {
-    for (index, inbound) in inbounds.iter().enumerate() {
-        if inbound.tag.is_empty() {
-            return Err(fail(format!("inbounds[{index}].tag"), "must not be empty"));
+pub(super) fn validate_inbound(
+    inbound: &RawInbound, index: usize, previous: &[RawInbound],
+) -> Result<(), ConfigError> {
+    if inbound.tag.is_empty() {
+        return Err(fail(format!("inbounds[{index}].tag"), "must not be empty"));
+    }
+    for previous in previous {
+        if previous.tag == inbound.tag {
+            return Err(fail(
+                format!("inbounds[{index}].tag"),
+                format!("duplicate '{}'", inbound.tag),
+            ));
         }
-        for previous in &inbounds[..index] {
-            if previous.tag == inbound.tag {
+    }
+
+    let endpoint = Endpoint::parse(&inbound.listen).map_err(|_| {
+        fail(
+            format!("inbounds[{index}].listen"),
+            format!("invalid endpoint '{}'", inbound.listen),
+        )
+    })?;
+    if !endpoint.is_ip() {
+        return Err(fail(
+            format!("inbounds[{index}].listen"),
+            "must be an IP endpoint",
+        ));
+    }
+
+    validate_sniffing(inbound.sniffing.as_ref(), index)?;
+    if inbound.users.is_some()
+        && !matches!(
+            inbound.protocol,
+            RawInboundProtocol::Tuic | RawInboundProtocol::Hysteria2
+        )
+    {
+        return Err(fail(
+            format!("inbounds[{index}].users"),
+            "only applies to tuic and hysteria2",
+        ));
+    }
+    if inbound.protocol != RawInboundProtocol::Tuic
+        && (inbound.congestion_control.is_some()
+            || inbound.udp_relay_mode.is_some()
+            || inbound.auth_timeout_s.is_some()
+            || inbound.heartbeat_s.is_some())
+    {
+        return Err(fail(
+            format!("inbounds[{index}]"),
+            "congestion_control, udp_relay_mode, auth_timeout_s, and heartbeat_s only apply to tuic",
+        ));
+    }
+    if inbound.protocol != RawInboundProtocol::Hysteria2
+        && (inbound.congestion.is_some()
+            || inbound.bandwidth.is_some()
+            || inbound.udp.is_some()
+            || inbound.masquerade.is_some()
+            || inbound.obfs.is_some())
+    {
+        return Err(fail(
+            format!("inbounds[{index}]"),
+            "congestion, bandwidth, udp, masquerade, and obfs only apply to hysteria2",
+        ));
+    }
+
+    match inbound.protocol {
+        RawInboundProtocol::Socks5 | RawInboundProtocol::Http => {
+            if inbound.method.is_some()
+                || inbound.password.is_some()
+                || inbound.uuid.is_some()
+                || inbound.tls.is_some()
+                || inbound.transport.is_some()
+                || inbound.fallback.is_some()
+            {
                 return Err(fail(
-                    format!("inbounds[{index}].tag"),
-                    format!("duplicate '{}'", inbound.tag),
+                    format!("inbounds[{index}]"),
+                    "socks5/http do not take credentials, TLS, or fallback",
                 ));
             }
         }
-
-        let endpoint = Endpoint::parse(&inbound.listen).map_err(|_| {
-            fail(
-                format!("inbounds[{index}].listen"),
-                format!("invalid endpoint '{}'", inbound.listen),
-            )
-        })?;
-        if !endpoint.is_ip() {
-            return Err(fail(
-                format!("inbounds[{index}].listen"),
-                "must be an IP endpoint",
-            ));
-        }
-
-        validate_sniffing(inbound.sniffing.as_ref(), index)?;
-        if inbound.users.is_some()
-            && !matches!(
-                inbound.protocol,
-                RawInboundProtocol::Tuic | RawInboundProtocol::Hysteria2
-            )
-        {
-            return Err(fail(
-                format!("inbounds[{index}].users"),
-                "only applies to tuic and hysteria2",
-            ));
-        }
-        if inbound.protocol != RawInboundProtocol::Tuic
-            && (inbound.congestion_control.is_some()
-                || inbound.udp_relay_mode.is_some()
-                || inbound.auth_timeout_s.is_some()
-                || inbound.heartbeat_s.is_some())
-        {
-            return Err(fail(
-                format!("inbounds[{index}]"),
-                "congestion_control, udp_relay_mode, auth_timeout_s, and heartbeat_s only apply to tuic",
-            ));
-        }
-        if inbound.protocol != RawInboundProtocol::Hysteria2
-            && (inbound.congestion.is_some()
-                || inbound.bandwidth.is_some()
-                || inbound.udp.is_some()
-                || inbound.masquerade.is_some()
-                || inbound.obfs.is_some())
-        {
-            return Err(fail(
-                format!("inbounds[{index}]"),
-                "congestion, bandwidth, udp, masquerade, and obfs only apply to hysteria2",
-            ));
-        }
-
-        match inbound.protocol {
-            RawInboundProtocol::Socks5 | RawInboundProtocol::Http => {
-                if inbound.method.is_some()
-                    || inbound.password.is_some()
-                    || inbound.uuid.is_some()
-                    || inbound.tls.is_some()
-                    || inbound.transport.is_some()
-                    || inbound.fallback.is_some()
-                {
-                    return Err(fail(
-                        format!("inbounds[{index}]"),
-                        "socks5/http do not take credentials, TLS, or fallback",
-                    ));
-                }
-            }
-            RawInboundProtocol::Shadowsocks => validate_shadowsocks_inbound(inbound, index)?,
-            RawInboundProtocol::Trojan => validate_trojan_inbound(inbound, index)?,
-            RawInboundProtocol::Tuic => validate_tuic_inbound(inbound, index)?,
-            RawInboundProtocol::Hysteria2 => validate_hysteria2_inbound(inbound, index)?,
-            RawInboundProtocol::Vless => validate_vless_inbound(inbound, index)?,
-            RawInboundProtocol::Vmess => validate_vmess_inbound(inbound, index)?,
-        }
+        RawInboundProtocol::Shadowsocks => validate_shadowsocks_inbound(inbound, index)?,
+        RawInboundProtocol::Trojan => validate_trojan_inbound(inbound, index)?,
+        RawInboundProtocol::Tuic => validate_tuic_inbound(inbound, index)?,
+        RawInboundProtocol::Hysteria2 => validate_hysteria2_inbound(inbound, index)?,
+        RawInboundProtocol::Vless => validate_vless_inbound(inbound, index)?,
+        RawInboundProtocol::Vmess => validate_vmess_inbound(inbound, index)?,
     }
     Ok(())
 }
@@ -405,6 +413,208 @@ pub(super) fn validate_hysteria2_inbound(
     Ok(())
 }
 
+pub(super) fn validate_typed_inbounds(inbounds: &[Inbound]) -> Result<(), ConfigError> {
+    let mut tags = HashSet::with_capacity(inbounds.len());
+    for (index, inbound) in inbounds.iter().enumerate() {
+        let tag = inbound.tag();
+        if tag.is_empty() {
+            return Err(fail(format!("inbounds[{index}].tag"), "must not be empty"));
+        }
+        if !tags.insert(tag) {
+            return Err(fail(
+                format!("inbounds[{index}].tag"),
+                format!("duplicate '{tag}'"),
+            ));
+        }
+        if !inbound.listen().is_ip() {
+            return Err(fail(
+                format!("inbounds[{index}].listen"),
+                "must be an IP endpoint",
+            ));
+        }
+        validate_typed_inbound(inbound, index)?;
+    }
+    Ok(())
+}
+
+fn validate_typed_inbound(inbound: &Inbound, index: usize) -> Result<(), ConfigError> {
+    match inbound {
+        Inbound::Socks5 { sniffing, .. } | Inbound::Http { sniffing, .. } => {
+            validate_sniffing(sniffing.as_ref(), index)
+        }
+        Inbound::Shadowsocks {
+            method,
+            password,
+            sniffing,
+            ..
+        } => {
+            validate_sniffing(sniffing.as_ref(), index)?;
+            if !valid_ss2022_key(password.expose(), method.key_len()) {
+                return Err(fail(
+                    format!("inbounds[{index}].password"),
+                    "invalid base64 or key length",
+                ));
+            }
+            Ok(())
+        }
+        Inbound::Trojan {
+            password,
+            tls,
+            sniffing,
+            ..
+        } => {
+            validate_sniffing(sniffing.as_ref(), index)?;
+            if password.expose().is_empty() {
+                return Err(fail(
+                    format!("inbounds[{index}].password"),
+                    "must not be empty",
+                ));
+            }
+            validate_inbound_tls(tls, index)?;
+            validate_inbound_tls_auth(tls, index)
+        }
+        Inbound::Tuic {
+            users,
+            tls,
+            auth_timeout_s,
+            sniffing,
+            ..
+        } => {
+            validate_sniffing(sniffing.as_ref(), index)?;
+            validate_typed_tuic_users(users, index)?;
+            validate_inbound_tls(tls, index)?;
+            validate_inbound_tls_auth(tls, index)?;
+            validate_tuic_alpn(tls, index)?;
+            if !(1..=60).contains(auth_timeout_s) {
+                return Err(fail(
+                    format!("inbounds[{index}].auth_timeout_s"),
+                    "must be 1..60",
+                ));
+            }
+            Ok(())
+        }
+        Inbound::Hysteria2 {
+            auth,
+            tls,
+            masquerade,
+            obfs,
+            ..
+        } => {
+            validate_typed_hysteria2_auth(auth, index)?;
+            validate_inbound_tls(tls, index)?;
+            validate_inbound_tls_auth(tls, index)?;
+            validate_hysteria2_alpn(tls, index)?;
+            if let Some(masquerade) = masquerade.as_ref() {
+                validate_masquerade(masquerade, &format!("inbounds[{index}].masquerade"))?;
+            }
+            if let Some(Obfs::Salamander { password }) = obfs.as_ref() {
+                validate_obfs_password(password.expose(), index, "inbounds")?;
+            }
+            Ok(())
+        }
+        Inbound::Vless {
+            tls,
+            transport,
+            sniffing,
+            ..
+        } => {
+            validate_sniffing(sniffing.as_ref(), index)?;
+            validate_inbound_tls(tls, index)?;
+            validate_inbound_tls_auth(tls, index)?;
+            validate_alpn(tls.alpn.as_deref(), None, &format!("inbounds[{index}].tls"))?;
+            validate_inbound_transport_fields(transport.as_ref(), Some(tls), index, true)
+        }
+        Inbound::Vmess {
+            tls,
+            transport,
+            sniffing,
+            ..
+        } => {
+            validate_sniffing(sniffing.as_ref(), index)?;
+            if let Some(tls) = tls.as_ref() {
+                validate_inbound_tls(tls, index)?;
+                validate_inbound_tls_auth(tls, index)?;
+                validate_alpn(tls.alpn.as_deref(), None, &format!("inbounds[{index}].tls"))?;
+            }
+            validate_inbound_transport_fields(transport.as_ref(), tls.as_ref(), index, false)
+        }
+    }
+}
+
+fn validate_typed_tuic_users(users: &[TuicUser], index: usize) -> Result<(), ConfigError> {
+    if users.is_empty() {
+        return Err(fail(
+            format!("inbounds[{index}].users"),
+            "must not be empty",
+        ));
+    }
+    if users.len() > MAX_TUIC_USERS {
+        return Err(fail(
+            format!("inbounds[{index}].users"),
+            format!("must contain at most {MAX_TUIC_USERS} entries"),
+        ));
+    }
+    let mut seen = HashSet::with_capacity(users.len());
+    for (user_index, user) in users.iter().enumerate() {
+        let path = format!("inbounds[{index}].users[{user_index}]");
+        if user.password.expose().is_empty() {
+            return Err(fail(format!("{path}.password"), "must not be empty"));
+        }
+        if !seen.insert(&user.uuid) {
+            return Err(fail(format!("{path}.uuid"), "duplicate UUID"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_typed_hysteria2_auth(auth: &Hysteria2Auth, index: usize) -> Result<(), ConfigError> {
+    match auth {
+        Hysteria2Auth::Password(password) => {
+            if password.expose().is_empty() {
+                return Err(fail(
+                    format!("inbounds[{index}].password"),
+                    "must not be empty",
+                ));
+            }
+            Ok(())
+        }
+        Hysteria2Auth::Users(users) => {
+            if users.is_empty() {
+                return Err(fail(
+                    format!("inbounds[{index}].users"),
+                    "must not be empty",
+                ));
+            }
+            if users.len() > MAX_HYSTERIA2_USERS {
+                return Err(fail(
+                    format!("inbounds[{index}].users"),
+                    format!("must contain at most {MAX_HYSTERIA2_USERS} entries"),
+                ));
+            }
+            let mut seen = HashSet::with_capacity(users.len());
+            for (user_index, user) in users.iter().enumerate() {
+                let path = format!("inbounds[{index}].users[{user_index}]");
+                if user.id.is_empty() {
+                    return Err(fail(format!("{path}.id"), "must not be empty"));
+                }
+                if !user.id.is_ascii() {
+                    return Err(fail(format!("{path}.id"), "must be ASCII"));
+                }
+                if user.id.contains(':') {
+                    return Err(fail(format!("{path}.id"), "must not contain ':'"));
+                }
+                if user.password.expose().is_empty() {
+                    return Err(fail(format!("{path}.password"), "must not be empty"));
+                }
+                if !seen.insert(user.id.to_ascii_lowercase()) {
+                    return Err(fail(format!("{path}.id"), "duplicate ID"));
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
 pub(super) fn validate_hysteria2_alpn(
     tls: &crate::config::InboundTls, index: usize,
 ) -> Result<(), ConfigError> {
@@ -427,8 +637,14 @@ pub(super) fn validate_obfs(
     let Some(obfs) = obfs else {
         return Ok(());
     };
+    validate_obfs_password(&obfs.password, index, direction)
+}
+
+pub(super) fn validate_obfs_password(
+    password: &str, index: usize, direction: &str,
+) -> Result<(), ConfigError> {
     let path = format!("{direction}[{index}].obfs.password");
-    if !(4..=1024).contains(&obfs.password.len()) {
+    if !(4..=1024).contains(&password.len()) {
         return Err(fail(path, "must be between 4 and 1024 bytes"));
     }
     Ok(())
@@ -590,7 +806,19 @@ pub(super) fn validate_inbound_tls_auth(
 pub(super) fn validate_inbound_transport(
     inbound: &RawInbound, index: usize, tls_required: bool,
 ) -> Result<(), ConfigError> {
-    let Some(transport) = inbound.transport.as_ref() else {
+    validate_inbound_transport_fields(
+        inbound.transport.as_ref(),
+        inbound.tls.as_ref(),
+        index,
+        tls_required,
+    )
+}
+
+pub(super) fn validate_inbound_transport_fields(
+    transport: Option<&StreamTransport>, inbound_tls: Option<&crate::config::InboundTls>,
+    index: usize, tls_required: bool,
+) -> Result<(), ConfigError> {
+    let Some(transport) = transport else {
         return Ok(());
     };
     let base = format!("inbounds[{index}].transport");
@@ -605,7 +833,7 @@ pub(super) fn validate_inbound_transport(
         return Ok(());
     }
 
-    let tls = inbound.tls.as_ref().ok_or_else(|| {
+    let tls = inbound_tls.ok_or_else(|| {
         fail(
             format!("inbounds[{index}].tls"),
             "required for the ws/h2/grpc/xhttp transport",
@@ -656,4 +884,202 @@ pub(super) fn validate_inbound_transport(
         StreamNetwork::Tcp => {}
     }
     Ok(())
+}
+
+impl Inbound {
+    pub(crate) fn from_raw(raw: &RawInbound, index: usize) -> Result<Self, ConfigError> {
+        let tag = raw.tag.clone();
+        let listen = conversion_endpoint(&raw.listen, format!("inbounds[{index}].listen"))?;
+        let sniffing = raw.sniffing.clone();
+        match raw.protocol {
+            RawInboundProtocol::Socks5 => Ok(Self::Socks5 {
+                tag,
+                listen,
+                sniffing,
+            }),
+            RawInboundProtocol::Http => Ok(Self::Http {
+                tag,
+                listen,
+                sniffing,
+            }),
+            RawInboundProtocol::Shadowsocks => {
+                Self::shadowsocks_from_raw(raw, index, tag, listen, sniffing)
+            }
+            RawInboundProtocol::Trojan => Self::trojan_from_raw(raw, index, tag, listen, sniffing),
+            RawInboundProtocol::Tuic => Self::tuic_from_raw(raw, index, tag, listen, sniffing),
+            RawInboundProtocol::Hysteria2 => Self::hysteria2_from_raw(raw, index, tag, listen),
+            RawInboundProtocol::Vless => Self::vless_from_raw(raw, index, tag, listen, sniffing),
+            RawInboundProtocol::Vmess => Ok(Self::Vmess {
+                tag,
+                listen,
+                uuid: conversion_uuid_text(raw.uuid.as_deref(), format!("inbounds[{index}].uuid"))?,
+                tls: raw.tls.clone(),
+                transport: raw.transport.clone(),
+                sniffing,
+            }),
+        }
+    }
+
+    fn shadowsocks_from_raw(
+        raw: &RawInbound, index: usize, tag: String, listen: Endpoint, sniffing: Option<Sniffing>,
+    ) -> Result<Self, ConfigError> {
+        let method =
+            conversion_method_text(raw.method.as_deref(), format!("inbounds[{index}].method"))?;
+        let password = conversion_secret_text(
+            raw.password.as_deref(),
+            format!("inbounds[{index}].password"),
+        )?;
+        Ok(Self::Shadowsocks {
+            tag,
+            listen,
+            method,
+            password,
+            sniffing,
+        })
+    }
+
+    fn trojan_from_raw(
+        raw: &RawInbound, index: usize, tag: String, listen: Endpoint, sniffing: Option<Sniffing>,
+    ) -> Result<Self, ConfigError> {
+        let password = conversion_secret_text(
+            raw.password.as_deref(),
+            format!("inbounds[{index}].password"),
+        )?;
+        let tls = raw.tls.clone().ok_or_else(|| {
+            conversion_error(format!("inbounds[{index}].tls"), "required for trojan")
+        })?;
+        let fallback = match raw.fallback.as_deref() {
+            Some(text) => Some(conversion_endpoint(
+                text,
+                format!("inbounds[{index}].fallback"),
+            )?),
+            None => None,
+        };
+        Ok(Self::Trojan {
+            tag,
+            listen,
+            password,
+            tls,
+            fallback,
+            sniffing,
+        })
+    }
+
+    fn tuic_from_raw(
+        raw: &RawInbound, index: usize, tag: String, listen: Endpoint, sniffing: Option<Sniffing>,
+    ) -> Result<Self, ConfigError> {
+        let users = match raw.users.as_deref() {
+            Some(users) => users
+                .iter()
+                .enumerate()
+                .map(|(user_index, user)| {
+                    let path = format!("inbounds[{index}].users[{user_index}]");
+                    Ok::<_, ConfigError>(TuicUser {
+                        uuid: conversion_uuid_text(user.uuid.as_deref(), format!("{path}.uuid"))?,
+                        password: conversion_secret_text(
+                            Some(&user.password),
+                            format!("{path}.password"),
+                        )?,
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            None => vec![TuicUser {
+                uuid: conversion_uuid_text(raw.uuid.as_deref(), format!("inbounds[{index}].uuid"))?,
+                password: conversion_secret_text(
+                    raw.password.as_deref(),
+                    format!("inbounds[{index}].password"),
+                )?,
+            }],
+        };
+        let tls = raw.tls.clone().ok_or_else(|| {
+            conversion_error(format!("inbounds[{index}].tls"), "required for tuic")
+        })?;
+        Ok(Self::Tuic {
+            tag,
+            listen,
+            users,
+            tls,
+            congestion_control: raw.congestion_control.unwrap_or_default(),
+            auth_timeout_s: raw.auth_timeout_s.unwrap_or(3),
+            sniffing,
+        })
+    }
+
+    fn hysteria2_from_raw(
+        raw: &RawInbound, index: usize, tag: String, listen: Endpoint,
+    ) -> Result<Self, ConfigError> {
+        let auth = match (raw.password.as_deref(), raw.users.as_deref()) {
+            (Some(_), Some(_)) => {
+                return Err(conversion_error(
+                    format!("inbounds[{index}].users"),
+                    "must not be combined with password",
+                ));
+            }
+            (Some(password), None) => Hysteria2Auth::Password(conversion_secret_text(
+                Some(password),
+                format!("inbounds[{index}].password"),
+            )?),
+            (None, Some(users)) => Hysteria2Auth::Users(
+                users
+                    .iter()
+                    .enumerate()
+                    .map(|(user_index, user)| {
+                        let path = format!("inbounds[{index}].users[{user_index}]");
+                        let id = user
+                            .id
+                            .as_deref()
+                            .ok_or_else(|| conversion_error(format!("{path}.id"), "required"))?;
+                        Ok::<_, ConfigError>(Hysteria2User {
+                            id: id.to_owned(),
+                            password: conversion_secret_text(
+                                Some(&user.password),
+                                format!("{path}.password"),
+                            )?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            (None, None) => {
+                return Err(conversion_error(
+                    format!("inbounds[{index}]"),
+                    "requires password or users",
+                ));
+            }
+        };
+        let tls = raw.tls.clone().ok_or_else(|| {
+            conversion_error(format!("inbounds[{index}].tls"), "required for hysteria2")
+        })?;
+        let obfs = raw
+            .obfs
+            .as_ref()
+            .map(|obfs| Obfs::from_raw(obfs, format!("inbounds[{index}].obfs.password")))
+            .transpose()?;
+        Ok(Self::Hysteria2 {
+            tag,
+            listen,
+            auth,
+            tls,
+            congestion: raw.congestion.unwrap_or_default(),
+            udp: raw.udp.unwrap_or(true),
+            masquerade: raw.masquerade.clone(),
+            obfs,
+        })
+    }
+
+    fn vless_from_raw(
+        raw: &RawInbound, index: usize, tag: String, listen: Endpoint, sniffing: Option<Sniffing>,
+    ) -> Result<Self, ConfigError> {
+        let uuid = conversion_uuid_text(raw.uuid.as_deref(), format!("inbounds[{index}].uuid"))?;
+        let tls = raw.tls.clone().ok_or_else(|| {
+            conversion_error(format!("inbounds[{index}].tls"), "required for vless")
+        })?;
+        Ok(Self::Vless {
+            tag,
+            listen,
+            uuid,
+            tls,
+            transport: raw.transport.clone(),
+            sniffing,
+        })
+    }
 }

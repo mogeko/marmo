@@ -12,8 +12,8 @@ use super::{
 /// The strict JSON document.
 ///
 /// This type is crate-private: it can represent an invalid configuration and is
-/// never handed to an embedder. `Config::from_json` and `ConfigBuilder` validate
-/// it before constructing a [`Config`].
+/// never handed to an embedder. `Config::from_json` compiles it into a
+/// [`Config`].
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct RawConfig {

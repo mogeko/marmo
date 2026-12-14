@@ -2,10 +2,7 @@
 
 use marmo_proto::id::Uuid;
 
-use super::super::raw::RawObfs;
 use super::super::secret::SecretString;
-use super::super::{ConfigError, ObfsKind};
-use super::compile::conversion_secret_text;
 
 /// One TUIC inbound credential.
 #[derive(Clone, PartialEq)]
@@ -47,23 +44,6 @@ pub enum Obfs {
 }
 
 impl Obfs {
-    pub(super) fn from_raw(raw: &RawObfs, path: String) -> Result<Self, ConfigError> {
-        match raw.kind {
-            ObfsKind::Salamander => Ok(Self::Salamander {
-                password: conversion_secret_text(Some(&raw.password), path)?,
-            }),
-        }
-    }
-
-    pub(super) fn to_raw(&self) -> RawObfs {
-        match self {
-            Self::Salamander { password } => RawObfs {
-                kind: ObfsKind::Salamander,
-                password: password.expose().to_owned(),
-            },
-        }
-    }
-
     pub(crate) fn transport_options(&self) -> marmo_transport::quic::ObfsOptions<'_> {
         match self {
             Self::Salamander { password } => marmo_transport::quic::ObfsOptions::Salamander {
