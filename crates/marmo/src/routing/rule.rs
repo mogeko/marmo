@@ -8,7 +8,7 @@ use marmo_net::{Cidr, Network};
 
 use super::action::Action;
 use super::metadata::Metadata;
-use crate::ruleset::{DomainSet, IpSet};
+use crate::provider::ruleset::{DomainSet, IpSet};
 
 pub(super) struct CompiledRule {
     pub(super) domains: Vec<Box<str>>,

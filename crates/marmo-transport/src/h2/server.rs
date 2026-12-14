@@ -24,8 +24,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::BoxStream;
 use crate::grpc::{self, GrpcRole, GrpcStream, HunkMode};
+use crate::stream::BoxStream;
 use crate::xhttp::{
     self, XhttpAutoTable, XhttpMode, XhttpPacketTable, XhttpRequestKind, XhttpSessionRole,
     XhttpSessionTable,

@@ -3,7 +3,7 @@
 use std::io;
 
 use marmo_net::Endpoint;
-use marmo_transport::BoxFuture;
+use marmo_transport::stream::BoxFuture;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;

@@ -1,7 +1,7 @@
 //! Pooled logical datagram association.
 
 use marmo_net::Endpoint;
-use marmo_transport::BoxFuture;
+use marmo_transport::stream::BoxFuture;
 use tokio::sync::{OwnedSemaphorePermit, watch};
 
 use super::error::notify_capacity;

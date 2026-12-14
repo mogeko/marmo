@@ -5,6 +5,15 @@ API stability; APIs and behavior may change between minor releases.
 
 ## Unreleased
 
+- Hard public API cutover (ADR-0056, Phase 3): remove the crate-root re-export
+  surface. Public paths are now `marmo::{config, instance, routing, provider,
+  metrics, protocol, net, dns}`, `marmo_proto::{id, address}`, and
+  `marmo_transport::{stream, relay}` plus the adapter modules `tls`, `ws`,
+  `h2`, `h3`, `grpc`, `quic`, and `xhttp`. `Uuid` moved from
+  `marmo_proto::vless` to `marmo_proto::id`; shared address codecs moved to
+  `marmo_proto::address::{xray, socks}`; masquerade, process, and rule-set
+  contracts moved under `marmo::provider`. There are no compatibility aliases.
+
 - Fix Windows binding of a `:0` TCP/UDP pair: retry when the OS reports the
   chosen port as `PermissionDenied` (an excluded or reserved range) as well as
   `AddrInUse`.

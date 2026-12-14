@@ -14,13 +14,13 @@ use crate::dns::DnsRuntime;
 use crate::inbound::Policy;
 use crate::inbound::hysteria2::Hysteria2AuthState;
 use crate::inbound::tuic::TuicCredentials;
-use crate::masquerade::{
+use crate::metrics::{Metrics, MetricsSink};
+use crate::provider::masquerade::{
     MAX_MASQUERADE_PROVIDERS, MasqueradeLimits, MasqueradeProvider, MasqueradeRuntime,
 };
-use crate::metrics::{Metrics, MetricsSink};
-use crate::process::{ProcessResolver, ProcessRuntime};
+use crate::provider::process::{ProcessResolver, ProcessRuntime};
+use crate::provider::ruleset::{DomainSet, IpSet, RuleSets};
 use crate::routing::Router;
-use crate::ruleset::{DomainSet, IpSet, RuleSets};
 use crate::runtime::Supervisor;
 
 use super::bind::masquerade_mode;

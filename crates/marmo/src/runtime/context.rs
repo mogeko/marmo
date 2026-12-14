@@ -4,13 +4,14 @@ use std::io;
 use std::sync::Arc;
 
 use marmo_net::Endpoint;
-use marmo_transport::{BoxStream, RelayCounters, RelayError, RelayOptions, relay_with_counters};
+use marmo_transport::relay::{RelayCounters, RelayError, RelayOptions, relay_with_counters};
+use marmo_transport::stream::BoxStream;
 use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
 
 use crate::metrics::{MetricEvent, Metrics};
 use crate::outbound::Outbound;
-use crate::process::{ProcessRequest, ProcessRuntime};
+use crate::provider::process::{ProcessRequest, ProcessRuntime};
 use crate::routing::{Action, Metadata, Router};
 use crate::runtime::Dialer;
 use crate::runtime::RuntimeLimits;

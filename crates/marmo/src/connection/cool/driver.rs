@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use super::config::{IDLE, KEEPALIVE, READ_BUFFER};
 use super::connection::{ConnectionState, FrameData, SessionEntry, Sessions, WriteCommand};
 use crate::connection::{Frame, MuxReader, MuxWriter};
-use marmo_transport::BoxStream;
+use marmo_transport::stream::BoxStream;
 
 pub(super) async fn driver(
     mut read: ReadHalf<BoxStream>, handshake: usize, writer: mpsc::Sender<WriteCommand>,

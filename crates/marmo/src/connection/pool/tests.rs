@@ -3,8 +3,8 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use marmo_net::Endpoint;
+use marmo_transport::stream::{BoxFuture, BoxStream};
 use marmo_transport::xhttp::PacketPoster;
-use marmo_transport::{BoxFuture, BoxStream};
 use tokio::runtime::Handle;
 use tokio::time::{Duration, timeout};
 use tokio_util::sync::CancellationToken;

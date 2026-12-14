@@ -711,8 +711,7 @@ fn builder_preserves_xmux_transport() {
     let outbound = Outbound::Vless {
         tag: "vl".into(),
         server: "example.com:443".parse().expect("server"),
-        uuid: marmo_proto::vless::Uuid::parse("00000000-0000-0000-0000-000000000001")
-            .expect("uuid"),
+        uuid: marmo_proto::id::Uuid::parse("00000000-0000-0000-0000-000000000001").expect("uuid"),
         tls: Some(tls),
         transport: Some(transport),
         mux: Mux::default(),

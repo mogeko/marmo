@@ -2,7 +2,7 @@
 //!
 //! A QUIC endpoint owns one UDP socket and multiplexes connections; each
 //! connection multiplexes streams and unreliable datagrams. The adapter is a
-//! root connection manager, not a [`Layer`](crate::Layer).
+//! root connection manager, not a [`Layer`](crate::stream::Layer).
 //!
 //! Fixed limits are applied here rather than inherited from `quinn` defaults:
 //! connection windows, datagram buffers, stream counts, idle timeouts, and the

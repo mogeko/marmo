@@ -1,7 +1,7 @@
 use super::rule::matches_suffix;
 use crate::config::Config;
-use crate::process::ProcessInfo;
-use crate::ruleset::{DomainSet, IpSet, RuleSets};
+use crate::provider::process::ProcessInfo;
+use crate::provider::ruleset::{DomainSet, IpSet, RuleSets};
 use marmo_net::{Cidr, Endpoint, Network};
 
 use super::*;

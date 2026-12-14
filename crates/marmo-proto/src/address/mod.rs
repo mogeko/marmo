@@ -11,7 +11,7 @@ pub mod xray;
 
 /// Why a shared address operation failed.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
-pub(crate) enum AddressError {
+pub enum AddressError {
     /// The output buffer was too small.
     #[error("output buffer is too small")]
     NoSpace,

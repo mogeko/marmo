@@ -11,7 +11,7 @@ use tokio_rustls::TlsConnector;
 use super::error::TlsError;
 use super::options::{TimeoutObserver, TlsClientOptions};
 use super::pem::{parse_alpn, parse_certificates, parse_private_key};
-use crate::BoxStream;
+use crate::stream::{BoxFuture, BoxStream, Layer, LayerError};
 
 /// A TLS client with a fixed configuration; clone the `Arc` to share it.
 #[derive(Clone)]
@@ -162,5 +162,11 @@ impl ServerCertVerifier for NoVerification {
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.algorithms.supported_schemes()
+    }
+}
+
+impl Layer for TlsClient {
+    fn wrap<'a>(&'a self, inner: BoxStream) -> BoxFuture<'a, Result<BoxStream, LayerError>> {
+        Box::pin(async move { self.connect(inner).await.map_err(LayerError::Tls) })
     }
 }

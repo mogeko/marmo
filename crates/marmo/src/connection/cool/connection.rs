@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use marmo_net::Endpoint;
-use marmo_transport::{BoxFuture, BoxStream};
+use marmo_transport::stream::{BoxFuture, BoxStream};
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::AbortHandle;

@@ -103,8 +103,8 @@ explicit handle. The library spawns only through that handle and owns every
 task it creates.
 
 ```rust
-let config = marmo::Config::from_json(&text)?;
-let instance = marmo::Instance::builder(config).build()?;
+let config = marmo::config::Config::from_json(&text)?;
+let instance = marmo::instance::Instance::builder(config).build()?;
 instance
     .serve_with_shutdown(async { tokio::signal::ctrl_c().await.ok(); })
     .await?;
@@ -932,10 +932,10 @@ Design rules:
 
 ```rust
 // Pure: parse, validate, compile rules.
-let config = marmo::Config::from_json(&text)?;
+let config = marmo::config::Config::from_json(&text)?;
 
 // Pure: no sockets, no files, no tasks.
-let instance = marmo::Instance::builder(config)
+let instance = marmo::instance::Instance::builder(config)
     .runtime(runtime.handle().clone())        // optional; Handle::try_current()
     .metrics(sink)                            // optional
     .shutdown_grace(Duration::from_secs(10))  // default 10 s

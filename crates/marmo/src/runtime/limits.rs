@@ -52,7 +52,7 @@ mod tests {
 
     #[test]
     fn maps_seconds_and_zero_idle() {
-        let config: crate::Config = r#"{
+        let config: crate::config::Config = r#"{
             "limits": {
                 "max_connections": 7,
                 "handshake_timeout_s": 2,
@@ -75,7 +75,8 @@ mod tests {
 
     #[test]
     fn maps_nonzero_idle() {
-        let config: crate::Config = r#"{"limits":{"idle_timeout_s":5}}"#.parse().expect("parse");
+        let config: crate::config::Config =
+            r#"{"limits":{"idle_timeout_s":5}}"#.parse().expect("parse");
         let limits = RuntimeLimits::from_config(&config.inner.limits);
         assert_eq!(limits.idle_timeout, Some(Duration::from_secs(5)));
     }

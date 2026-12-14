@@ -6,7 +6,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::request::{is_content_type, validate_request_padding};
 use super::*;
-use crate::BoxStream;
+use crate::stream::BoxStream;
 
 #[test]
 fn normalizes_paths_and_keeps_the_query() {

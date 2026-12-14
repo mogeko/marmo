@@ -12,7 +12,7 @@ use super::options::{
     GrpcRole, HEADER_LEN, HUNK_TAG, HunkMode, MAX_HUNKS_PER_MESSAGE, MAX_MESSAGE_SIZE,
     MAX_VARINT_BYTES, WRITE_CHUNK,
 };
-use crate::BoxStream;
+use crate::stream::BoxStream;
 
 /// A gRPC message stream over an HTTP/2 byte stream.
 pub struct GrpcStream {

@@ -49,7 +49,7 @@ use std::time::Duration;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let config = marmo::Config::from_json(r#"{
+    let config = marmo::config::Config::from_json(r#"{
       "inbounds": [
         { "tag": "socks", "protocol": "socks5", "listen": "127.0.0.1:1080" }
       ],
@@ -59,7 +59,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
       "route": { "final": "direct" }
     }"#)?;
 
-    let instance = marmo::Instance::builder(config)
+    let instance = marmo::instance::Instance::builder(config)
         .shutdown_grace(Duration::from_secs(10))
         .build()?;
 
@@ -95,10 +95,10 @@ Large domain/IP sets and process identity are supplied by the embedder; the
 library never reads rule files or OS process tables:
 
 ```rust,ignore
-let instance = marmo::Instance::builder(config)
-    .domain_set("geosite-cn", domain_set) // Arc<dyn marmo::DomainSet>
-    .ip_set("geoip-cn", ip_set)           // Arc<dyn marmo::IpSet>
-    .process_resolver(resolver)            // Arc<dyn marmo::ProcessResolver>
+let instance = marmo::instance::Instance::builder(config)
+    .domain_set("geosite-cn", domain_set) // Arc<dyn marmo::provider::DomainSet>
+    .ip_set("geoip-cn", ip_set)           // Arc<dyn marmo::provider::IpSet>
+    .process_resolver(resolver)            // Arc<dyn marmo::provider::ProcessResolver>
     .build()?;
 ```
 
@@ -114,7 +114,7 @@ in the `dns` block, or inject an embedder resolver; the library cache, deadline,
 in-flight limit, and address cap apply in both cases:
 
 ```rust,ignore
-let instance = marmo::Instance::builder(config)
+let instance = marmo::instance::Instance::builder(config)
     .dns_resolver(resolver) // Arc<dyn marmo::dns::DnsResolver>
     .build()?;
 ```

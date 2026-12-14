@@ -2,7 +2,7 @@
 
 use std::net::SocketAddr;
 
-use marmo_transport::BoxStream;
+use marmo_transport::stream::BoxStream;
 
 /// A TCP connection plus the local address chosen for it, when known.
 pub(crate) struct Connected {

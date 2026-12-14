@@ -5,9 +5,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use marmo_net::Endpoint;
-use marmo_transport::BoxFuture;
 use marmo_transport::h3::{H3Client, H3ClientConnection, H3ClientOptions};
 use marmo_transport::quic::{QuicClientEndpoint, QuicCongestion};
+use marmo_transport::stream::BoxFuture;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -36,7 +36,7 @@ impl Drop for H3Connection {
 impl SessionConnection for H3Connection {
     fn open_stream<'a>(
         &'a self, target: Option<&'a Endpoint>,
-    ) -> BoxFuture<'a, io::Result<marmo_transport::BoxStream>> {
+    ) -> BoxFuture<'a, io::Result<marmo_transport::stream::BoxStream>> {
         Box::pin(async move {
             if target.is_some() {
                 return Err(io::Error::new(
@@ -65,7 +65,7 @@ impl SessionConnection for H3Connection {
 
     fn open_packet<'a>(
         &'a self, poster: Arc<dyn marmo_transport::xhttp::PacketPoster>,
-    ) -> BoxFuture<'a, io::Result<marmo_transport::BoxStream>> {
+    ) -> BoxFuture<'a, io::Result<marmo_transport::stream::BoxStream>> {
         Box::pin(async move {
             self.inner
                 .open_packet(poster)
@@ -184,7 +184,7 @@ impl H3Transport {
     }
 
     /// Opens one XHTTP stream from the pool.
-    pub(crate) async fn open(&self) -> io::Result<marmo_transport::BoxStream> {
+    pub(crate) async fn open(&self) -> io::Result<marmo_transport::stream::BoxStream> {
         self.pool.open_stream(None).await
     }
 

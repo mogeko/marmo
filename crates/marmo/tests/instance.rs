@@ -6,7 +6,10 @@ use support::*;
 
 use std::time::Duration;
 
-use marmo::{BindError, BoundInstance, BuildError, Config, Instance};
+use marmo::{
+    config::Config,
+    instance::{BindError, BoundInstance, BuildError, Instance},
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
@@ -418,7 +421,7 @@ async fn local_addrs_report_tags_and_network() {
     let addrs: Vec<_> = bound.local_addrs().collect();
     assert_eq!(addrs.len(), 1);
     assert_eq!(addrs[0].tag, "socks");
-    assert_eq!(addrs[0].network, marmo::Network::Tcp);
+    assert_eq!(addrs[0].network, marmo::net::Network::Tcp);
     assert_ne!(addrs[0].addr.port(), 0);
 }
 
@@ -544,7 +547,7 @@ async fn selector_health_probes_run_and_update_metrics() {
 
 struct EmptyDomains;
 
-impl marmo::DomainSet for EmptyDomains {
+impl marmo::provider::DomainSet for EmptyDomains {
     fn contains(&self, _domain: &str) -> bool {
         false
     }
@@ -552,7 +555,7 @@ impl marmo::DomainSet for EmptyDomains {
 
 struct EmptyIps;
 
-impl marmo::IpSet for EmptyIps {
+impl marmo::provider::IpSet for EmptyIps {
     fn contains(&self, _address: std::net::IpAddr) -> bool {
         false
     }
@@ -573,7 +576,7 @@ const RULE_SETS: &str = r#"{
 async fn builds_with_injected_rule_sets() {
     let config = Config::from_json(RULE_SETS).expect("config");
     match Instance::builder(config).build() {
-        Err(BuildError::Routing(marmo::RoutingError::UnknownDomainSet { path, tag })) => {
+        Err(BuildError::Routing(marmo::routing::RoutingError::UnknownDomainSet { path, tag })) => {
             assert_eq!(path, "route.rules[0].domain_set[0]");
             assert_eq!(tag, "sites");
         }

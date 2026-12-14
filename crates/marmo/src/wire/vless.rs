@@ -7,7 +7,7 @@ use std::task::{Context as TaskContext, Poll};
 use marmo_proto::vless::{
     ADDON_LEN_MAX, MAX_UDP_PAYLOAD, UdpProgress, VERSION, encode_udp_header, udp_progress,
 };
-use marmo_transport::BoxStream;
+use marmo_transport::stream::BoxStream;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 /// Bytes requested from the stream per read.

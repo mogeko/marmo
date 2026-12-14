@@ -11,7 +11,7 @@ use marmo_proto::vmess::{
 };
 use marmo_transport::h2::H2ClientOptions;
 use marmo_transport::h3::H3ClientOptions;
-use marmo_transport::{BoxFuture, BoxStream, Layer};
+use marmo_transport::stream::{BoxFuture, BoxStream, Layer};
 use tokio::io::{AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;

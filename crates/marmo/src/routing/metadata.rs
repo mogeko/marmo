@@ -4,7 +4,7 @@ use std::fmt;
 
 use marmo_net::{Endpoint, Network};
 
-use crate::process::ProcessInfo;
+use crate::provider::process::ProcessInfo;
 
 /// Immutable routing input for one connection or UDP session.
 #[derive(Clone)]

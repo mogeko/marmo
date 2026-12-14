@@ -4,14 +4,15 @@ use std::io;
 use std::sync::Arc;
 
 use marmo_net::{Endpoint, Network};
+use marmo_proto::id::Uuid;
 use marmo_proto::vless::{
-    COMMAND_MUX, COMMAND_TCP, COMMAND_UDP, REQUEST_HEADER_MAX, RequestProgress, Uuid,
-    is_mux_target, request_progress,
+    COMMAND_MUX, COMMAND_TCP, COMMAND_UDP, REQUEST_HEADER_MAX, RequestProgress, is_mux_target,
+    request_progress,
 };
 use marmo_transport::h2::H2ServerOptions;
 use marmo_transport::h3::H3ServerOptions;
 use marmo_transport::quic::QuicConnection;
-use marmo_transport::{AcceptedStream, BoxFuture, BoxStream, Layer};
+use marmo_transport::stream::{AcceptedStream, BoxFuture, BoxStream, Layer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, WriteHalf};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, mpsc};

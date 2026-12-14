@@ -12,7 +12,7 @@ use marmo_proto::trojan::{
     AUTH_PREFIX_LEN, AuthState, COMMAND_CONNECT, COMMAND_UDP_ASSOCIATE, MAX_UDP_PAYLOAD,
     PasswordHash, REQUEST_HEADER_MAX, RequestProgress, auth_state, request_progress,
 };
-use marmo_transport::BoxStream;
+use marmo_transport::stream::BoxStream;
 use marmo_transport::tls::TlsServer;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, WriteHalf};
 use tokio::net::TcpStream;

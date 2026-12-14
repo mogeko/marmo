@@ -6,7 +6,7 @@ use support::*;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use marmo::Endpoint;
+use marmo::net::Endpoint;
 use marmo_proto::shadowsocks::{Key, Method, encode_client_request};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};

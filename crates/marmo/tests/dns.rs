@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use marmo::dns::{DnsAnswer, DnsError, DnsFuture, DnsResolver};
-use marmo::{Config, Instance};
+use marmo::{config::Config, instance::Instance};
 use marmo_transport::tls::{ClientAuth, TlsServer, TlsServerOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -600,7 +600,7 @@ async fn injected_resolver_conflicts_with_builtin_servers() {
         .build();
     assert!(matches!(
         result,
-        Err(marmo::BuildError::DnsResolverConflict)
+        Err(marmo::instance::BuildError::DnsResolverConflict)
     ));
 }
 
@@ -634,7 +634,10 @@ fn invalid_trust_anchors_fail_the_build() {
     let result = Instance::builder(config)
         .runtime(runtime.handle().clone())
         .build();
-    assert!(matches!(result, Err(marmo::BuildError::Dns { .. })));
+    assert!(matches!(
+        result,
+        Err(marmo::instance::BuildError::Dns { .. })
+    ));
 }
 
 #[test]
@@ -644,5 +647,8 @@ fn empty_servers_without_an_injected_resolver_fail_the_build() {
     let result = Instance::builder(config)
         .runtime(runtime.handle().clone())
         .build();
-    assert!(matches!(result, Err(marmo::BuildError::Dns { .. })));
+    assert!(matches!(
+        result,
+        Err(marmo::instance::BuildError::Dns { .. })
+    ));
 }

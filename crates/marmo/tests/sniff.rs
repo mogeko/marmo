@@ -7,7 +7,7 @@ use support::*;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use marmo_transport::Layer;
+use marmo_transport::stream::Layer;
 use marmo_transport::tls::{TlsClient, TlsClientOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -309,8 +309,8 @@ async fn vless_pipelined_bytes_are_sniffed_and_replayed() {
     let instance = MarmoInstance::start(&vless_config()).await;
     let address = instance.address();
 
-    let uuid = marmo_proto::vless::Uuid::parse(UUID).expect("uuid");
-    let target = marmo::Endpoint::from(echo);
+    let uuid = marmo_proto::id::Uuid::parse(UUID).expect("uuid");
+    let target = marmo::net::Endpoint::from(echo);
 
     let blocked = b"GET / HTTP/1.1\r\nHost: blocked.test\r\n\r\n";
     let mut header = [0_u8; 64];
@@ -346,7 +346,7 @@ async fn vless_pipelined_bytes_are_sniffed_and_replayed() {
     echo_task.shutdown().await;
 }
 
-async fn vless_client(address: SocketAddr) -> marmo_transport::BoxStream {
+async fn vless_client(address: SocketAddr) -> marmo_transport::stream::BoxStream {
     let stream = TcpStream::connect(address).await.expect("connect");
     let tls = TlsClient::new(&TlsClientOptions {
         server_name: "localhost",
@@ -386,7 +386,7 @@ async fn inbound_domain_overrides_sniffing() {
     .await;
     let address = instance.address();
 
-    let target = marmo::Endpoint::from_domain("localhost", echo.port()).expect("endpoint");
+    let target = marmo::net::Endpoint::from_domain("localhost", echo.port()).expect("endpoint");
     let mut client = TcpStream::connect(address).await.expect("connect");
     client.write_all(&[5, 1, 0]).await.expect("greeting");
     let mut method = [0_u8; 2];

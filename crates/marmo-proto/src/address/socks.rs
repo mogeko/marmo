@@ -5,14 +5,14 @@ use marmo_net::Endpoint;
 use super::AddressError;
 
 /// IPv4 address type.
-pub(crate) const ATYP_IPV4: u8 = 1;
+pub const ATYP_IPV4: u8 = 1;
 /// Domain address type.
-pub(crate) const ATYP_DOMAIN: u8 = 3;
+pub const ATYP_DOMAIN: u8 = 3;
 /// IPv6 address type.
-pub(crate) const ATYP_IPV6: u8 = 4;
+pub const ATYP_IPV6: u8 = 4;
 
 /// Decodes a SOCKS-style address starting at `start`.
-pub(crate) fn decode(bytes: &[u8], start: usize) -> Result<(Endpoint, usize), AddressError> {
+pub fn decode(bytes: &[u8], start: usize) -> Result<(Endpoint, usize), AddressError> {
     if start >= bytes.len() {
         return Err(AddressError::Truncated);
     }
@@ -70,7 +70,7 @@ pub(crate) fn decode(bytes: &[u8], start: usize) -> Result<(Endpoint, usize), Ad
 }
 
 /// Encodes a SOCKS-style address into `out`.
-pub(crate) fn encode(endpoint: &Endpoint, out: &mut [u8]) -> Result<usize, AddressError> {
+pub fn encode(endpoint: &Endpoint, out: &mut [u8]) -> Result<usize, AddressError> {
     match endpoint.ip() {
         Some(std::net::IpAddr::V4(address)) => {
             if out.len() < 7 {

@@ -4,7 +4,10 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use marmo::{
-    Config, Instance, InstanceBuilder, InstanceHandle, MetricsSnapshot, Network, ServeError,
+    config::Config,
+    instance::{Instance, InstanceBuilder, InstanceHandle, ServeError},
+    metrics::MetricsSnapshot,
+    net::Network,
 };
 use tokio::time::timeout;
 

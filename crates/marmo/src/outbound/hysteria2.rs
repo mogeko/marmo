@@ -15,7 +15,7 @@ use marmo_proto::hysteria2::{
 };
 use marmo_transport::h3::{self, H3ClientGuard};
 use marmo_transport::quic::{QuicClientEndpoint, QuicConnection};
-use marmo_transport::{BoxFuture, BoxStream};
+use marmo_transport::stream::{BoxFuture, BoxStream};
 use tokio::io::AsyncWriteExt;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;

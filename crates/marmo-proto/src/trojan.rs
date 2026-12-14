@@ -24,11 +24,11 @@ pub const COMMAND_CONNECT: u8 = 1;
 /// UDP ASSOCIATE command.
 pub const COMMAND_UDP_ASSOCIATE: u8 = 3;
 /// IPv4 address type.
-pub const ATYP_IPV4: u8 = socks::ATYP_IPV4;
+const ATYP_IPV4: u8 = socks::ATYP_IPV4;
 /// Domain address type.
-pub const ATYP_DOMAIN: u8 = socks::ATYP_DOMAIN;
+const ATYP_DOMAIN: u8 = socks::ATYP_DOMAIN;
 /// IPv6 address type.
-pub const ATYP_IPV6: u8 = socks::ATYP_IPV6;
+const ATYP_IPV6: u8 = socks::ATYP_IPV6;
 /// Maximum domain name length.
 pub const MAX_DOMAIN_LEN: usize = 255;
 /// Maximum payload carried by one UDP frame.
@@ -310,12 +310,12 @@ pub fn udp_frame_progress(bytes: &[u8]) -> UdpFrameProgress {
 }
 
 /// Encodes an `ATYP` address.
-pub fn encode_address(endpoint: &Endpoint, out: &mut [u8]) -> Result<usize, TrojanError> {
+pub(crate) fn encode_address(endpoint: &Endpoint, out: &mut [u8]) -> Result<usize, TrojanError> {
     socks::encode(endpoint, out).map_err(map_address)
 }
 
 /// Decodes an `ATYP` address at `start`, returning the endpoint and next offset.
-pub fn decode_address(bytes: &[u8], start: usize) -> Result<(Endpoint, usize), TrojanError> {
+pub(crate) fn decode_address(bytes: &[u8], start: usize) -> Result<(Endpoint, usize), TrojanError> {
     socks::decode(bytes, start).map_err(map_address)
 }
 

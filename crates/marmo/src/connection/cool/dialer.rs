@@ -3,7 +3,7 @@
 use std::io;
 use std::sync::Arc;
 
-use marmo_transport::{BoxFuture, BoxStream};
+use marmo_transport::stream::{BoxFuture, BoxStream};
 use tokio_util::sync::CancellationToken;
 
 use super::super::pool::SessionDialer;

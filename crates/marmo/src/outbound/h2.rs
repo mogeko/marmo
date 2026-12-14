@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use marmo_net::Endpoint;
 use marmo_transport::h2::{H2Client, H2ClientConnection, H2ClientOptions, H2Mode};
-use marmo_transport::{BoxFuture, BoxStream, Layer};
+use marmo_transport::stream::{BoxFuture, BoxStream, Layer};
 
 use crate::connection::pool::{SessionConnection, SessionDialer, SessionPool};
 use crate::metrics::{MetricEvent, Metrics};

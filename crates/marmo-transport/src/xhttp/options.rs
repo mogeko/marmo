@@ -3,7 +3,7 @@
 use std::io;
 use std::time::Duration;
 
-use crate::BoxFuture;
+use crate::stream::BoxFuture;
 
 use thiserror::Error;
 

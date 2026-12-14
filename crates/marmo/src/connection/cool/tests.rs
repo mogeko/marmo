@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use marmo_net::Endpoint;
 use marmo_proto::mux::{STATUS_END, STATUS_KEEP, STATUS_NEW};
-use marmo_transport::{BoxFuture, BoxStream};
+use marmo_transport::stream::{BoxFuture, BoxStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;

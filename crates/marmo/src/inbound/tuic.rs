@@ -7,12 +7,12 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use marmo_net::{Endpoint, Network};
+use marmo_proto::id::Uuid;
 use marmo_proto::tuic::{
     ADDRESS_DOMAIN, ADDRESS_IPV4, ADDRESS_IPV6, ADDRESS_NONE, Command, PacketHeader,
     decode_authenticate, decode_command, decode_connect, decode_packet, encode_packet,
     token_matches,
 };
-use marmo_proto::vless::Uuid;
 use marmo_transport::quic::{QuicConnection, QuicRecvStream, QuicStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{OwnedSemaphorePermit, mpsc};
@@ -241,7 +241,7 @@ async fn handle_tcp(
         Ok(Err(_)) | Err(_) => return,
     };
     let mut domain = target.domain().map(str::to_owned);
-    let mut remote_stream = Box::new(stream) as marmo_transport::BoxStream;
+    let mut remote_stream = Box::new(stream) as marmo_transport::stream::BoxStream;
     if let (Some(policy), None) = (sniffing, domain.as_deref()) {
         let sniffed = sniff::sniff_stream(remote_stream, Vec::new(), policy).await;
         remote_stream = sniffed.stream;

@@ -12,7 +12,7 @@ use super::action::{Action, OutboundId, RejectReason};
 use super::metadata::Metadata;
 use super::rule::CompiledRule;
 use crate::config::Config;
-use crate::ruleset::{DomainSet, IpSet, RuleSets};
+use crate::provider::ruleset::{DomainSet, IpSet, RuleSets};
 
 /// A compiled rule list and its final action.
 pub struct Router {
@@ -42,7 +42,8 @@ impl Router {
     /// # Examples
     ///
     /// ```
-    /// use marmo::{Config, Router};
+    /// use marmo::config::Config;
+    /// use marmo::routing::Router;
     ///
     /// let config = Config::from_json(r#"{ "route": { "final": "direct" } }"#)?;
     /// let _router = Router::compile(&config)?;

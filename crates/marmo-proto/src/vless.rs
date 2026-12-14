@@ -1,4 +1,4 @@
-//! VLESS codec: UUIDs, TCP/UDP request headers, responses, and UoT frames.
+//! VLESS codec: request headers, responses, and UoT frames.
 //!
 //! Request decoding is incremental so the stream layer can read a bounded
 //! header and keep any early payload. Simple UDP-over-TCP frames are a
@@ -8,8 +8,7 @@ use marmo_net::Endpoint;
 use thiserror::Error;
 
 use crate::address::{AddressError, xray};
-
-pub use crate::id::{IdError, UUID_LEN, Uuid};
+use crate::id::{UUID_LEN, Uuid};
 
 /// Protocol version.
 pub const VERSION: u8 = 0;
@@ -33,12 +32,6 @@ pub const COMMAND_MUX: u8 = 3;
 pub const COMMAND_RVS: u8 = 4;
 /// Maximum payload carried by one UoT frame.
 pub const MAX_UDP_PAYLOAD: usize = 65_535;
-/// IPv4 address type.
-pub const ATYP_IPV4: u8 = xray::ATYP_IPV4;
-/// Domain address type.
-pub const ATYP_DOMAIN: u8 = xray::ATYP_DOMAIN;
-/// IPv6 address type.
-pub const ATYP_IPV6: u8 = xray::ATYP_IPV6;
 /// Maximum domain name length.
 pub const MAX_DOMAIN_LEN: usize = 255;
 
@@ -219,12 +212,12 @@ pub fn encode_udp_header(payload_len: usize, out: &mut [u8; 2]) -> Result<(), Vl
 }
 
 /// Encodes a VLESS address, excluding the port.
-pub fn encode_address(endpoint: &Endpoint, out: &mut [u8]) -> Result<usize, VlessError> {
+pub(crate) fn encode_address(endpoint: &Endpoint, out: &mut [u8]) -> Result<usize, VlessError> {
     xray::encode(endpoint, out).map_err(map_address)
 }
 
 /// Decodes an address starting at `start`; `Ok(None)` means more bytes.
-pub fn decode_address(
+pub(crate) fn decode_address(
     bytes: &[u8], start: usize, port: u16,
 ) -> Result<Option<(Endpoint, usize)>, VlessError> {
     xray::decode(bytes, start, port).map_err(map_address)
@@ -311,7 +304,7 @@ mod tests {
         offset += 1;
         buffer[offset..offset + 2].copy_from_slice(&443_u16.to_be_bytes());
         offset += 2;
-        buffer[offset] = ATYP_DOMAIN;
+        buffer[offset] = xray::ATYP_DOMAIN;
         offset += 1;
         // `DomainName` accepts at most 253 bytes and each label at most 63.
         let domain = format!(

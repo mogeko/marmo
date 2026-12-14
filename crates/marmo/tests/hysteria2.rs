@@ -12,8 +12,12 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue};
 use marmo::{
-    BuildError, Config, Instance, MasqueradeBody, MasqueradeError, MasqueradeFuture,
-    MasqueradeLimits, MasqueradeProvider, MasqueradeRequest, MasqueradeResponse,
+    config::Config,
+    instance::{BuildError, Instance},
+    provider::{
+        MasqueradeBody, MasqueradeError, MasqueradeFuture, MasqueradeLimits, MasqueradeProvider,
+        MasqueradeRequest, MasqueradeResponse,
+    },
 };
 use marmo_transport::h3;
 use marmo_transport::quic::{QuicClientEndpoint, QuicClientOptions, QuicConnection};

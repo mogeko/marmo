@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 use super::error::H3Error;
 use super::options::{H3_STREAMS, H3ServerOptions};
 use super::stream::{reject_h3, server_stream};
-use crate::BoxStream;
+use crate::stream::BoxStream;
 
 use crate::quic::QuicConnection;
 use crate::xhttp::{

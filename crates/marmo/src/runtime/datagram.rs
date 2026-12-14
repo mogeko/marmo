@@ -5,7 +5,7 @@ use std::io;
 use std::net::SocketAddr;
 
 use marmo_net::Endpoint;
-use marmo_transport::BoxFuture;
+use marmo_transport::stream::BoxFuture;
 use tokio::net::UdpSocket;
 
 use super::Dialer;

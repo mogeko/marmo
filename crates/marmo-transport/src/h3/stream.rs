@@ -15,7 +15,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use super::options::{H3_BUFFER, H3_CHUNK};
-use crate::BoxStream;
+use crate::stream::BoxStream;
 
 /// Buffer for each direction of an H3 stream.
 pub(super) async fn reject_h3<S>(stream: &mut h3::server::RequestStream<S, Bytes>)

@@ -12,7 +12,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, split};
 use tokio::sync::Notify;
 use tokio::time::{Instant, sleep};
 
-use crate::BoxStream;
+use crate::stream::BoxStream;
 
 /// Default buffer size for each relay direction.
 pub const RELAY_BUFFER_SIZE: usize = 32 * 1024;
