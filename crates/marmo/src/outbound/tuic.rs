@@ -28,6 +28,7 @@ use crate::connection::pool::{
     Backpressure, ReusePolicy, Selection, SessionConnection, SessionDialer, SessionPool,
     SessionPoolConfig,
 };
+use crate::instance::QuicSettings;
 use crate::metrics::{MetricEvent, Metrics};
 use crate::outbound::Outbound;
 use crate::runtime::Dialer;
@@ -95,14 +96,24 @@ impl Outbound for TuicOutbound {
         if self.pool.get().is_some() {
             return Vec::new();
         }
-        let options = self
-            .tls
-            .quic_options(None, self.congestion, None, None, None, 64);
+        let options = self.tls.quic_options(QuicSettings::client(
+            None,
+            self.congestion,
+            None,
+            None,
+            None,
+            64,
+        ));
         let endpoint = QuicClientEndpoint::bind(SocketAddr::from(([0_u16; 8], 0)), options)
             .or_else(|_| {
-                let options = self
-                    .tls
-                    .quic_options(None, self.congestion, None, None, None, 64);
+                let options = self.tls.quic_options(QuicSettings::client(
+                    None,
+                    self.congestion,
+                    None,
+                    None,
+                    None,
+                    64,
+                ));
                 QuicClientEndpoint::bind(SocketAddr::from(([0, 0, 0, 0], 0)), options)
             });
         let Ok(endpoint) = endpoint else {

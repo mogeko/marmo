@@ -26,6 +26,7 @@ use crate::connection::pool::{SessionDialer, SessionPoolConfig};
 use crate::connection::{MuxReader, MuxWriter};
 use crate::instance::OutboundTlsConfig;
 use crate::metrics::Metrics;
+use crate::outbound::DialRequest;
 use crate::outbound::h2::{H2Connection, H2Dialer, H2Pool};
 use crate::outbound::h3::{H3Transport, H3TransportConfig};
 use crate::runtime::Dialer;
@@ -98,25 +99,29 @@ impl crate::outbound::Outbound for VlessOutbound {
             let h3_runtime = self.h3_runtime()?;
             if self.mux.udp == MuxUdp::Xudp {
                 let client = connect_xudp(
-                    &self.dialer,
-                    &self.server,
+                    DialRequest {
+                        dialer: &self.dialer,
+                        server: &self.server,
+                        layers: &self.layers,
+                        h2_pool,
+                        h3_runtime,
+                    },
                     &self.uuid,
                     target,
-                    &self.layers,
-                    h2_pool,
-                    h3_runtime,
                 )
                 .await?;
                 Ok(Some(Box::new(client) as crate::session::BoxDatagram))
             } else {
                 let client = connect_udp(
-                    &self.dialer,
-                    &self.server,
+                    DialRequest {
+                        dialer: &self.dialer,
+                        server: &self.server,
+                        layers: &self.layers,
+                        h2_pool,
+                        h3_runtime,
+                    },
                     &self.uuid,
                     target,
-                    &self.layers,
-                    h2_pool,
-                    h3_runtime,
                 )
                 .await?;
                 Ok(Some(Box::new(client) as crate::session::BoxDatagram))
@@ -209,13 +214,13 @@ impl VlessOutbound {
     }
 
     async fn open_base(&self) -> io::Result<(BoxStream, Option<std::net::SocketAddr>)> {
-        dial_base(
-            &self.dialer,
-            &self.server,
-            &self.layers,
-            self.h2_pool()?,
-            self.h3_runtime()?,
-        )
+        dial_base(DialRequest {
+            dialer: &self.dialer,
+            server: &self.server,
+            layers: &self.layers,
+            h2_pool: self.h2_pool()?,
+            h3_runtime: self.h3_runtime()?,
+        })
         .await
     }
 }
@@ -237,8 +242,14 @@ impl MuxDialer for VlessDialer {
             } else {
                 None
             };
-            let (mut stream, _) =
-                dial_base(&self.dialer, &self.server, &self.layers, h2_pool, None).await?;
+            let (mut stream, _) = dial_base(DialRequest {
+                dialer: &self.dialer,
+                server: &self.server,
+                layers: &self.layers,
+                h2_pool,
+                h3_runtime: None,
+            })
+            .await?;
             let mut header = Zeroizing::new([0_u8; 1 + 16 + 1 + 1]);
             let length = encode_mux_request(&self.uuid, &mut header[..])
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
@@ -308,10 +319,9 @@ impl VlessUdpClient {
 
 /// Opens a VLESS UDP association for `target`.
 pub(crate) async fn connect_udp(
-    dialer: &Dialer, server: &Endpoint, uuid: &Uuid, target: &Endpoint, layers: &[Arc<dyn Layer>],
-    h2_pool: Option<&Arc<H2Pool>>, h3_runtime: Option<&Arc<H3Transport>>,
+    request: DialRequest<'_>, uuid: &Uuid, target: &Endpoint,
 ) -> io::Result<VlessUdpClient> {
-    let (mut stream, _bound) = dial_base(dialer, server, layers, h2_pool, h3_runtime).await?;
+    let (mut stream, _bound) = dial_base(request).await?;
     write_request(&mut stream, uuid, target, COMMAND_UDP).await?;
     Ok(VlessUdpClient {
         stream,
@@ -420,10 +430,9 @@ impl VlessXudpClient {
 
 /// Opens a VLESS XUDP association for `target`.
 pub(crate) async fn connect_xudp(
-    dialer: &Dialer, server: &Endpoint, uuid: &Uuid, target: &Endpoint, layers: &[Arc<dyn Layer>],
-    h2_pool: Option<&Arc<H2Pool>>, h3_runtime: Option<&Arc<H3Transport>>,
+    request: DialRequest<'_>, uuid: &Uuid, target: &Endpoint,
 ) -> io::Result<VlessXudpClient> {
-    let (mut stream, _bound) = dial_base(dialer, server, layers, h2_pool, h3_runtime).await?;
+    let (mut stream, _bound) = dial_base(request).await?;
     let mut header = Zeroizing::new([0_u8; 1 + 16 + 1 + 1]);
     let length = encode_mux_request(uuid, &mut header[..])
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
@@ -447,16 +456,15 @@ fn not_started() -> io::Error {
 }
 
 async fn dial_base(
-    dialer: &Dialer, server: &Endpoint, layers: &[Arc<dyn Layer>], h2_pool: Option<&Arc<H2Pool>>,
-    h3_runtime: Option<&Arc<H3Transport>>,
+    request: DialRequest<'_>,
 ) -> io::Result<(BoxStream, Option<std::net::SocketAddr>)> {
-    if let Some(runtime) = h3_runtime {
+    if let Some(runtime) = request.h3_runtime {
         return Ok((runtime.open().await?, None));
     }
-    if let Some(pool) = h2_pool {
+    if let Some(pool) = request.h2_pool {
         return Ok((pool.open_stream(None).await?, None));
     }
-    open_stream(dialer, server, layers).await
+    open_stream(request.dialer, request.server, request.layers).await
 }
 
 async fn open_stream(
@@ -518,7 +526,17 @@ mod tests {
         let uuid = Uuid::parse(UUID).expect("uuid");
         let mut client = timeout(
             Duration::from_secs(2),
-            connect_udp(&Dialer::default(), &server, &uuid, &target, &[], None, None),
+            connect_udp(
+                DialRequest {
+                    dialer: &Dialer::default(),
+                    server: &server,
+                    layers: &[],
+                    h2_pool: None,
+                    h3_runtime: None,
+                },
+                &uuid,
+                &target,
+            ),
         )
         .await
         .expect("connect must not wait for the response header")

@@ -71,7 +71,14 @@ pub(crate) async fn sniff_stream(
 ) -> Sniffed {
     let mut buffer = prefix;
     loop {
-        match sniff::detect(&buffer, policy.tls, policy.http, policy.http2) {
+        match sniff::detect(
+            &buffer,
+            sniff::SniffPolicy {
+                tls: policy.tls,
+                http: policy.http,
+                http2: policy.http2,
+            },
+        ) {
             Ok(domain) => {
                 return Sniffed {
                     stream: replay(stream, buffer),

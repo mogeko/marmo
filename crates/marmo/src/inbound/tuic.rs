@@ -22,10 +22,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::SecretString;
 use crate::config::UdpRelayMode;
-use crate::inbound::sniff::{self, Policy};
+use crate::inbound::InboundEnv;
+use crate::inbound::sniff;
 use crate::metrics::MetricEvent;
 use crate::routing::{Action, Metadata};
-use crate::runtime::Context;
 use crate::runtime::Deadline;
 use crate::runtime::DirectDatagram;
 use crate::session::{BoxDatagram, DatagramError};
@@ -68,13 +68,14 @@ impl TuicCredentials {
 }
 
 /// Serves one accepted TUIC QUIC connection.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve_connection(
-    connection: QuicConnection, context: Arc<Context>, inbound: Arc<str>,
-    credentials: Arc<TuicCredentials>, auth_timeout: Duration, sniffing: Option<Policy>,
-    token: CancellationToken,
+    connection: QuicConnection, env: InboundEnv, credentials: Arc<TuicCredentials>,
+    auth_timeout: Duration,
 ) {
-    let source = Endpoint::from(connection.remote_address());
+    let context = Arc::clone(&env.context);
+    let _inbound = Arc::clone(&env.inbound);
+    let token = env.token.clone();
+    let _source = env.source.clone();
     let pending = match timeout(auth_timeout, authenticate(&connection, &credentials)).await {
         Ok(Ok(pending)) => pending,
         Ok(Err(())) => {
@@ -93,24 +94,11 @@ pub(crate) async fn serve_connection(
     let mut tasks = JoinSet::new();
     for pending in pending {
         let state = Arc::clone(&state);
-        let context = Arc::clone(&context);
         let connection = connection.clone();
-        let inbound = Arc::clone(&inbound);
-        let source = source.clone();
-        let token = token.child_token();
+        let mut task_env = env.clone();
+        task_env.token = token.child_token();
         let _ = tasks.spawn(async move {
-            handle_uni(
-                state,
-                connection,
-                pending.head,
-                pending.stream,
-                context,
-                inbound,
-                source,
-                sniffing,
-                token,
-            )
-            .await;
+            handle_uni(state, connection, pending.head, pending.stream, task_env).await;
         });
     }
 
@@ -119,27 +107,23 @@ pub(crate) async fn serve_connection(
             _ = token.cancelled() => break,
             stream = connection.accept_bi() => {
                 let Ok(stream) = stream else { break };
-                let Some(permit) = context.supervisor.try_acquire_session() else {
+                let Some(permit) = env.context.supervisor.try_acquire_session() else {
                     context.metrics.record(MetricEvent::TuicStreamRejected);
                     continue;
                 };
                 context.metrics.record(MetricEvent::TuicStreamAccepted);
                 let guard = TuicStreamGuard(Arc::clone(&context.metrics));
-                let context = Arc::clone(&context);
-                let inbound = Arc::clone(&inbound);
-                let source = source.clone();
-                let stream_token = token.child_token();
+                let mut task_env = env.clone();
+                task_env.token = token.child_token();
                 let deadline = Deadline::after(
                     context.limits.handshake_timeout,
                     Arc::clone(&context.metrics),
                 );
+                task_env.deadline = deadline;
                 let _ = tasks.spawn(async move {
                     let _permit = permit;
                     let _guard = guard;
-                    handle_tcp(
-                        stream, context, inbound, source, sniffing, deadline, stream_token,
-                    )
-                    .await;
+                    handle_tcp(stream, task_env).await;
                 });
             }
             stream = connection.accept_uni() => {
@@ -149,31 +133,16 @@ pub(crate) async fn serve_connection(
                     continue;
                 }
                 let state = Arc::clone(&state);
-                let context = Arc::clone(&context);
                 let connection = connection.clone();
-                let inbound = Arc::clone(&inbound);
-                let source = source.clone();
-                let stream_token = token.child_token();
+                let mut task_env = env.clone();
+                task_env.token = token.child_token();
                 let _ = tasks.spawn(async move {
-                    handle_uni(
-                        state, connection, head, stream, context, inbound, source, sniffing,
-                        stream_token,
-                    )
-                    .await;
+                    handle_uni(state, connection, head, stream, task_env).await;
                 });
             }
             datagram = connection.read_datagram() => {
                 let Ok(datagram) = datagram else { break };
-                state
-                    .handle_datagram(
-                        &connection,
-                        &context,
-                        &inbound,
-                        &source,
-                        &token,
-                        datagram,
-                    )
-                    .await;
+                state.handle_datagram(&connection, &env, datagram).await;
             }
         }
     }
@@ -231,60 +200,45 @@ async fn authenticate(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn handle_tcp(
-    mut stream: QuicStream, context: Arc<Context>, inbound: Arc<str>, source: Endpoint,
-    sniffing: Option<Policy>, deadline: Deadline, token: CancellationToken,
-) {
-    let target = match deadline.run(read_connect(&mut stream)).await {
+async fn handle_tcp(mut stream: QuicStream, env: InboundEnv) {
+    let target = match env.deadline.run(read_connect(&mut stream)).await {
         Ok(Ok(target)) => target,
         Ok(Err(_)) | Err(_) => return,
     };
     let mut domain = target.domain().map(str::to_owned);
     let mut remote_stream = Box::new(stream) as marmo_transport::stream::BoxStream;
-    if let (Some(policy), None) = (sniffing, domain.as_deref()) {
+    if let (Some(policy), None) = (env.sniffing, domain.as_deref()) {
         let sniffed = sniff::sniff_stream(remote_stream, Vec::new(), policy).await;
         remote_stream = sniffed.stream;
         domain = sniffed.domain;
     }
     let metadata = Metadata {
         network: Network::Tcp,
-        source,
+        source: env.source.clone(),
         destination: target.clone(),
         domain: domain.as_deref(),
-        inbound: Some(&inbound),
+        inbound: Some(&env.inbound),
         process: None,
     };
-    let action = context.route(metadata).await;
-    let connected = match context.connect(action, &target).await {
+    let action = env.context.route(metadata).await;
+    let connected = match env.context.connect(action, &target).await {
         Ok(connected) => connected,
         Err(_) => return,
     };
-    context
-        .relay_streams(remote_stream, connected.stream, &token)
+    env.context
+        .relay_streams(remote_stream, connected.stream, &env.token)
         .await;
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn handle_uni(
     state: Arc<ConnectionState>, connection: QuicConnection, head: [u8; 2],
-    mut stream: QuicRecvStream, context: Arc<Context>, inbound: Arc<str>, source: Endpoint,
-    _sniffing: Option<Policy>, token: CancellationToken,
+    mut stream: QuicRecvStream, env: InboundEnv,
 ) {
     match decode_command(&head).ok().flatten() {
         Some(Command::Packet) => {
             if let Ok(Some((header, payload))) = read_packet_stream(head, &mut stream).await {
                 state
-                    .handle_packet(
-                        UdpRelayMode::Quic,
-                        &connection,
-                        &context,
-                        &inbound,
-                        &source,
-                        &token,
-                        header,
-                        payload,
-                    )
+                    .handle_packet(UdpRelayMode::Quic, &connection, &env, header, payload)
                     .await;
             }
         }
@@ -391,10 +345,8 @@ struct ConnectionState {
 }
 
 impl ConnectionState {
-    #[allow(clippy::too_many_arguments)]
     async fn handle_datagram(
-        self: &Arc<Self>, connection: &QuicConnection, context: &Arc<Context>, inbound: &Arc<str>,
-        source: &Endpoint, token: &CancellationToken, bytes: Bytes,
+        self: &Arc<Self>, connection: &QuicConnection, env: &InboundEnv, bytes: Bytes,
     ) {
         let Ok(Some((header, consumed))) = decode_packet(&bytes) else {
             return;
@@ -405,21 +357,16 @@ impl ConnectionState {
         self.handle_packet(
             UdpRelayMode::Native,
             connection,
-            context,
-            inbound,
-            source,
-            token,
+            env,
             header,
             bytes[consumed..].to_vec(),
         )
         .await;
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn handle_packet(
-        self: &Arc<Self>, mode: UdpRelayMode, connection: &QuicConnection, context: &Arc<Context>,
-        inbound: &Arc<str>, source: &Endpoint, token: &CancellationToken, header: PacketHeader,
-        payload: Vec<u8>,
+        self: &Arc<Self>, mode: UdpRelayMode, connection: &QuicConnection, env: &InboundEnv,
+        header: PacketHeader, payload: Vec<u8>,
     ) {
         let association = header.assoc_id;
         let Some((target, payload)) = self.reassemble(header, &payload) else {
@@ -441,24 +388,24 @@ impl ConnectionState {
 
         let metadata = Metadata {
             network: Network::Udp,
-            source: source.clone(),
+            source: env.source.clone(),
             destination: target.clone(),
             domain: target.domain(),
-            inbound: Some(inbound),
+            inbound: Some(&env.inbound),
             process: None,
         };
-        let action = context.route(metadata).await;
+        let action = env.context.route(metadata).await;
         if matches!(action, Action::Reject(_)) {
             return;
         }
         let ipv4 = target.ip().map(|ip| ip.is_ipv4()).unwrap_or(true);
         let datagram: Option<BoxDatagram> = if matches!(action, Action::Direct) {
-            match DirectDatagram::new_any_source(context.dialer.clone(), ipv4).await {
+            match DirectDatagram::new_any_source(env.context.dialer.clone(), ipv4).await {
                 Ok(datagram) => Some(Box::new(datagram) as BoxDatagram),
                 Err(_) => None,
             }
         } else {
-            context
+            env.context
                 .udp_outbound(action, ipv4, &target)
                 .await
                 .unwrap_or_default()
@@ -466,7 +413,7 @@ impl ConnectionState {
         let Some(datagram) = datagram else {
             return;
         };
-        let Some(permit) = context.supervisor.try_acquire_session() else {
+        let Some(permit) = env.context.supervisor.try_acquire_session() else {
             return;
         };
         let (sender, receiver) = mpsc::channel(ASSOCIATION_QUEUE);
@@ -486,9 +433,11 @@ impl ConnectionState {
                 },
             );
         }
-        context.metrics.record(MetricEvent::TuicAssociationOpened);
+        env.context
+            .metrics
+            .record(MetricEvent::TuicAssociationOpened);
         let connection = connection.clone();
-        let token = token.child_token();
+        let token = env.token.child_token();
         let sender_state = Arc::clone(self);
         drop(tokio::spawn(async move {
             serve_association(connection, association, mode, datagram, receiver, token).await;

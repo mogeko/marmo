@@ -7,8 +7,7 @@ use std::time::{Duration, Instant};
 
 use marmo_net::{Endpoint, Network};
 use marmo_proto::shadowsocks::{
-    Direction, Key, Method, UdpPacket, Window, decode_udp_packet, encode_udp_packet, next_counter,
-    validate_timestamp,
+    Direction, Key, Method, UdpPacket, Window, decode_udp_packet, next_counter, validate_timestamp,
 };
 use tokio::net::UdpSocket;
 use tokio::task::JoinHandle;
@@ -161,7 +160,7 @@ impl Drop for Session {
 
 impl Session {
     async fn create(
-        listener: &Arc<UdpSocket>, method: Method, key: &Arc<Key>, client_session_id: [u8; 8],
+        listener: &Arc<UdpSocket>, _method: Method, key: &Arc<Key>, client_session_id: [u8; 8],
         source: SocketAddr, dialer: Dialer,
     ) -> Option<Self> {
         let ipv4 = source.is_ipv4();
@@ -221,9 +220,7 @@ impl Session {
                     padding_len: 0,
                     timestamp: unix_now(),
                 };
-                let Ok(size) =
-                    encode_udp_packet(method, task_key.as_bytes(), &packet, &mut encoded)
-                else {
+                let Ok(size) = packet.encode(task_key.as_ref(), &mut encoded) else {
                     return;
                 };
                 if task_listener

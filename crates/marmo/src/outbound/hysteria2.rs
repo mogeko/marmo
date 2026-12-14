@@ -27,6 +27,7 @@ use crate::connection::pool::{
     Backpressure, ReusePolicy, Selection, SessionConnection, SessionDialer, SessionPool,
     SessionPoolConfig,
 };
+use crate::instance::QuicSettings;
 use crate::metrics::{MetricEvent, Metrics};
 use crate::outbound::Outbound;
 use crate::runtime::Dialer;
@@ -85,24 +86,24 @@ impl Outbound for Hysteria2Outbound {
             return Vec::new();
         }
         let rate = Arc::new(AtomicU64::new(self.bandwidth.up_bps));
-        let options = self.tls.quic_options(
+        let options = self.tls.quic_options(QuicSettings::client(
             None,
             self.congestion,
             Some(Arc::clone(&rate)),
             None,
             self.obfs.as_ref().map(Obfs::transport_options),
             64,
-        );
+        ));
         let endpoint = QuicClientEndpoint::bind(SocketAddr::from(([0_u16; 8], 0)), options)
             .or_else(|_| {
-                let options = self.tls.quic_options(
+                let options = self.tls.quic_options(QuicSettings::client(
                     None,
                     self.congestion,
                     Some(Arc::clone(&rate)),
                     None,
                     self.obfs.as_ref().map(Obfs::transport_options),
                     64,
-                );
+                ));
                 QuicClientEndpoint::bind(SocketAddr::from(([0, 0, 0, 0], 0)), options)
             });
         let Ok(endpoint) = endpoint else {

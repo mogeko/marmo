@@ -17,10 +17,11 @@ use tokio::net::TcpStream;
 use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 
-use crate::inbound::sniff::{self, Policy};
+use crate::inbound::InboundEnv;
+use crate::inbound::sniff;
 use crate::routing::{Action, Metadata};
 use crate::runtime::Context;
-use crate::runtime::{Deadline, wait_for_activity};
+use crate::runtime::wait_for_activity;
 use crate::session::{BoxDatagram, DatagramError};
 use crate::wire::vmess::{ChunkReader, ChunkStream, ChunkWriter, ReplayFilter, now_unix, random};
 use zeroize::Zeroizing;
@@ -31,97 +32,80 @@ const UDP_QUEUE: usize = 16;
 const RESPONSE_MAX: usize = 64;
 
 /// Handles one accepted VMess connection.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle(
-    client: TcpStream, context: Arc<Context>, inbound: Arc<str>, cmd_key: Arc<CmdKey>,
-    replay: Arc<Mutex<ReplayFilter>>, layers: Arc<[Arc<dyn Layer>]>, sniffing: Option<Policy>,
-    deadline: Deadline,
+    client: TcpStream, env: InboundEnv, cmd_key: Arc<CmdKey>, replay: Arc<Mutex<ReplayFilter>>,
+    layers: Arc<[Arc<dyn Layer>]>,
 ) {
-    let token = context.supervisor.token();
-    let Some(source) = client.peer_addr().ok().map(Endpoint::from) else {
-        return;
-    };
     let prepared = tokio::select! {
-        _ = token.cancelled() => return,
-        result = deadline.run(prepare(client, &layers, &cmd_key, &replay)) => result,
+        _ = env.token.cancelled() => return,
+        result = env.deadline.run(prepare(client, &layers, &cmd_key, &replay)) => result,
     };
     let Ok(Ok(prepared)) = prepared else {
         return;
     };
-    serve_prepared(
-        prepared, source, context, inbound, sniffing, deadline, token,
-    )
-    .await;
+    serve_prepared(prepared, env).await;
 }
 
-/// Handles one stream accepted from a VMess HTTP/2 connection.
-#[allow(clippy::too_many_arguments)]
+/// Handles one stream accepted from a VMess HTTP/2 or HTTP/3 connection.
 pub(crate) async fn handle_stream(
-    stream: BoxStream, source: Endpoint, context: Arc<Context>, inbound: Arc<str>,
-    cmd_key: Arc<CmdKey>, replay: Arc<Mutex<ReplayFilter>>, sniffing: Option<Policy>,
-    deadline: Deadline, token: CancellationToken,
+    stream: BoxStream, env: InboundEnv, cmd_key: Arc<CmdKey>, replay: Arc<Mutex<ReplayFilter>>,
 ) {
     let prepared = tokio::select! {
-        _ = token.cancelled() => return,
-        result = deadline.run(prepare_stream(stream, &cmd_key, &replay)) => result,
+        _ = env.token.cancelled() => return,
+        result = env.deadline.run(prepare_stream(stream, &cmd_key, &replay)) => result,
     };
     let Ok(Ok(prepared)) = prepared else {
         return;
     };
-    serve_prepared(
-        prepared, source, context, inbound, sniffing, deadline, token,
-    )
-    .await;
+    serve_prepared(prepared, env).await;
 }
 
 /// Serves every stream on one VMess HTTP/2 connection.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve_h2(
-    client: TcpStream, context: Arc<Context>, inbound: Arc<str>, cmd_key: Arc<CmdKey>,
-    replay: Arc<Mutex<ReplayFilter>>, layers: Arc<[Arc<dyn Layer>]>, options: H2ServerOptions,
-    sniffing: Option<Policy>, deadline: Deadline,
+    client: TcpStream, env: InboundEnv, cmd_key: Arc<CmdKey>, replay: Arc<Mutex<ReplayFilter>>,
+    layers: Arc<[Arc<dyn Layer>]>, options: H2ServerOptions,
 ) {
-    let handler_context = Arc::clone(&context);
+    let handler_env = env.clone();
     let handler: Arc<super::h2::StreamHandler> =
         Arc::new(move |stream, source, deadline, token| {
-            let context = Arc::clone(&handler_context);
-            let inbound = Arc::clone(&inbound);
             let cmd_key = Arc::clone(&cmd_key);
             let replay = Arc::clone(&replay);
+            let mut env = handler_env.clone();
+            env.source = source;
+            env.deadline = deadline;
+            env.token = token;
             let future: BoxFuture<'static, ()> = Box::pin(async move {
-                handle_stream(
-                    stream, source, context, inbound, cmd_key, replay, sniffing, deadline, token,
-                )
-                .await;
+                handle_stream(stream, env, cmd_key, replay).await;
             });
             future
         });
+    let context = env.context;
+    let deadline = env.deadline;
     super::h2::serve(client, layers, options, context, deadline, handler).await;
 }
 
 /// Serves every XHTTP stream on one VMess HTTP/3 connection.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve_h3(
-    connection: QuicConnection, context: Arc<Context>, inbound: Arc<str>, cmd_key: Arc<CmdKey>,
-    replay: Arc<Mutex<ReplayFilter>>, options: H3ServerOptions, sniffing: Option<Policy>,
-    token: CancellationToken,
+    connection: QuicConnection, env: InboundEnv, cmd_key: Arc<CmdKey>,
+    replay: Arc<Mutex<ReplayFilter>>, options: H3ServerOptions,
 ) {
-    let source = Endpoint::from(connection.remote_address());
-    let handler_context = Arc::clone(&context);
+    let handler_env = env.clone();
     let handler: Arc<super::h3::StreamHandler> =
         Arc::new(move |stream, source, deadline, token| {
-            let context = Arc::clone(&handler_context);
-            let inbound = Arc::clone(&inbound);
             let cmd_key = Arc::clone(&cmd_key);
             let replay = Arc::clone(&replay);
+            let mut env = handler_env.clone();
+            env.source = source;
+            env.deadline = deadline;
+            env.token = token;
             let future: BoxFuture<'static, ()> = Box::pin(async move {
-                handle_stream(
-                    stream, source, context, inbound, cmd_key, replay, sniffing, deadline, token,
-                )
-                .await;
+                handle_stream(stream, env, cmd_key, replay).await;
             });
             future
         });
+    let source = env.source;
+    let context = env.context;
+    let token = env.token;
     super::h3::serve(connection, options, context, source, handler, token).await;
 }
 
@@ -198,49 +182,30 @@ async fn prepare_stream(
     }
 }
 
-async fn serve_prepared(
-    prepared: Prepared, source: Endpoint, context: Arc<Context>, inbound: Arc<str>,
-    sniffing: Option<Policy>, deadline: Deadline, token: CancellationToken,
-) {
+async fn serve_prepared(prepared: Prepared, env: InboundEnv) {
     let Prepared {
         stream,
         request,
         leftover,
     } = prepared;
     match request.command {
-        COMMAND_TCP => {
-            connect_relay(
-                stream, request, leftover, &context, &inbound, source, token, deadline, sniffing,
-            )
-            .await;
-        }
-        COMMAND_UDP => {
-            handle_udp(
-                stream, request, leftover, context, inbound, source, token, deadline,
-            )
-            .await;
-        }
-        COMMAND_MUX => {
-            if !is_mux_target(&request.target) {
-                return;
-            }
-            handle_mux(stream, request, leftover, context, inbound, source, token).await;
+        COMMAND_TCP => connect_relay(stream, request, leftover, env).await,
+        COMMAND_UDP => handle_udp(stream, request, leftover, env).await,
+        COMMAND_MUX if is_mux_target(&request.target) => {
+            handle_mux(stream, request, leftover, env).await;
         }
         _ => {}
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn connect_relay(
-    mut stream: BoxStream, request: Request, mut leftover: Vec<u8>, context: &Context,
-    inbound: &str, source: Endpoint, token: CancellationToken, deadline: Deadline,
-    sniffing: Option<Policy>,
+    mut stream: BoxStream, request: Request, mut leftover: Vec<u8>, env: InboundEnv,
 ) {
     let mut domain = request.target.domain().map(str::to_owned);
-    if let (Some(policy), None) = (sniffing, domain.as_deref()) {
+    if let (Some(policy), None) = (env.sniffing, domain.as_deref()) {
         let sniffed = tokio::select! {
-            _ = token.cancelled() => return,
-            result = deadline.run(sniff::sniff_stream(stream, leftover, policy)) => result,
+            _ = env.token.cancelled() => return,
+            result = env.deadline.run(sniff::sniff_stream(stream, leftover, policy)) => result,
         };
         let Ok(sniffed) = sniffed else {
             return;
@@ -249,11 +214,10 @@ async fn connect_relay(
         domain = sniffed.domain;
         leftover = Vec::new();
     }
-
     let Some(action) = route(
-        context,
-        inbound,
-        source,
+        &env.context,
+        &env.inbound,
+        env.source.clone(),
         &request.target,
         Network::Tcp,
         domain.as_deref(),
@@ -263,8 +227,8 @@ async fn connect_relay(
         return;
     };
     let connected = tokio::select! {
-        _ = token.cancelled() => return,
-        result = deadline.run(context.connect(action, &request.target)) => result,
+        _ = env.token.cancelled() => return,
+        result = env.deadline.run(env.context.connect(action, &request.target)) => result,
     };
     let Ok(Ok(connected)) = connected else {
         return;
@@ -280,21 +244,17 @@ async fn connect_relay(
         return;
     };
     let client: BoxStream = Box::new(ChunkStream::server(stream, &request, padding, &leftover));
-    context
-        .relay_streams(client, connected.stream, &token)
+    env.context
+        .relay_streams(client, connected.stream, &env.token)
         .await;
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn handle_udp(
-    mut stream: BoxStream, request: Request, leftover: Vec<u8>, context: Arc<Context>,
-    inbound: Arc<str>, source: Endpoint, token: CancellationToken, deadline: Deadline,
-) {
-    let ipv4 = source.ip().is_none_or(|ip| ip.is_ipv4());
+async fn handle_udp(mut stream: BoxStream, request: Request, leftover: Vec<u8>, env: InboundEnv) {
+    let ipv4 = env.source.ip().is_none_or(|ip| ip.is_ipv4());
     let Some(action) = route(
-        &context,
-        &inbound,
-        source,
+        &env.context,
+        &env.inbound,
+        env.source.clone(),
         &request.target,
         Network::Udp,
         request.target.domain(),
@@ -304,8 +264,8 @@ async fn handle_udp(
         return;
     };
     let outbound = tokio::select! {
-        _ = token.cancelled() => return,
-        result = deadline.run(context.udp_outbound(action, ipv4, &request.target)) => result,
+        _ = env.token.cancelled() => return,
+        result = env.deadline.run(env.context.udp_outbound(action, ipv4, &request.target)) => result,
     };
     let Ok(Ok(Some(outbound))) = outbound else {
         return;
@@ -345,14 +305,14 @@ async fn handle_udp(
         receiver,
         outbound,
         target,
-        token.clone(),
+        env.token.clone(),
         Arc::clone(&activity),
     ));
 
     loop {
         let next = tokio::select! {
-            _ = token.cancelled() => break,
-            idle = wait_for_activity(context.limits.idle_timeout, &activity) => {
+            _ = env.token.cancelled() => break,
+            idle = wait_for_activity(env.context.limits.idle_timeout, &activity) => {
                 if idle {
                     break;
                 }
@@ -366,9 +326,6 @@ async fn handle_udp(
         if payload.is_empty() {
             continue;
         }
-        // A slow client must not block this loop while the bounded reply
-        // queue is full; dropping one datagram is preferable to pinning the
-        // connection permit indefinitely.
         match sender.try_send(payload) {
             Ok(()) => {}
             Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => continue,
@@ -376,21 +333,18 @@ async fn handle_udp(
         }
     }
     drop(sender);
-    let drain = context
+    let drain = env
+        .context
         .limits
         .idle_timeout
-        .unwrap_or(context.limits.handshake_timeout);
+        .unwrap_or(env.context.limits.handshake_timeout);
     if tokio::time::timeout(drain, &mut reply).await.is_err() {
         reply.abort();
         let _ = reply.await;
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn handle_mux(
-    mut stream: BoxStream, request: Request, leftover: Vec<u8>, context: Arc<Context>,
-    inbound: Arc<str>, source: Endpoint, token: CancellationToken,
-) {
+async fn handle_mux(mut stream: BoxStream, request: Request, leftover: Vec<u8>, env: InboundEnv) {
     let mut response = [0_u8; RESPONSE_MAX];
     let Ok(length) = encode_response(&request, &mut response) else {
         return;
@@ -402,7 +356,7 @@ async fn handle_mux(
         return;
     };
     let client: BoxStream = Box::new(ChunkStream::server(stream, &request, padding, &leftover));
-    super::mux::serve(client, &[], context, inbound, source, token).await;
+    super::mux::serve(client, &[], env).await;
 }
 
 async fn reply_loop(

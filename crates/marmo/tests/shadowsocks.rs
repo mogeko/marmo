@@ -7,7 +7,7 @@ use support::*;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use marmo::net::Endpoint;
-use marmo_proto::shadowsocks::{Key, Method, encode_client_request};
+use marmo_proto::shadowsocks::{ClientRequestParams, Key, Method};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -113,17 +113,18 @@ async fn rejects_a_replayed_tcp_request_salt() {
         .map(|elapsed| elapsed.as_secs())
         .unwrap_or(0);
     let mut request = [0_u8; 512];
-    let length = encode_client_request(
-        method,
-        key.as_bytes(),
-        &salt,
-        &destination,
-        now,
-        b"padding",
-        b"",
-        &mut request,
-    )
-    .expect("encode");
+    let length = key
+        .encode_client_request(
+            ClientRequestParams {
+                salt: &salt,
+                target: &destination,
+                timestamp: now,
+                padding: b"padding",
+                initial_payload: b"",
+            },
+            &mut request,
+        )
+        .expect("encode");
 
     let mut first = TcpStream::connect(proxy).await.expect("connect");
     first

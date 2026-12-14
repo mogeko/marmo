@@ -1,13 +1,17 @@
 //! Outbound adapters and the config-chosen outbound boundary.
 
 use std::io;
+use std::sync::Arc;
 
 use marmo_net::Endpoint;
-use marmo_transport::stream::BoxFuture;
+use marmo_transport::stream::{BoxFuture, Layer};
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::outbound::h2::H2Pool;
+use crate::outbound::h3::H3Transport;
+use crate::runtime::Dialer;
 use crate::session::{BoxDatagram, Connected};
 
 pub(crate) mod datagram;
@@ -22,6 +26,15 @@ pub(crate) mod trojan;
 pub(crate) mod tuic;
 pub(crate) mod vless;
 pub(crate) mod vmess;
+
+/// Inputs shared by an outbound base dial or carrier open.
+pub(crate) struct DialRequest<'a> {
+    pub(crate) dialer: &'a Dialer,
+    pub(crate) server: &'a Endpoint,
+    pub(crate) layers: &'a [Arc<dyn Layer>],
+    pub(crate) h2_pool: Option<&'a Arc<H2Pool>>,
+    pub(crate) h3_runtime: Option<&'a Arc<H3Transport>>,
+}
 
 /// One outbound chosen from config at runtime.
 ///

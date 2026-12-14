@@ -3,8 +3,7 @@
 use libfuzzer_sys::fuzz_target;
 use marmo_net::Endpoint;
 use marmo_proto::shadowsocks::{
-    Direction, Method, NONCE_LENGTH, UdpPacket, decode_udp_packet, derive_subkey,
-    encode_udp_packet, seal,
+    Direction, Key, Method, NONCE_LENGTH, UdpPacket, decode_udp_packet, derive_subkey, seal,
 };
 
 const PSK: [u8; 32] = [0x22; 32];
@@ -42,7 +41,7 @@ fuzz_target!(|data: &[u8]| {
         timestamp: NOW,
     };
     let mut dummy_wire = [0_u8; 256];
-    let Ok(dummy_len) = encode_udp_packet(method, &PSK, &dummy, &mut dummy_wire) else {
+    let Ok(dummy_len) = dummy.encode(&Key::from_bytes(method, &PSK[..method.key_len()]).expect("key"), &mut dummy_wire) else {
         return;
     };
 

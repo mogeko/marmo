@@ -10,6 +10,7 @@ use std::sync::Arc;
 use marmo_net::Endpoint;
 use marmo_transport::h2::{H2Client, H2ClientConnection, H2ClientOptions, H2Mode};
 use marmo_transport::stream::{BoxFuture, BoxStream, Layer};
+use marmo_transport::xhttp::PacketPost;
 
 use crate::connection::pool::{SessionConnection, SessionDialer, SessionPool};
 use crate::metrics::{MetricEvent, Metrics};
@@ -107,14 +108,7 @@ impl SessionConnection for H2Connection {
         })
     }
 
-    fn send_packet_post<'a>(
-        &'a self, session_path: &'a str, sequence: u64, data: &'a [u8],
-    ) -> BoxFuture<'a, io::Result<()>> {
-        Box::pin(async move {
-            self.inner
-                .send_packet(session_path, sequence, data)
-                .await
-                .map_err(io::Error::other)
-        })
+    fn send_packet_post<'a>(&'a self, post: PacketPost<'a>) -> BoxFuture<'a, io::Result<()>> {
+        Box::pin(async move { self.inner.send_packet(post).await.map_err(io::Error::other) })
     }
 }

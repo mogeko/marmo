@@ -4,7 +4,7 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use marmo_transport::stream::BoxFuture;
-use marmo_transport::xhttp::PacketPoster;
+use marmo_transport::xhttp::{PacketPost, PacketPoster};
 
 use super::core::SessionPool;
 use super::slot::{PostGuard, Slot};
@@ -16,9 +16,7 @@ pub(super) struct PacketSession<C> {
 }
 
 impl<C: SessionConnection> PacketPoster for PacketSession<C> {
-    fn post<'a>(
-        &'a self, session_path: &'a str, sequence: u64, data: &'a [u8],
-    ) -> BoxFuture<'a, io::Result<()>> {
+    fn post<'a>(&'a self, post: PacketPost<'a>) -> BoxFuture<'a, io::Result<()>> {
         Box::pin(async move {
             let current = {
                 let guard = self
@@ -29,10 +27,7 @@ impl<C: SessionConnection> PacketPoster for PacketSession<C> {
             };
             if self.pool.request_ready(&current) {
                 let _guard = PostGuard::new(&current);
-                return current
-                    .connection
-                    .send_packet_post(session_path, sequence, data)
-                    .await;
+                return current.connection.send_packet_post(post).await;
             }
             if let Some(slot) = self.pool.migration_slot().await {
                 *self
@@ -40,16 +35,10 @@ impl<C: SessionConnection> PacketPoster for PacketSession<C> {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::clone(&slot);
                 let _guard = PostGuard::new(&slot);
-                return slot
-                    .connection
-                    .send_packet_post(session_path, sequence, data)
-                    .await;
+                return slot.connection.send_packet_post(post).await;
             }
             let _guard = PostGuard::new(&current);
-            current
-                .connection
-                .send_packet_post(session_path, sequence, data)
-                .await
+            current.connection.send_packet_post(post).await
         })
     }
 }

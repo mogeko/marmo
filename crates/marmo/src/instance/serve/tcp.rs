@@ -1,226 +1,205 @@
 //! Bound listeners, per-connection supervision, and the accept loops.
 
 use std::io;
+use std::net::SocketAddr;
 use std::sync::Arc;
-
 use std::time::Duration;
 
-use tokio::net::{TcpListener, UdpSocket};
+use marmo_net::Endpoint;
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::task::JoinSet;
 use tokio::time::{interval, timeout};
+use tokio_util::sync::CancellationToken;
 
-use crate::inbound::Policy;
-use crate::inbound::{self, http, socks5};
+use crate::inbound::{
+    InboundEnv, Policy, http, shadowsocks, shadowsocks_udp, socks5, trojan, vless, vmess,
+};
 use crate::metrics::MetricEvent;
-use crate::runtime::Deadline;
+use crate::runtime::{Context, Deadline};
 
 use super::super::ServeError;
 use super::super::wiring::InboundKind;
 use super::bound::ConnectionGuard;
 use super::common::{reap_finished, record_task_result};
-use crate::runtime::Context;
+
+struct TcpInbound {
+    tag: Arc<str>,
+    kind: InboundKind,
+    sniffing: Option<Policy>,
+    context: Arc<Context>,
+}
+
 pub(super) async fn serve_tcp_inbound(
-    tag: Arc<str>, kind: InboundKind, listener: TcpListener, mut udp: Option<UdpSocket>,
+    tag: Arc<str>, kind: InboundKind, listener: TcpListener, udp: Option<UdpSocket>,
     sniffing: Option<Policy>, context: Arc<Context>,
 ) -> Result<(), ServeError> {
-    let token = context.supervisor.token();
-    let mut connections = JoinSet::new();
-    let mut shared = JoinSet::new();
-    let mut reap = interval(Duration::from_secs(1));
-    let mut fatal = None;
-    let runtime = context.runtime.clone();
+    let inbound = TcpInbound {
+        tag,
+        kind,
+        sniffing,
+        context,
+    };
+    inbound.serve(listener, udp).await
+}
 
-    if let Some(socket) = udp.take()
-        && let InboundKind::Shadowsocks { method, key, .. } = &kind
-    {
-        let udp_context = Arc::clone(&context);
-        let tag = Arc::clone(&tag);
-        let (method, key) = (*method, Arc::clone(key));
-        let _ = shared.spawn_on(
-            inbound::shadowsocks_udp::serve(socket, udp_context, tag, method, key),
-            &runtime,
-        );
-    }
-
-    loop {
-        reap_finished(&mut connections, &context.metrics);
-        tokio::select! {
-            _ = token.cancelled() => break,
-            _ = reap.tick() => {
-                reap_finished(&mut connections, &context.metrics);
-            }
-            Some(result) = shared.join_next(), if !shared.is_empty() => {
-                if token.is_cancelled() {
-                    break;
+impl TcpInbound {
+    async fn serve(&self, listener: TcpListener, udp: Option<UdpSocket>) -> Result<(), ServeError> {
+        let token = self.context.supervisor.token();
+        let mut connections = JoinSet::new();
+        let mut shared = JoinSet::new();
+        let mut reap = interval(Duration::from_secs(1));
+        self.spawn_udp(&mut shared, udp);
+        let fatal = loop {
+            reap_finished(&mut connections, &self.context.metrics);
+            tokio::select! {
+                _ = token.cancelled() => break None,
+                _ = reap.tick() => {
+                    reap_finished(&mut connections, &self.context.metrics);
                 }
-                record_task_result(&result, &context.metrics);
-                fatal = Some(ServeError::Task(match result {
-                    Ok(()) => "shared UDP listener stopped".into(),
-                    Err(error) => error.to_string(),
-                }));
-                break;
+                Some(result) = shared.join_next(), if !shared.is_empty() => {
+                    if token.is_cancelled() {
+                        break None;
+                    }
+                    record_task_result(&result, &self.context.metrics);
+                    break Some(self.shared_error(result));
+                }
+                accepted = listener.accept() => {
+                    if let Some(error) = self.on_accept(accepted, &mut connections, &token) {
+                        break Some(error);
+                    }
+                }
             }
-            accepted = listener.accept() => {
-                let (stream, _peer) = match accepted {
-                    Ok(pair) => pair,
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::ConnectionAborted | io::ErrorKind::Interrupted
-                        ) =>
-                    {
-                        continue;
-                    }
-                    Err(source) => {
-                        fatal = Some(ServeError::Accept {
-                            inbound: tag.to_string(),
-                            source,
-                        });
-                        break;
-                    }
-                };
-
-                let Some(permit) = context.supervisor.try_acquire() else {
-                    context.metrics.record(MetricEvent::ConnectionRejected);
-                    drop(stream);
-                    continue;
-                };
-                context.metrics.record(MetricEvent::ConnectionAccepted);
-                let tag = Arc::clone(&tag);
-                let kind = kind.clone();
-                let task_context = Arc::clone(&context);
-                let deadline = Deadline::after(
-                    context.limits.handshake_timeout,
-                    Arc::clone(&context.metrics),
-                );
-                let guard = ConnectionGuard(Arc::clone(&context.metrics));
-                let runtime = context.runtime.clone();
-                let _ = connections.spawn_on(async move {
-                    let _permit = permit;
-                    let _guard = guard;
-                    match kind {
-                        InboundKind::Socks5 => {
-                            socks5::handle(stream, task_context, tag, sniffing, deadline).await;
-                        }
-                        InboundKind::Http => {
-                            http::handle(stream, task_context, tag, sniffing, deadline).await;
-                        }
-                        InboundKind::Shadowsocks {
-                            method,
-                            key,
-                            replay,
-                        } => {
-                            inbound::shadowsocks::handle(
-                                stream,
-                                task_context,
-                                tag,
-                                method,
-                                key,
-                                replay,
-                                sniffing,
-                                deadline,
-                            )
-                            .await;
-                        }
-                        InboundKind::Trojan {
-                            password,
-                            tls,
-                            fallback,
-                        } => {
-                            inbound::trojan::handle(
-                                stream,
-                                task_context,
-                                tag,
-                                tls,
-                                password,
-                                fallback,
-                                sniffing,
-                                deadline,
-                            )
-                            .await;
-                        }
-                        InboundKind::Tuic { .. } | InboundKind::Hysteria2 { .. } => {}
-                        InboundKind::Vless {
-                            uuid, layers, h2, ..
-                        } => {
-                            if let Some(options) = h2 {
-                                inbound::vless::serve_h2(
-                                    stream,
-                                    task_context,
-                                    tag,
-                                    uuid,
-                                    layers,
-                                    options,
-                                    sniffing,
-                                    deadline,
-                                )
-                                .await;
-                            } else {
-                                inbound::vless::handle(
-                                    stream,
-                                    task_context,
-                                    tag,
-                                    uuid,
-                                    layers,
-                                    sniffing,
-                                    deadline,
-                                )
-                                .await;
-                            }
-                        }
-                        InboundKind::Vmess {
-                            cmd_key,
-                            replay,
-                            layers,
-                            h2,
-                            ..
-                        } => {
-                            if let Some(options) = h2 {
-                                inbound::vmess::serve_h2(
-                                    stream,
-                                    task_context,
-                                    tag,
-                                    cmd_key,
-                                    replay,
-                                    layers,
-                                    options,
-                                    sniffing,
-                                    deadline,
-                                )
-                                .await;
-                            } else {
-                                inbound::vmess::handle(
-                                    stream,
-                                    task_context,
-                                    tag,
-                                    cmd_key,
-                                    replay,
-                                    layers,
-                                    sniffing,
-                                    deadline,
-                                )
-                                .await;
-                            }
-                        }
-                    }
-                }, &runtime);
-            }
+        };
+        self.shutdown(&mut connections, &mut shared).await;
+        match fatal {
+            Some(error) => Err(error),
+            None => Ok(()),
         }
     }
 
-    shared.abort_all();
-    while let Some(result) = shared.join_next().await {
-        record_task_result(&result, &context.metrics);
+    fn spawn_udp(&self, shared: &mut JoinSet<()>, udp: Option<UdpSocket>) {
+        let (Some(socket), InboundKind::Shadowsocks { method, key, .. }) = (udp, &self.kind) else {
+            return;
+        };
+        let future = shadowsocks_udp::serve(
+            socket,
+            Arc::clone(&self.context),
+            Arc::clone(&self.tag),
+            *method,
+            Arc::clone(key),
+        );
+        let _ = shared.spawn_on(future, &self.context.runtime);
     }
 
-    let grace = context.limits.shutdown_grace;
-    let drain = async { while connections.join_next().await.is_some() {} };
-    if timeout(grace, drain).await.is_err() {
-        connections.abort_all();
-        while connections.join_next().await.is_some() {}
+    fn shared_error(&self, result: Result<(), tokio::task::JoinError>) -> ServeError {
+        ServeError::Task(match result {
+            Ok(()) => "shared UDP listener stopped".into(),
+            Err(error) => error.to_string(),
+        })
     }
-    match fatal {
-        Some(error) => Err(error),
-        None => Ok(()),
+
+    fn on_accept(
+        &self, accepted: io::Result<(TcpStream, SocketAddr)>, connections: &mut JoinSet<()>,
+        token: &CancellationToken,
+    ) -> Option<ServeError> {
+        let (stream, peer) = match accepted {
+            Ok(pair) => pair,
+            Err(error) if retryable_accept(&error) => return None,
+            Err(source) => {
+                return Some(ServeError::Accept {
+                    inbound: self.tag.to_string(),
+                    source,
+                });
+            }
+        };
+        let Some(permit) = self.context.supervisor.try_acquire() else {
+            self.context.metrics.record(MetricEvent::ConnectionRejected);
+            drop(stream);
+            return None;
+        };
+        self.context.metrics.record(MetricEvent::ConnectionAccepted);
+        let guard = ConnectionGuard(Arc::clone(&self.context.metrics));
+        let env = InboundEnv {
+            source: Endpoint::from(peer),
+            context: Arc::clone(&self.context),
+            inbound: Arc::clone(&self.tag),
+            sniffing: self.sniffing,
+            deadline: Deadline::after(
+                self.context.limits.handshake_timeout,
+                Arc::clone(&self.context.metrics),
+            ),
+            token: token.child_token(),
+        };
+        let kind = self.kind.clone();
+        let runtime = self.context.runtime.clone();
+        let _ = connections.spawn_on(
+            async move {
+                let _permit = permit;
+                let _guard = guard;
+                dispatch_connection(kind, stream, env).await;
+            },
+            &runtime,
+        );
+        None
+    }
+
+    async fn shutdown(&self, connections: &mut JoinSet<()>, shared: &mut JoinSet<()>) {
+        shared.abort_all();
+        while let Some(result) = shared.join_next().await {
+            record_task_result(&result, &self.context.metrics);
+        }
+        let grace = self.context.limits.shutdown_grace;
+        let drain = async { while connections.join_next().await.is_some() {} };
+        if timeout(grace, drain).await.is_err() {
+            connections.abort_all();
+            while connections.join_next().await.is_some() {}
+        }
+    }
+}
+
+fn retryable_accept(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionAborted | io::ErrorKind::Interrupted
+    )
+}
+
+async fn dispatch_connection(kind: InboundKind, stream: TcpStream, env: InboundEnv) {
+    match kind {
+        InboundKind::Socks5 => socks5::handle(stream, env).await,
+        InboundKind::Http => http::handle(stream, env).await,
+        InboundKind::Shadowsocks {
+            method,
+            key,
+            replay,
+        } => shadowsocks::handle(stream, env, method, key, replay).await,
+        InboundKind::Trojan {
+            password,
+            tls,
+            fallback,
+        } => trojan::handle(stream, env, tls, password, fallback).await,
+        InboundKind::Tuic { .. } | InboundKind::Hysteria2 { .. } => {}
+        InboundKind::Vless {
+            uuid, layers, h2, ..
+        } => {
+            if let Some(options) = h2 {
+                vless::serve_h2(stream, env, uuid, layers, options).await;
+            } else {
+                vless::handle(stream, env, uuid, layers).await;
+            }
+        }
+        InboundKind::Vmess {
+            cmd_key,
+            replay,
+            layers,
+            h2,
+            ..
+        } => {
+            if let Some(options) = h2 {
+                vmess::serve_h2(stream, env, cmd_key, replay, layers, options).await;
+            } else {
+                vmess::handle(stream, env, cmd_key, replay, layers).await;
+            }
+        }
     }
 }

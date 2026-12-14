@@ -8,7 +8,7 @@ use marmo_proto::trojan::PasswordHash;
 use marmo_proto::vmess::{CmdKey, Security as VmessCipher};
 use tokio::runtime::Handle;
 
-use crate::config::{Inbound, MasqueradeKind, Outbound as ConfigOutbound, VmessSecurity};
+use crate::config::{Config, Inbound, MasqueradeKind, Outbound as ConfigOutbound, VmessSecurity};
 #[cfg(feature = "dns")]
 use crate::dns::DnsRuntime;
 use crate::inbound::Policy;
@@ -200,333 +200,9 @@ impl InstanceBuilder {
             .process_resolver
             .map(|resolver| Arc::new(ProcessRuntime::new(&self.config.inner.process, resolver)));
 
-        let mut inbounds = Vec::with_capacity(self.config.inner.inbounds.len());
-        for inbound in &self.config.inner.inbounds {
-            let tag = inbound.tag();
-            let config = match inbound {
-                Inbound::Socks5 { .. } => InboundConfig::Socks5,
-                Inbound::Http { .. } => InboundConfig::Http,
-                Inbound::Shadowsocks {
-                    method, password, ..
-                } => {
-                    let (method, key) =
-                        shadowsocks_credentials(Some(method.as_str()), Some(password.expose()))
-                            .map_err(|error| BuildError::Credentials {
-                                tag: tag.to_owned(),
-                                reason: error.to_string(),
-                            })?;
-                    InboundConfig::Shadowsocks { method, key }
-                }
-                Inbound::Trojan {
-                    password,
-                    tls,
-                    fallback,
-                    ..
-                } => InboundConfig::Trojan {
-                    password: Arc::new(PasswordHash::derive(password.expose())),
-                    tls: InboundTlsConfig::new(tls),
-                    fallback: fallback.clone(),
-                },
-                Inbound::Tuic {
-                    users,
-                    tls,
-                    congestion_control,
-                    auth_timeout_s,
-                    ..
-                } => {
-                    let mut tls = InboundTlsConfig::new(tls);
-                    if tls.alpn.is_empty() {
-                        tls.alpn.push("h3".into());
-                    }
-                    InboundConfig::Tuic {
-                        credentials: Arc::new(TuicCredentials::new(
-                            users
-                                .iter()
-                                .map(|user| (user.uuid.clone(), user.password.clone())),
-                        )),
-                        tls,
-                        congestion: quic_congestion(*congestion_control),
-                        auth_timeout: Duration::from_secs(u64::from(*auth_timeout_s)),
-                    }
-                }
-                Inbound::Hysteria2 {
-                    auth,
-                    tls,
-                    congestion,
-                    udp,
-                    masquerade,
-                    obfs,
-                    ..
-                } => {
-                    let mut tls = InboundTlsConfig::new(tls);
-                    if tls.alpn.is_empty() {
-                        tls.alpn.push("h3".into());
-                    }
-                    let masquerade =
-                        masquerade_mode(tag, masquerade.as_ref(), &masquerade_providers)?;
-                    InboundConfig::Hysteria2 {
-                        auth: Arc::new(Hysteria2AuthState::new(auth)),
-                        tls,
-                        congestion: hysteria2_congestion(*congestion),
-                        udp: *udp,
-                        masquerade,
-                        obfs: obfs.clone(),
-                    }
-                }
-                Inbound::Vless {
-                    uuid,
-                    tls,
-                    transport,
-                    ..
-                } => {
-                    let mut tls = InboundTlsConfig::new(tls);
-                    let (ws, h2, h3) = server_transport(transport.as_ref(), &tls.alpn, tag)?;
-                    if tls.alpn.is_empty() {
-                        if h3.is_some() {
-                            tls.alpn.push("h3".into());
-                        } else if h2.is_some() {
-                            tls.alpn.push("h2".into());
-                        } else if ws.is_some() {
-                            tls.alpn.push("http/1.1".into());
-                        }
-                    }
-                    InboundConfig::Vless {
-                        uuid: Arc::new(uuid.clone()),
-                        tls,
-                        ws,
-                        h2,
-                        h3,
-                    }
-                }
-                Inbound::Vmess {
-                    uuid,
-                    tls,
-                    transport,
-                    ..
-                } => {
-                    let mut tls = tls.as_ref().map(InboundTlsConfig::new);
-                    let alpn = tls
-                        .as_ref()
-                        .map(|tls| tls.alpn.as_slice())
-                        .unwrap_or_default();
-                    let (ws, h2, h3) = server_transport(transport.as_ref(), alpn, tag)?;
-                    if let Some(tls) = tls.as_mut()
-                        && tls.alpn.is_empty()
-                    {
-                        if h3.is_some() {
-                            tls.alpn.push("h3".into());
-                        } else if h2.is_some() {
-                            tls.alpn.push("h2".into());
-                        } else if ws.is_some() {
-                            tls.alpn.push("http/1.1".into());
-                        }
-                    }
-                    if (ws.is_some() || h2.is_some() || h3.is_some()) && tls.is_none() {
-                        return Err(BuildError::InboundOption {
-                            tag: tag.to_owned(),
-                            reason: "tls is required for vmess ws/h2/grpc/xhttp".into(),
-                        });
-                    }
-                    InboundConfig::Vmess {
-                        cmd_key: Arc::new(CmdKey::derive(uuid)),
-                        tls,
-                        ws,
-                        h2,
-                        h3,
-                    }
-                }
-            };
-            let Some(listen) = inbound.listen().to_socket_addr() else {
-                return Err(BuildError::InboundListen {
-                    tag: tag.to_owned(),
-                    listen: inbound.listen().to_string(),
-                });
-            };
-            inbounds.push(InboundSpec {
-                tag: Arc::from(tag),
-                config,
-                listen,
-                sniffing: Policy::from_config(inbound.sniffing()),
-            });
-        }
+        let inbounds = compile_inbounds(&self.config, &masquerade_providers)?;
 
-        let mut outbounds = Vec::with_capacity(self.config.inner.outbounds.len());
-        for outbound in &self.config.inner.outbounds {
-            let tag = outbound.tag();
-            let config = match outbound {
-                ConfigOutbound::Direct { .. } => OutboundConfig::Direct,
-                ConfigOutbound::Http { server, .. } => OutboundConfig::Http {
-                    server: server.clone(),
-                },
-                ConfigOutbound::Shadowsocks {
-                    server,
-                    method,
-                    password,
-                    ..
-                } => {
-                    let (method, key) =
-                        shadowsocks_credentials(Some(method.as_str()), Some(password.expose()))
-                            .map_err(|error| BuildError::Credentials {
-                                tag: tag.to_owned(),
-                                reason: error.to_string(),
-                            })?;
-                    OutboundConfig::Shadowsocks {
-                        server: server.clone(),
-                        method,
-                        key,
-                    }
-                }
-                ConfigOutbound::Trojan {
-                    server,
-                    password,
-                    tls,
-                    ..
-                } => OutboundConfig::Trojan {
-                    server: server.clone(),
-                    password: Arc::new(PasswordHash::derive(password.expose())),
-                    tls: outbound_tls_config(tls, server, tag, None, None)?,
-                },
-                ConfigOutbound::Tuic {
-                    server,
-                    uuid,
-                    password,
-                    tls,
-                    congestion_control,
-                    udp_relay_mode,
-                    heartbeat_s,
-                    mux,
-                    ..
-                } => OutboundConfig::Tuic {
-                    server: server.clone(),
-                    uuid: Arc::new(uuid.clone()),
-                    password: Arc::new(password.clone()),
-                    tls: outbound_tls_config(tls, server, tag, Some("h3"), None)?,
-                    congestion: quic_congestion(*congestion_control),
-                    udp_relay_mode: *udp_relay_mode,
-                    heartbeat: (*heartbeat_s != 0)
-                        .then(|| Duration::from_secs(u64::from(*heartbeat_s))),
-                    mux: *mux,
-                },
-                ConfigOutbound::Hysteria2 {
-                    server,
-                    password,
-                    tls,
-                    congestion,
-                    bandwidth,
-                    mux,
-                    obfs,
-                    ..
-                } => OutboundConfig::Hysteria2 {
-                    server: server.clone(),
-                    password: Arc::new(password.clone()),
-                    tls: outbound_tls_config(tls, server, tag, Some("h3"), None)?,
-                    congestion: hysteria2_congestion(*congestion),
-                    bandwidth: *bandwidth,
-                    mux: *mux,
-                    obfs: obfs.clone(),
-                },
-                ConfigOutbound::Vless {
-                    server,
-                    uuid,
-                    tls,
-                    transport,
-                    mux,
-                    ..
-                } => {
-                    let client = client_transport(transport.as_ref(), tls.as_ref(), server, tag)?;
-                    let default_alpn = transport_default_alpn(
-                        client.ws.as_ref(),
-                        client.h2.as_ref(),
-                        client.h3.as_ref(),
-                    );
-                    let required_alpn = if client.h3.is_some() {
-                        Some("h3")
-                    } else if client.h2.is_some() {
-                        Some("h2")
-                    } else {
-                        None
-                    };
-                    let tls = tls
-                        .as_ref()
-                        .map(|tls| {
-                            outbound_tls_config(tls, server, tag, default_alpn, required_alpn)
-                        })
-                        .transpose()?;
-                    OutboundConfig::Vless {
-                        server: server.clone(),
-                        uuid: Arc::new(uuid.clone()),
-                        tls,
-                        mux: *mux,
-                        ws: client.ws,
-                        h2: client.h2,
-                        h3: client.h3,
-                        h2_pool: client.h2_pool,
-                        h3_pool: client.h3_pool,
-                        h3_keep_alive: client.h3_keep_alive,
-                    }
-                }
-                ConfigOutbound::Vmess {
-                    server,
-                    uuid,
-                    tls,
-                    transport,
-                    mux,
-                    security,
-                    ..
-                } => {
-                    let client = client_transport(transport.as_ref(), tls.as_ref(), server, tag)?;
-                    let default_alpn = transport_default_alpn(
-                        client.ws.as_ref(),
-                        client.h2.as_ref(),
-                        client.h3.as_ref(),
-                    );
-                    let required_alpn = if client.h3.is_some() {
-                        Some("h3")
-                    } else if client.h2.is_some() {
-                        Some("h2")
-                    } else {
-                        None
-                    };
-                    let tls = tls
-                        .as_ref()
-                        .map(|tls| {
-                            outbound_tls_config(tls, server, tag, default_alpn, required_alpn)
-                        })
-                        .transpose()?;
-                    let security = match security {
-                        VmessSecurity::Aes128Gcm => VmessCipher::Aes128Gcm,
-                        VmessSecurity::ChaCha20Poly1305 => VmessCipher::ChaCha20Poly1305,
-                    };
-                    OutboundConfig::Vmess {
-                        server: server.clone(),
-                        cmd_key: Arc::new(CmdKey::derive(uuid)),
-                        security,
-                        mux: *mux,
-                        tls,
-                        ws: client.ws,
-                        h2: client.h2,
-                        h3: client.h3,
-                        h2_pool: client.h2_pool,
-                        h3_pool: client.h3_pool,
-                        h3_keep_alive: client.h3_keep_alive,
-                    }
-                }
-                ConfigOutbound::Selector {
-                    nodes,
-                    strategy,
-                    health_check,
-                    ..
-                } => OutboundConfig::Selector {
-                    nodes: nodes.clone(),
-                    strategy: *strategy,
-                    health_check: health_check.clone(),
-                },
-            };
-            outbounds.push(OutboundSpec {
-                tag: Arc::from(tag),
-                config,
-            });
-        }
+        let outbounds = compile_outbounds(&self.config)?;
 
         let supervisor = Arc::new(Supervisor::new(limits.max_connections));
         let metrics = Arc::new(Metrics::new(self.metrics));
@@ -557,4 +233,337 @@ impl InstanceBuilder {
             ready: tokio::sync::watch::channel(false).0,
         })
     }
+}
+
+fn compile_inbounds(
+    config: &Config, providers: &HashMap<Arc<str>, Arc<MasqueradeRuntime>>,
+) -> Result<Vec<InboundSpec>, BuildError> {
+    let mut inbounds = Vec::with_capacity(config.inner.inbounds.len());
+    for inbound in &config.inner.inbounds {
+        let tag = inbound.tag();
+        let config = match inbound {
+            Inbound::Socks5 { .. } => InboundConfig::Socks5,
+            Inbound::Http { .. } => InboundConfig::Http,
+            Inbound::Shadowsocks {
+                method, password, ..
+            } => {
+                let (method, key) =
+                    shadowsocks_credentials(Some(method.as_str()), Some(password.expose()))
+                        .map_err(|error| BuildError::Credentials {
+                            tag: tag.to_owned(),
+                            reason: error.to_string(),
+                        })?;
+                InboundConfig::Shadowsocks { method, key }
+            }
+            Inbound::Trojan {
+                password,
+                tls,
+                fallback,
+                ..
+            } => InboundConfig::Trojan {
+                password: Arc::new(PasswordHash::derive(password.expose())),
+                tls: InboundTlsConfig::new(tls),
+                fallback: fallback.clone(),
+            },
+            Inbound::Tuic {
+                users,
+                tls,
+                congestion_control,
+                auth_timeout_s,
+                ..
+            } => {
+                let mut tls = InboundTlsConfig::new(tls);
+                if tls.alpn.is_empty() {
+                    tls.alpn.push("h3".into());
+                }
+                InboundConfig::Tuic {
+                    credentials: Arc::new(TuicCredentials::new(
+                        users
+                            .iter()
+                            .map(|user| (user.uuid.clone(), user.password.clone())),
+                    )),
+                    tls,
+                    congestion: quic_congestion(*congestion_control),
+                    auth_timeout: Duration::from_secs(u64::from(*auth_timeout_s)),
+                }
+            }
+            Inbound::Hysteria2 {
+                auth,
+                tls,
+                congestion,
+                udp,
+                masquerade,
+                obfs,
+                ..
+            } => {
+                let mut tls = InboundTlsConfig::new(tls);
+                if tls.alpn.is_empty() {
+                    tls.alpn.push("h3".into());
+                }
+                let masquerade = masquerade_mode(tag, masquerade.as_ref(), providers)?;
+                InboundConfig::Hysteria2 {
+                    auth: Arc::new(Hysteria2AuthState::new(auth)),
+                    tls,
+                    congestion: hysteria2_congestion(*congestion),
+                    udp: *udp,
+                    masquerade,
+                    obfs: obfs.clone(),
+                }
+            }
+            Inbound::Vless {
+                uuid,
+                tls,
+                transport,
+                ..
+            } => {
+                let mut tls = InboundTlsConfig::new(tls);
+                let (ws, h2, h3) = server_transport(transport.as_ref(), &tls.alpn, tag)?;
+                if tls.alpn.is_empty() {
+                    if h3.is_some() {
+                        tls.alpn.push("h3".into());
+                    } else if h2.is_some() {
+                        tls.alpn.push("h2".into());
+                    } else if ws.is_some() {
+                        tls.alpn.push("http/1.1".into());
+                    }
+                }
+                InboundConfig::Vless {
+                    uuid: Arc::new(uuid.clone()),
+                    tls,
+                    ws,
+                    h2,
+                    h3,
+                }
+            }
+            Inbound::Vmess {
+                uuid,
+                tls,
+                transport,
+                ..
+            } => {
+                let mut tls = tls.as_ref().map(InboundTlsConfig::new);
+                let alpn = tls
+                    .as_ref()
+                    .map(|tls| tls.alpn.as_slice())
+                    .unwrap_or_default();
+                let (ws, h2, h3) = server_transport(transport.as_ref(), alpn, tag)?;
+                if let Some(tls) = tls.as_mut()
+                    && tls.alpn.is_empty()
+                {
+                    if h3.is_some() {
+                        tls.alpn.push("h3".into());
+                    } else if h2.is_some() {
+                        tls.alpn.push("h2".into());
+                    } else if ws.is_some() {
+                        tls.alpn.push("http/1.1".into());
+                    }
+                }
+                if (ws.is_some() || h2.is_some() || h3.is_some()) && tls.is_none() {
+                    return Err(BuildError::InboundOption {
+                        tag: tag.to_owned(),
+                        reason: "tls is required for vmess ws/h2/grpc/xhttp".into(),
+                    });
+                }
+                InboundConfig::Vmess {
+                    cmd_key: Arc::new(CmdKey::derive(uuid)),
+                    tls,
+                    ws,
+                    h2,
+                    h3,
+                }
+            }
+        };
+        let Some(listen) = inbound.listen().to_socket_addr() else {
+            return Err(BuildError::InboundListen {
+                tag: tag.to_owned(),
+                listen: inbound.listen().to_string(),
+            });
+        };
+        inbounds.push(InboundSpec {
+            tag: Arc::from(tag),
+            config,
+            listen,
+            sniffing: Policy::from_config(inbound.sniffing()),
+        });
+    }
+
+    Ok(inbounds)
+}
+
+fn compile_outbounds(config: &Config) -> Result<Vec<OutboundSpec>, BuildError> {
+    let mut outbounds = Vec::with_capacity(config.inner.outbounds.len());
+    for outbound in &config.inner.outbounds {
+        let tag = outbound.tag();
+        let config = match outbound {
+            ConfigOutbound::Direct { .. } => OutboundConfig::Direct,
+            ConfigOutbound::Http { server, .. } => OutboundConfig::Http {
+                server: server.clone(),
+            },
+            ConfigOutbound::Shadowsocks {
+                server,
+                method,
+                password,
+                ..
+            } => {
+                let (method, key) =
+                    shadowsocks_credentials(Some(method.as_str()), Some(password.expose()))
+                        .map_err(|error| BuildError::Credentials {
+                            tag: tag.to_owned(),
+                            reason: error.to_string(),
+                        })?;
+                OutboundConfig::Shadowsocks {
+                    server: server.clone(),
+                    method,
+                    key,
+                }
+            }
+            ConfigOutbound::Trojan {
+                server,
+                password,
+                tls,
+                ..
+            } => OutboundConfig::Trojan {
+                server: server.clone(),
+                password: Arc::new(PasswordHash::derive(password.expose())),
+                tls: outbound_tls_config(tls, server, tag, None, None)?,
+            },
+            ConfigOutbound::Tuic {
+                server,
+                uuid,
+                password,
+                tls,
+                congestion_control,
+                udp_relay_mode,
+                heartbeat_s,
+                mux,
+                ..
+            } => OutboundConfig::Tuic {
+                server: server.clone(),
+                uuid: Arc::new(uuid.clone()),
+                password: Arc::new(password.clone()),
+                tls: outbound_tls_config(tls, server, tag, Some("h3"), None)?,
+                congestion: quic_congestion(*congestion_control),
+                udp_relay_mode: *udp_relay_mode,
+                heartbeat: (*heartbeat_s != 0)
+                    .then(|| Duration::from_secs(u64::from(*heartbeat_s))),
+                mux: *mux,
+            },
+            ConfigOutbound::Hysteria2 {
+                server,
+                password,
+                tls,
+                congestion,
+                bandwidth,
+                mux,
+                obfs,
+                ..
+            } => OutboundConfig::Hysteria2 {
+                server: server.clone(),
+                password: Arc::new(password.clone()),
+                tls: outbound_tls_config(tls, server, tag, Some("h3"), None)?,
+                congestion: hysteria2_congestion(*congestion),
+                bandwidth: *bandwidth,
+                mux: *mux,
+                obfs: obfs.clone(),
+            },
+            ConfigOutbound::Vless {
+                server,
+                uuid,
+                tls,
+                transport,
+                mux,
+                ..
+            } => {
+                let client = client_transport(transport.as_ref(), tls.as_ref(), server, tag)?;
+                let default_alpn = transport_default_alpn(
+                    client.ws.as_ref(),
+                    client.h2.as_ref(),
+                    client.h3.as_ref(),
+                );
+                let required_alpn = if client.h3.is_some() {
+                    Some("h3")
+                } else if client.h2.is_some() {
+                    Some("h2")
+                } else {
+                    None
+                };
+                let tls = tls
+                    .as_ref()
+                    .map(|tls| outbound_tls_config(tls, server, tag, default_alpn, required_alpn))
+                    .transpose()?;
+                OutboundConfig::Vless {
+                    server: server.clone(),
+                    uuid: Arc::new(uuid.clone()),
+                    tls,
+                    mux: *mux,
+                    ws: client.ws,
+                    h2: client.h2,
+                    h3: client.h3,
+                    h2_pool: client.h2_pool,
+                    h3_pool: client.h3_pool,
+                    h3_keep_alive: client.h3_keep_alive,
+                }
+            }
+            ConfigOutbound::Vmess {
+                server,
+                uuid,
+                tls,
+                transport,
+                mux,
+                security,
+                ..
+            } => {
+                let client = client_transport(transport.as_ref(), tls.as_ref(), server, tag)?;
+                let default_alpn = transport_default_alpn(
+                    client.ws.as_ref(),
+                    client.h2.as_ref(),
+                    client.h3.as_ref(),
+                );
+                let required_alpn = if client.h3.is_some() {
+                    Some("h3")
+                } else if client.h2.is_some() {
+                    Some("h2")
+                } else {
+                    None
+                };
+                let tls = tls
+                    .as_ref()
+                    .map(|tls| outbound_tls_config(tls, server, tag, default_alpn, required_alpn))
+                    .transpose()?;
+                let security = match security {
+                    VmessSecurity::Aes128Gcm => VmessCipher::Aes128Gcm,
+                    VmessSecurity::ChaCha20Poly1305 => VmessCipher::ChaCha20Poly1305,
+                };
+                OutboundConfig::Vmess {
+                    server: server.clone(),
+                    cmd_key: Arc::new(CmdKey::derive(uuid)),
+                    security,
+                    mux: *mux,
+                    tls,
+                    ws: client.ws,
+                    h2: client.h2,
+                    h3: client.h3,
+                    h2_pool: client.h2_pool,
+                    h3_pool: client.h3_pool,
+                    h3_keep_alive: client.h3_keep_alive,
+                }
+            }
+            ConfigOutbound::Selector {
+                nodes,
+                strategy,
+                health_check,
+                ..
+            } => OutboundConfig::Selector {
+                nodes: nodes.clone(),
+                strategy: *strategy,
+                health_check: health_check.clone(),
+            },
+        };
+        outbounds.push(OutboundSpec {
+            tag: Arc::from(tag),
+            config,
+        });
+    }
+
+    Ok(outbounds)
 }

@@ -120,13 +120,40 @@ async fn client_with_mux(server: SocketAddr, mux: Option<&str>) -> (SocketAddr, 
 async fn client_with_credential(
     server: SocketAddr, credential: &str, mux: Option<&str>,
 ) -> (SocketAddr, MarmoInstance) {
-    client_with_options(server, credential, mux, "bbr", 0, 0, None).await
+    client_with_options(
+        server,
+        ClientOptions {
+            credential,
+            mux,
+            congestion: "bbr",
+            up_bps: 0,
+            down_bps: 0,
+            obfs: None,
+        },
+    )
+    .await
+}
+
+struct ClientOptions<'a> {
+    credential: &'a str,
+    mux: Option<&'a str>,
+    congestion: &'a str,
+    up_bps: u64,
+    down_bps: u64,
+    obfs: Option<&'a str>,
 }
 
 async fn client_with_options(
-    server: SocketAddr, credential: &str, mux: Option<&str>, congestion: &str, up_bps: u64,
-    down_bps: u64, obfs: Option<&str>,
+    server: SocketAddr, options: ClientOptions<'_>,
 ) -> (SocketAddr, MarmoInstance) {
+    let ClientOptions {
+        credential,
+        mux,
+        congestion,
+        up_bps,
+        down_bps,
+        obfs,
+    } = options;
     let mut outbound = json!({
         "tag": "hy2",
         "protocol": "hysteria2",
@@ -361,12 +388,14 @@ async fn relays_tcp_with_brutal_bandwidth() {
     let (server_address, server_instance) = server_with(true, "brutal", None).await;
     let (client_address, client_instance) = client_with_options(
         server_address,
-        PASSWORD,
-        None,
-        "brutal",
-        1_000_000,
-        1_000_000,
-        None,
+        ClientOptions {
+            credential: PASSWORD,
+            mux: None,
+            congestion: "brutal",
+            up_bps: 1_000_000,
+            down_bps: 1_000_000,
+            obfs: None,
+        },
     )
     .await;
     let mut stream = socks5_connect(client_address, echo_address).await;
@@ -404,12 +433,14 @@ async fn relays_tcp_and_udp_with_salamander() {
     let (server_address, server_instance) = server_with(true, "bbr", Some(OBFS_PASSWORD)).await;
     let (client_address, client_instance) = client_with_options(
         server_address,
-        PASSWORD,
-        None,
-        "bbr",
-        0,
-        0,
-        Some(OBFS_PASSWORD),
+        ClientOptions {
+            credential: PASSWORD,
+            mux: None,
+            congestion: "bbr",
+            up_bps: 0,
+            down_bps: 0,
+            obfs: Some(OBFS_PASSWORD),
+        },
     )
     .await;
     let mut stream = socks5_connect(client_address, echo_address).await;

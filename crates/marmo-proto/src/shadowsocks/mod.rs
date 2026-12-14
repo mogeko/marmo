@@ -40,9 +40,10 @@ pub use self::method::{Key, Method};
 pub use self::tcp::{
     ClientRequest, ClientRequestFixed, ServerResponse, ServerResponseFixed, decode_client_fixed,
     decode_client_request, decode_client_variable, decode_server_fixed, decode_server_response,
-    decode_server_variable, encode_client_request, encode_server_response,
+    decode_server_variable,
 };
-pub use self::udp::{Direction, UdpDecoded, UdpPacket, decode_udp_packet, encode_udp_packet};
+pub use self::tcp::{ClientRequestParams, ServerResponseParams};
+pub use self::udp::{Direction, UdpDecoded, UdpPacket, decode_udp_packet};
 
 /// Decodes a SOCKS-style address starting at `start`.
 pub(crate) fn decode_address(bytes: &[u8], start: usize) -> Result<(Endpoint, usize), SsError> {

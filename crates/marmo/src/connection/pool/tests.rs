@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use marmo_net::Endpoint;
 use marmo_transport::stream::{BoxFuture, BoxStream};
-use marmo_transport::xhttp::PacketPoster;
+use marmo_transport::xhttp::{PacketPost, PacketPoster};
 use tokio::runtime::Handle;
 use tokio::time::{Duration, timeout};
 use tokio_util::sync::CancellationToken;
@@ -356,11 +356,9 @@ impl SessionConnection for PacketConnection {
         })
     }
 
-    fn send_packet_post<'a>(
-        &'a self, _session_path: &'a str, sequence: u64, _data: &'a [u8],
-    ) -> BoxFuture<'a, io::Result<()>> {
+    fn send_packet_post<'a>(&'a self, post: PacketPost<'a>) -> BoxFuture<'a, io::Result<()>> {
         self.requests.fetch_add(1, Ordering::AcqRel);
-        self.posts.lock().unwrap().push((self.id, sequence));
+        self.posts.lock().unwrap().push((self.id, post.sequence));
         Box::pin(async { Ok(()) })
     }
 }
@@ -438,9 +436,23 @@ async fn packet_session_migrates_posts_after_the_request_budget() {
         .clone()
         .expect("packet poster");
 
-    poster.post("session", 0, b"a").await.expect("post 0");
+    poster
+        .post(PacketPost {
+            session_path: "session",
+            sequence: 0,
+            data: b"a",
+        })
+        .await
+        .expect("post 0");
     assert_eq!(dialer.dials.load(Ordering::Relaxed), 1);
-    poster.post("session", 1, b"b").await.expect("post 1");
+    poster
+        .post(PacketPost {
+            session_path: "session",
+            sequence: 1,
+            data: b"b",
+        })
+        .await
+        .expect("post 1");
     assert_eq!(dialer.dials.load(Ordering::Relaxed), 2);
     assert_eq!(&*dialer.posts.lock().unwrap(), &[(1, 0), (2, 1)]);
 }
@@ -460,7 +472,14 @@ async fn packet_session_migrates_posts_after_the_age_limit() {
         .clone()
         .expect("packet poster");
     tokio::time::sleep(Duration::from_millis(1_100)).await;
-    poster.post("session", 0, b"a").await.expect("post 0");
+    poster
+        .post(PacketPost {
+            session_path: "session",
+            sequence: 0,
+            data: b"a",
+        })
+        .await
+        .expect("post 0");
     assert_eq!(dialer.dials.load(Ordering::Relaxed), 2);
     assert_eq!(&*dialer.posts.lock().unwrap(), &[(2, 0)]);
 }
@@ -477,8 +496,22 @@ async fn packet_session_falls_back_when_migration_capacity_is_zero() {
         .clone()
         .expect("packet poster");
 
-    poster.post("session", 0, b"a").await.expect("post 0");
-    poster.post("session", 1, b"b").await.expect("post 1");
+    poster
+        .post(PacketPost {
+            session_path: "session",
+            sequence: 0,
+            data: b"a",
+        })
+        .await
+        .expect("post 0");
+    poster
+        .post(PacketPost {
+            session_path: "session",
+            sequence: 1,
+            data: b"b",
+        })
+        .await
+        .expect("post 1");
     assert_eq!(dialer.dials.load(Ordering::Relaxed), 1);
     assert_eq!(&*dialer.posts.lock().unwrap(), &[(1, 0), (1, 1)]);
 }

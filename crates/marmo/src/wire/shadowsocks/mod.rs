@@ -14,10 +14,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use marmo_net::Endpoint;
 use marmo_proto::shadowsocks::{
-    Key, Method, ServerResponseFixed, SsError, TAG_LENGTH, decode_client_fixed,
-    decode_client_variable, decode_server_fixed, decode_server_variable, derive_subkey,
-    encode_client_request, encode_server_response, next_counter, nonce_from_counter, open,
-    seal_chunk,
+    ClientRequestParams, Key, Method, ServerResponseFixed, ServerResponseParams, SsError,
+    TAG_LENGTH, decode_client_fixed, decode_client_variable, decode_server_fixed,
+    decode_server_variable, derive_subkey, next_counter, nonce_from_counter, open, seal_chunk,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use zeroize::Zeroize;
@@ -139,17 +138,18 @@ where
                 0_u8;
                 salt_len + FIXED_HEADER + TAG_LENGTH + MAX_ADDRESS + 2 + MAX_PADDING + TAG_LENGTH
             ];
-        let length = encode_client_request(
-            method,
-            key.as_bytes(),
-            &salt[..salt_len],
-            target,
-            unix_now(),
-            &random[1..=padding_len],
-            b"",
-            &mut out,
-        )
-        .map_err(ss_error)?;
+        let length = key
+            .encode_client_request(
+                ClientRequestParams {
+                    salt: &salt[..salt_len],
+                    target,
+                    timestamp: unix_now(),
+                    padding: &random[1..=padding_len],
+                    initial_payload: b"",
+                },
+                &mut out,
+            )
+            .map_err(ss_error)?;
         inner.write_all(&out[..length]).await?;
         let send_key = derive_subkey(method, key.as_bytes(), &salt[..salt_len]);
 
@@ -414,16 +414,18 @@ where
                 + payload.len()
                 + TAG_LENGTH
         ];
-        let length = encode_server_response(
-            self.method,
-            self.key.as_bytes(),
-            &self.request_salt[..self.salt_len],
-            &salt[..self.salt_len],
-            unix_now(),
-            payload,
-            &mut out,
-        )
-        .map_err(ss_error)?;
+        let length = self
+            .key
+            .encode_server_response(
+                ServerResponseParams {
+                    request_salt: &self.request_salt[..self.salt_len],
+                    salt: &salt[..self.salt_len],
+                    timestamp: unix_now(),
+                    first_payload: payload,
+                },
+                &mut out,
+            )
+            .map_err(ss_error)?;
         out.truncate(length);
         self.send_key = derive_subkey(self.method, self.key.as_bytes(), &salt[..self.salt_len]);
         self.send_counter = 2;

@@ -1,6 +1,17 @@
 use super::hpack::HpackTable;
 use super::http2::{H2_PREFACE, decode_authority};
-use super::{SniffError, detect};
+use super::{SniffError, SniffPolicy, detect};
+
+const ALL: SniffPolicy = SniffPolicy {
+    tls: true,
+    http: true,
+    http2: true,
+};
+const NO_HTTP2: SniffPolicy = SniffPolicy {
+    tls: true,
+    http: true,
+    http2: false,
+};
 
 fn client_hello(server_name: Option<&str>) -> Vec<u8> {
     let mut extensions = Vec::new();
@@ -63,56 +74,38 @@ fn h2_request(block: &[u8]) -> Vec<u8> {
 #[test]
 fn detects_tls_server_name() {
     let hello = client_hello(Some("Example.COM"));
-    assert_eq!(
-        detect(&hello, true, true, true),
-        Ok(Some("example.com".into()))
-    );
+    assert_eq!(detect(&hello, ALL), Ok(Some("example.com".into())));
 }
 
 #[test]
 fn tls_without_sni_is_recognized_without_a_domain() {
     let hello = client_hello(None);
-    assert_eq!(detect(&hello, true, true, true), Ok(None));
+    assert_eq!(detect(&hello, ALL), Ok(None));
 }
 
 #[test]
 fn incomplete_tls_hello_needs_more() {
     let hello = client_hello(Some("example.com"));
-    assert_eq!(
-        detect(&hello[..10], true, true, true),
-        Err(SniffError::NeedMore)
-    );
+    assert_eq!(detect(&hello[..10], ALL), Err(SniffError::NeedMore));
 }
 
 #[test]
 fn detects_http_host_and_ignores_ip_literals() {
     let request = b"GET / HTTP/1.1\r\nHost: Example.COM:8080\r\n\r\n";
-    assert_eq!(
-        detect(request, true, true, false),
-        Ok(Some("example.com".into()))
-    );
+    assert_eq!(detect(request, NO_HTTP2), Ok(Some("example.com".into())));
 
     let ip = b"GET / HTTP/1.1\r\nHost: 127.0.0.1:80\r\n\r\n";
-    assert_eq!(detect(ip, true, true, false), Ok(None));
+    assert_eq!(detect(ip, NO_HTTP2), Ok(None));
 
     let incomplete = b"GET / HTTP/1.1\r\nHost: example.com\r\n";
-    assert_eq!(
-        detect(incomplete, true, true, false),
-        Err(SniffError::NeedMore)
-    );
+    assert_eq!(detect(incomplete, NO_HTTP2), Err(SniffError::NeedMore));
 }
 
 #[test]
 fn arbitrary_binary_is_not_awaited_as_http() {
-    assert_eq!(detect(b"hello", true, true, true), Ok(None));
-    assert_eq!(
-        detect(b"SSH-2.0-OpenSSH_9.8\r\n", true, true, true),
-        Ok(None)
-    );
-    assert_eq!(
-        detect(b"GET / HT", true, true, true),
-        Err(SniffError::NeedMore)
-    );
+    assert_eq!(detect(b"hello", ALL), Ok(None));
+    assert_eq!(detect(b"SSH-2.0-OpenSSH_9.8\r\n", ALL), Ok(None));
+    assert_eq!(detect(b"GET / HT", ALL), Err(SniffError::NeedMore));
 }
 
 #[test]
@@ -123,10 +116,7 @@ fn detects_http2_authority() {
     block.push(15);
     block.extend_from_slice(b"www.example.com");
     let input = h2_request(&block);
-    assert_eq!(
-        detect(&input, true, true, true),
-        Ok(Some("www.example.com".into()))
-    );
+    assert_eq!(detect(&input, ALL), Ok(Some("www.example.com".into())));
 }
 
 #[test]
@@ -137,17 +127,14 @@ fn decodes_huffman_authority() {
         0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff,
     ]);
     let input = h2_request(&block);
-    assert_eq!(
-        detect(&input, true, true, true),
-        Ok(Some("www.example.com".into()))
-    );
+    assert_eq!(detect(&input, ALL), Ok(Some("www.example.com".into())));
 }
 
 #[test]
 fn http2_without_authority_has_no_domain() {
     let block = vec![0x82];
     let input = h2_request(&block);
-    assert_eq!(detect(&input, true, true, true), Ok(None));
+    assert_eq!(detect(&input, ALL), Ok(None));
 }
 
 #[test]

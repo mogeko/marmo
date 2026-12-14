@@ -6,7 +6,7 @@ use marmo_net::Endpoint;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::crypto::{derive_subkey, nonce_from_counter, open, seal, validate_timestamp};
-use super::method::Method;
+use super::method::{Key, Method};
 use super::{
     MAX_PADDING, MAX_PAYLOAD, SsError, TAG_LENGTH, decode_address, encode_address, read_u16,
 };
@@ -166,62 +166,97 @@ impl Drop for ClientRequest<'_> {
     }
 }
 
-/// Encodes a TCP client request (salt, fixed header, variable header).
-#[allow(clippy::too_many_arguments)]
-pub fn encode_client_request(
-    method: Method, psk: &[u8], salt: &[u8], target: &Endpoint, timestamp: u64, padding: &[u8],
-    initial_payload: &[u8], out: &mut [u8],
-) -> Result<usize, SsError> {
-    if salt.len() != method.salt_len() || psk.len() < method.key_len() {
-        return Err(SsError::InvalidKey);
-    }
-    if padding.len() > MAX_PADDING {
-        return Err(SsError::ProtocolViolation);
-    }
+/// Parameters for one Shadowsocks 2022 TCP client request.
+pub struct ClientRequestParams<'a> {
+    /// Request salt.
+    pub salt: &'a [u8],
+    /// Target endpoint.
+    pub target: &'a Endpoint,
+    /// Unix timestamp in seconds.
+    pub timestamp: u64,
+    /// Padding bytes.
+    pub padding: &'a [u8],
+    /// Payload carried in the variable header.
+    pub initial_payload: &'a [u8],
+}
 
-    let mut variable = [0_u8; MAX_PAYLOAD];
-    let mut offset = 0;
-    offset += encode_address(target, &mut variable[offset..])?;
-    let padding_len = u16::try_from(padding.len()).map_err(|_| SsError::NoSpace)?;
-    if variable.len() < offset + 2 + padding.len() + initial_payload.len() {
-        return Err(SsError::NoSpace);
+/// Parameters for one Shadowsocks 2022 TCP server response.
+pub struct ServerResponseParams<'a> {
+    /// Request salt echoed in the fixed header.
+    pub request_salt: &'a [u8],
+    /// Response salt.
+    pub salt: &'a [u8],
+    /// Unix timestamp in seconds.
+    pub timestamp: u64,
+    /// First payload carried after the fixed header.
+    pub first_payload: &'a [u8],
+}
+
+impl Key {
+    /// Encodes a TCP client request (salt, fixed header, variable header).
+    pub fn encode_client_request(
+        &self, params: ClientRequestParams<'_>, out: &mut [u8],
+    ) -> Result<usize, SsError> {
+        let method = self.method();
+        let psk = self.as_bytes();
+        let ClientRequestParams {
+            salt,
+            target,
+            timestamp,
+            padding,
+            initial_payload,
+        } = params;
+        if salt.len() != method.salt_len() || psk.len() < method.key_len() {
+            return Err(SsError::InvalidKey);
+        }
+        if padding.len() > MAX_PADDING {
+            return Err(SsError::ProtocolViolation);
+        }
+
+        let mut variable = [0_u8; MAX_PAYLOAD];
+        let mut offset = 0;
+        offset += encode_address(target, &mut variable[offset..])?;
+        let padding_len = u16::try_from(padding.len()).map_err(|_| SsError::NoSpace)?;
+        if variable.len() < offset + 2 + padding.len() + initial_payload.len() {
+            return Err(SsError::NoSpace);
+        }
+        variable[offset..offset + 2].copy_from_slice(&padding_len.to_be_bytes());
+        offset += 2;
+        variable[offset..offset + padding.len()].copy_from_slice(padding);
+        offset += padding.len();
+        variable[offset..offset + initial_payload.len()].copy_from_slice(initial_payload);
+        offset += initial_payload.len();
+        let variable_len = u16::try_from(offset).map_err(|_| SsError::NoSpace)?;
+
+        let total = salt.len() + 11 + TAG_LENGTH + offset + TAG_LENGTH;
+        if out.len() < total {
+            return Err(SsError::NoSpace);
+        }
+        out[..salt.len()].copy_from_slice(salt);
+
+        let mut fixed = [0_u8; 11];
+        fixed[0] = 0;
+        fixed[1..9].copy_from_slice(&timestamp.to_be_bytes());
+        fixed[9..11].copy_from_slice(&variable_len.to_be_bytes());
+
+        let subkey = Zeroizing::new(derive_subkey(method, psk, salt));
+        let mut position = salt.len();
+        position += seal(
+            method,
+            &subkey[..],
+            nonce_from_counter(0),
+            &fixed,
+            &mut out[position..],
+        )?;
+        position += seal(
+            method,
+            &subkey[..],
+            nonce_from_counter(1),
+            &variable[..offset],
+            &mut out[position..],
+        )?;
+        Ok(position)
     }
-    variable[offset..offset + 2].copy_from_slice(&padding_len.to_be_bytes());
-    offset += 2;
-    variable[offset..offset + padding.len()].copy_from_slice(padding);
-    offset += padding.len();
-    variable[offset..offset + initial_payload.len()].copy_from_slice(initial_payload);
-    offset += initial_payload.len();
-    let variable_len = u16::try_from(offset).map_err(|_| SsError::NoSpace)?;
-
-    let total = salt.len() + 11 + TAG_LENGTH + offset + TAG_LENGTH;
-    if out.len() < total {
-        return Err(SsError::NoSpace);
-    }
-    out[..salt.len()].copy_from_slice(salt);
-
-    let mut fixed = [0_u8; 11];
-    fixed[0] = 0;
-    fixed[1..9].copy_from_slice(&timestamp.to_be_bytes());
-    fixed[9..11].copy_from_slice(&variable_len.to_be_bytes());
-
-    let subkey = Zeroizing::new(derive_subkey(method, psk, salt));
-    let mut position = salt.len();
-    position += seal(
-        method,
-        &subkey[..],
-        nonce_from_counter(0),
-        &fixed,
-        &mut out[position..],
-    )?;
-    position += seal(
-        method,
-        &subkey[..],
-        nonce_from_counter(1),
-        &variable[..offset],
-        &mut out[position..],
-    )?;
-    Ok(position)
 }
 
 /// Decodes and authenticates a TCP client request.
@@ -397,51 +432,61 @@ impl Drop for ServerResponse<'_> {
     }
 }
 
-/// Encodes a TCP server response (salt, fixed header, first payload).
-pub fn encode_server_response(
-    method: Method, psk: &[u8], request_salt: &[u8], salt: &[u8], timestamp: u64,
-    first_payload: &[u8], out: &mut [u8],
-) -> Result<usize, SsError> {
-    if salt.len() != method.salt_len()
-        || request_salt.len() != method.salt_len()
-        || psk.len() < method.key_len()
-        || first_payload.is_empty()
-    {
-        return Err(SsError::InvalidKey);
-    }
-    if salt == request_salt {
-        return Err(SsError::ProtocolViolation);
-    }
-    let fixed_len = 11 + request_salt.len();
-    let total = salt.len() + fixed_len + TAG_LENGTH + first_payload.len() + TAG_LENGTH;
-    if out.len() < total {
-        return Err(SsError::NoSpace);
-    }
-    let first_len = u16::try_from(first_payload.len()).map_err(|_| SsError::NoSpace)?;
-    let mut fixed = [0_u8; 43];
-    fixed[0] = 1;
-    fixed[1..9].copy_from_slice(&timestamp.to_be_bytes());
-    fixed[9..9 + request_salt.len()].copy_from_slice(request_salt);
-    fixed[9 + request_salt.len()..fixed_len].copy_from_slice(&first_len.to_be_bytes());
+impl Key {
+    /// Encodes a TCP server response (salt, fixed header, first payload).
+    pub fn encode_server_response(
+        &self, params: ServerResponseParams<'_>, out: &mut [u8],
+    ) -> Result<usize, SsError> {
+        let method = self.method();
+        let psk = self.as_bytes();
+        let ServerResponseParams {
+            request_salt,
+            salt,
+            timestamp,
+            first_payload,
+        } = params;
 
-    out[..salt.len()].copy_from_slice(salt);
-    let subkey = Zeroizing::new(derive_subkey(method, psk, salt));
-    let mut position = salt.len();
-    position += seal(
-        method,
-        &subkey[..],
-        nonce_from_counter(0),
-        &fixed[..fixed_len],
-        &mut out[position..],
-    )?;
-    position += seal(
-        method,
-        &subkey[..],
-        nonce_from_counter(1),
-        first_payload,
-        &mut out[position..],
-    )?;
-    Ok(position)
+        if salt.len() != method.salt_len()
+            || request_salt.len() != method.salt_len()
+            || psk.len() < method.key_len()
+            || first_payload.is_empty()
+        {
+            return Err(SsError::InvalidKey);
+        }
+        if salt == request_salt {
+            return Err(SsError::ProtocolViolation);
+        }
+        let fixed_len = 11 + request_salt.len();
+        let total = salt.len() + fixed_len + TAG_LENGTH + first_payload.len() + TAG_LENGTH;
+        if out.len() < total {
+            return Err(SsError::NoSpace);
+        }
+        let first_len = u16::try_from(first_payload.len()).map_err(|_| SsError::NoSpace)?;
+        let mut fixed = [0_u8; 43];
+        fixed[0] = 1;
+        fixed[1..9].copy_from_slice(&timestamp.to_be_bytes());
+        fixed[9..9 + request_salt.len()].copy_from_slice(request_salt);
+        fixed[9 + request_salt.len()..fixed_len].copy_from_slice(&first_len.to_be_bytes());
+
+        out[..salt.len()].copy_from_slice(salt);
+        let subkey = Zeroizing::new(derive_subkey(method, psk, salt));
+        let mut position = salt.len();
+        position += seal(
+            method,
+            &subkey[..],
+            nonce_from_counter(0),
+            &fixed[..fixed_len],
+            &mut out[position..],
+        )?;
+        position += seal(
+            method,
+            &subkey[..],
+            nonce_from_counter(1),
+            first_payload,
+            &mut out[position..],
+        )?;
+        Ok(position)
+    }
 }
 
 /// Decodes and authenticates a TCP server response.

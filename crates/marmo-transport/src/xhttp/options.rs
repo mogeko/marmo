@@ -38,6 +38,17 @@ pub const CONTENT_TYPE: &str = "application/grpc";
 /// Downstream response content type.
 pub const RESPONSE_CONTENT_TYPE: &str = "text/event-stream";
 
+/// One packet-up POST body and its session path.
+#[derive(Clone, Copy, Debug)]
+pub struct PacketPost<'a> {
+    /// Session path without the sequence suffix.
+    pub session_path: &'a str,
+    /// Monotonic sequence number within the session.
+    pub sequence: u64,
+    /// Bounded POST body.
+    pub data: &'a [u8],
+}
+
 /// Sends one packet-up POST on a selected physical connection.
 ///
 /// The transport adapter owns the GET and the upload loop; the caller owns
@@ -45,9 +56,7 @@ pub const RESPONSE_CONTENT_TYPE: &str = "text/event-stream";
 /// a time, with the session path and sequence produced by the adapter.
 pub trait PacketPoster: Send + Sync {
     /// Sends one bounded POST body and waits for the response to finish.
-    fn post<'a>(
-        &'a self, session_path: &'a str, sequence: u64, data: &'a [u8],
-    ) -> BoxFuture<'a, io::Result<()>>;
+    fn post<'a>(&'a self, post: PacketPost<'a>) -> BoxFuture<'a, io::Result<()>>;
 }
 
 /// XHTTP stream shape.

@@ -161,7 +161,16 @@ impl H2Server {
             .unwrap_or_else(|| Arc::new(XhttpAutoTable::new()));
         let (sender, streams) = mpsc::channel(self.options.max_streams as usize);
         let driver = tokio::spawn(async move {
-            drive_server(connection, path, mode, sessions, packets, auto, sender).await;
+            DriveConfig {
+                path,
+                mode,
+                sessions,
+                packets,
+                autos: auto,
+                streams: sender,
+            }
+            .run(connection)
+            .await;
         });
         Ok(H2ServerConnection { streams, driver })
     }
@@ -192,157 +201,144 @@ impl H2ServerConnection {
     }
 }
 
-async fn drive_server(
-    mut connection: h2::server::Connection<BoxStream, Bytes>, path: String, mode: H2Mode,
-    sessions: Arc<XhttpSessionTable>, packets: Arc<XhttpPacketTable>, autos: Arc<XhttpAutoTable>,
+struct DriveConfig {
+    path: String,
+    mode: H2Mode,
+    sessions: Arc<XhttpSessionTable>,
+    packets: Arc<XhttpPacketTable>,
+    autos: Arc<XhttpAutoTable>,
     streams: mpsc::Sender<Result<BoxStream, H2Error>>,
-) {
-    let mut reap = tokio::time::interval(Duration::from_secs(5));
-    loop {
-        let accepted = tokio::select! {
-            _ = reap.tick() => {
-                sessions.expire();
-                packets.expire();
-                autos.expire();
-                continue;
-            }
-            accepted = connection.accept() => accepted,
-        };
-        let Some(accepted) = accepted else {
-            break;
-        };
-        let (request, mut respond) = match accepted {
-            Ok(value) => value,
-            Err(error) => {
-                let _ = streams
-                    .send(Err(H2Error::Handshake(error.to_string())))
-                    .await;
+}
+
+impl DriveConfig {
+    async fn run(self, mut connection: h2::server::Connection<BoxStream, Bytes>) {
+        let mut reap = tokio::time::interval(Duration::from_secs(5));
+        loop {
+            let accepted = tokio::select! {
+                _ = reap.tick() => {
+                    self.sessions.expire();
+                    self.packets.expire();
+                    self.autos.expire();
+                    continue;
+                }
+                accepted = connection.accept() => accepted,
+            };
+            let Some(accepted) = accepted else {
+                break;
+            };
+            let (request, respond) = match accepted {
+                Ok(value) => value,
+                Err(error) => {
+                    let _ = self.send(Err(H2Error::Handshake(error.to_string()))).await;
+                    break;
+                }
+            };
+            if !self.handle(request, respond).await {
                 break;
             }
-        };
-        match accept_request(request, &mut respond, &path, &mode) {
-            Ok(mut parts) => {
-                let session = parts.session.take();
-                let packet = parts.packet.take();
-                let auto_request = parts.auto.take();
-                let stream = finish_stream(parts, KeepAlive::None);
-                if let Some(request) = auto_request {
-                    match request {
-                        AutoRequest::Download(session) => {
-                            match autos.insert_download(&session, stream) {
-                                Ok(Some(stream)) => {
-                                    if streams.send(Ok(stream)).await.is_err() {
-                                        break;
-                                    }
-                                }
-                                Ok(None) => {}
-                                Err(_) => {
-                                    if streams.send(Err(H2Error::Protocol)).await.is_err() {
-                                        break;
-                                    }
-                                }
-                            }
+        }
+    }
+
+    async fn send(&self, result: Result<BoxStream, H2Error>) -> bool {
+        self.streams.send(result).await.is_ok()
+    }
+
+    async fn handle(
+        &self, request: Request<RecvStream>, mut respond: h2::server::SendResponse<Bytes>,
+    ) -> bool {
+        match accept_request(request, &mut respond, &self.path, &self.mode) {
+            Ok(parts) => self.dispatch(parts).await,
+            Err(error) => self.send(Err(error)).await,
+        }
+    }
+
+    async fn dispatch(&self, mut parts: RequestParts) -> bool {
+        let session = parts.session.take();
+        let packet = parts.packet.take();
+        let auto_request = parts.auto.take();
+        let stream = finish_stream(parts, KeepAlive::None);
+        if let Some(request) = auto_request {
+            return self.dispatch_auto(request, stream).await;
+        }
+        if let Some(packet) = packet {
+            return self.dispatch_packet(packet, stream).await;
+        }
+        if let Some((session, role)) = session {
+            return match self.sessions.insert(&session, role, stream) {
+                Ok(Some(stream)) => self.send(Ok(stream)).await,
+                Ok(None) => true,
+                Err(_) => self.send(Err(H2Error::Protocol)).await,
+            };
+        }
+        self.send(Ok(stream)).await
+    }
+
+    async fn dispatch_auto(&self, request: AutoRequest, stream: BoxStream) -> bool {
+        match request {
+            AutoRequest::Download(session) => match self.autos.insert_download(&session, stream) {
+                Ok(Some(stream)) => self.send(Ok(stream)).await,
+                Ok(None) => true,
+                Err(_) => self.send(Err(H2Error::Protocol)).await,
+            },
+            AutoRequest::StreamUp(session) => match self.autos.insert_stream_up(&session, stream) {
+                Ok(Some(stream)) => self.send(Ok(stream)).await,
+                Ok(None) => true,
+                Err(_) => self.send(Err(H2Error::Protocol)).await,
+            },
+            AutoRequest::Packet(session, sequence) => {
+                let autos = Arc::clone(&self.autos);
+                let streams = self.streams.clone();
+                tokio::spawn(async move {
+                    let (mut stream, data) = read_packet_body(stream).await;
+                    let data = match data {
+                        Ok(data) => data,
+                        Err(()) => {
+                            let _ = stream.shutdown().await;
+                            let _ = streams.send(Err(H2Error::Protocol)).await;
+                            return;
                         }
-                        AutoRequest::StreamUp(session) => {
-                            match autos.insert_stream_up(&session, stream) {
-                                Ok(Some(stream)) => {
-                                    if streams.send(Ok(stream)).await.is_err() {
-                                        break;
-                                    }
-                                }
-                                Ok(None) => {}
-                                Err(_) => {
-                                    if streams.send(Err(H2Error::Protocol)).await.is_err() {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        AutoRequest::Packet(session, sequence) => {
-                            let autos = Arc::clone(&autos);
-                            let streams = streams.clone();
-                            tokio::spawn(async move {
-                                let (mut stream, data) = read_packet_body(stream).await;
-                                let data = match data {
-                                    Ok(data) => data,
-                                    Err(()) => {
-                                        let _ = stream.shutdown().await;
-                                        let _ = streams.send(Err(H2Error::Protocol)).await;
-                                        return;
-                                    }
-                                };
-                                let result = autos.insert_packet(&session, sequence, data);
-                                // End the POST response only after the body is
-                                // accepted, so the client cannot outpace the
-                                // download writer with another POST.
-                                let _ = stream.shutdown().await;
-                                match result {
-                                    Ok(Some(stream)) => {
-                                        let _ = streams.send(Ok(stream)).await;
-                                    }
-                                    Ok(None) => {}
-                                    Err(_) => {
-                                        let _ = streams.send(Err(H2Error::Protocol)).await;
-                                    }
-                                }
-                            });
-                        }
-                    }
-                } else if let Some(packet) = packet {
-                    match packet {
-                        PacketRequest::Download(session) => {
-                            match packets.insert_download(&session, stream) {
-                                Ok(Some(stream)) => {
-                                    if streams.send(Ok(stream)).await.is_err() {
-                                        break;
-                                    }
-                                }
-                                Ok(None) => {}
-                                Err(_) => {
-                                    if streams.send(Err(H2Error::Protocol)).await.is_err() {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        PacketRequest::Upload(session, sequence) => {
-                            let packets = Arc::clone(&packets);
-                            let streams = streams.clone();
-                            tokio::spawn(async move {
-                                let (mut stream, data) = read_packet_body(stream).await;
-                                let result = match data {
-                                    Ok(data) => packets.insert_upload(&session, sequence, data),
-                                    Err(()) => Err(xhttp::XhttpError::InvalidRequest),
-                                };
-                                let _ = stream.shutdown().await;
-                                if result.is_err() {
-                                    let _ = streams.send(Err(H2Error::Protocol)).await;
-                                }
-                            });
-                        }
-                    }
-                } else if let Some((session, role)) = session {
-                    match sessions.insert(&session, role, stream) {
+                    };
+                    let result = autos.insert_packet(&session, sequence, data);
+                    let _ = stream.shutdown().await;
+                    match result {
                         Ok(Some(stream)) => {
-                            if streams.send(Ok(stream)).await.is_err() {
-                                break;
-                            }
+                            let _ = streams.send(Ok(stream)).await;
                         }
                         Ok(None) => {}
                         Err(_) => {
-                            if streams.send(Err(H2Error::Protocol)).await.is_err() {
-                                break;
-                            }
+                            let _ = streams.send(Err(H2Error::Protocol)).await;
                         }
                     }
-                } else if streams.send(Ok(stream)).await.is_err() {
-                    break;
+                });
+                true
+            }
+        }
+    }
+
+    async fn dispatch_packet(&self, packet: PacketRequest, stream: BoxStream) -> bool {
+        match packet {
+            PacketRequest::Download(session) => {
+                match self.packets.insert_download(&session, stream) {
+                    Ok(Some(stream)) => self.send(Ok(stream)).await,
+                    Ok(None) => true,
+                    Err(_) => self.send(Err(H2Error::Protocol)).await,
                 }
             }
-            Err(error) => {
-                if streams.send(Err(error)).await.is_err() {
-                    break;
-                }
+            PacketRequest::Upload(session, sequence) => {
+                let packets = Arc::clone(&self.packets);
+                let streams = self.streams.clone();
+                tokio::spawn(async move {
+                    let (mut stream, data) = read_packet_body(stream).await;
+                    let result = match data {
+                        Ok(data) => packets.insert_upload(&session, sequence, data),
+                        Err(()) => Err(xhttp::XhttpError::InvalidRequest),
+                    };
+                    let _ = stream.shutdown().await;
+                    if result.is_err() {
+                        let _ = streams.send(Err(H2Error::Protocol)).await;
+                    }
+                });
+                true
             }
         }
     }

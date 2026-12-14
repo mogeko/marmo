@@ -6,7 +6,7 @@ use marmo_net::Endpoint;
 use zeroize::Zeroize;
 
 use super::crypto::{aes_block_decrypt, aes_block_encrypt, derive_subkey, open, seal};
-use super::method::Method;
+use super::method::{Key, Method};
 use super::{
     MAX_PADDING, MAX_PAYLOAD, NONCE_LENGTH, SsError, TAG_LENGTH, decode_address, encode_address,
     read_u16,
@@ -75,66 +75,69 @@ impl fmt::Debug for UdpDecoded<'_> {
     }
 }
 
-/// Encodes one UDP packet.
-pub fn encode_udp_packet(
-    method: Method, psk: &[u8], packet: &UdpPacket<'_>, out: &mut [u8],
-) -> Result<usize, SsError> {
-    if psk.len() < method.key_len() {
-        return Err(SsError::InvalidKey);
-    }
-    if packet.padding_len as usize > MAX_PADDING {
-        return Err(SsError::NoSpace);
-    }
-    if packet.direction == Direction::ServerToClient
-        && packet.client_session_id == Some(packet.session_id)
-    {
-        return Err(SsError::ProtocolViolation);
-    }
+impl UdpPacket<'_> {
+    /// Encodes this UDP packet with `key`.
+    pub fn encode(&self, key: &Key, out: &mut [u8]) -> Result<usize, SsError> {
+        let method = key.method();
+        let psk = key.as_bytes();
+        let packet = self;
+        if psk.len() < method.key_len() {
+            return Err(SsError::InvalidKey);
+        }
+        if packet.padding_len as usize > MAX_PADDING {
+            return Err(SsError::NoSpace);
+        }
+        if packet.direction == Direction::ServerToClient
+            && packet.client_session_id == Some(packet.session_id)
+        {
+            return Err(SsError::ProtocolViolation);
+        }
 
-    let mut body = [0_u8; MAX_PAYLOAD];
-    let mut offset = 0;
-    body[offset] = match packet.direction {
-        Direction::ClientToServer => 0,
-        Direction::ServerToClient => 1,
-    };
-    offset += 1;
-    body[offset..offset + 8].copy_from_slice(&packet.timestamp.to_be_bytes());
-    offset += 8;
-    if packet.direction == Direction::ServerToClient {
-        let client_session = packet
-            .client_session_id
-            .ok_or(SsError::MissingClientSession)?;
-        body[offset..offset + 8].copy_from_slice(&client_session);
+        let mut body = [0_u8; MAX_PAYLOAD];
+        let mut offset = 0;
+        body[offset] = match packet.direction {
+            Direction::ClientToServer => 0,
+            Direction::ServerToClient => 1,
+        };
+        offset += 1;
+        body[offset..offset + 8].copy_from_slice(&packet.timestamp.to_be_bytes());
         offset += 8;
-    }
-    body[offset..offset + 2].copy_from_slice(&packet.padding_len.to_be_bytes());
-    offset += 2;
-    offset += usize::from(packet.padding_len);
-    if offset > body.len() {
-        return Err(SsError::NoSpace);
-    }
-    offset += encode_address(packet.destination, &mut body[offset..])?;
-    if packet.payload.len() > body.len().saturating_sub(offset) {
-        return Err(SsError::NoSpace);
-    }
-    body[offset..offset + packet.payload.len()].copy_from_slice(packet.payload);
-    offset += packet.payload.len();
+        if packet.direction == Direction::ServerToClient {
+            let client_session = packet
+                .client_session_id
+                .ok_or(SsError::MissingClientSession)?;
+            body[offset..offset + 8].copy_from_slice(&client_session);
+            offset += 8;
+        }
+        body[offset..offset + 2].copy_from_slice(&packet.padding_len.to_be_bytes());
+        offset += 2;
+        offset += usize::from(packet.padding_len);
+        if offset > body.len() {
+            return Err(SsError::NoSpace);
+        }
+        offset += encode_address(packet.destination, &mut body[offset..])?;
+        if packet.payload.len() > body.len().saturating_sub(offset) {
+            return Err(SsError::NoSpace);
+        }
+        body[offset..offset + packet.payload.len()].copy_from_slice(packet.payload);
+        offset += packet.payload.len();
 
-    if out.len() < 16 + offset + TAG_LENGTH {
-        return Err(SsError::NoSpace);
-    }
-    let mut separate_plain = [0_u8; 16];
-    separate_plain[..8].copy_from_slice(&packet.session_id);
-    separate_plain[8..].copy_from_slice(&packet.packet_id.to_be_bytes());
-    let separate_cipher = aes_block_encrypt(method, psk, &separate_plain)?;
-    out[..16].copy_from_slice(&separate_cipher);
+        if out.len() < 16 + offset + TAG_LENGTH {
+            return Err(SsError::NoSpace);
+        }
+        let mut separate_plain = [0_u8; 16];
+        separate_plain[..8].copy_from_slice(&packet.session_id);
+        separate_plain[8..].copy_from_slice(&packet.packet_id.to_be_bytes());
+        let separate_cipher = aes_block_encrypt(method, psk, &separate_plain)?;
+        out[..16].copy_from_slice(&separate_cipher);
 
-    let mut subkey = derive_subkey(method, psk, &packet.session_id);
-    let mut nonce = [0_u8; NONCE_LENGTH];
-    nonce.copy_from_slice(&separate_plain[4..16]);
-    let sealed = seal(method, &subkey, nonce, &body[..offset], &mut out[16..]);
-    subkey.zeroize();
-    Ok(16 + sealed?)
+        let mut subkey = derive_subkey(method, psk, &packet.session_id);
+        let mut nonce = [0_u8; NONCE_LENGTH];
+        nonce.copy_from_slice(&separate_plain[4..16]);
+        let sealed = seal(method, &subkey, nonce, &body[..offset], &mut out[16..]);
+        subkey.zeroize();
+        Ok(16 + sealed?)
+    }
 }
 
 /// Decodes one UDP packet into `plaintext`.
