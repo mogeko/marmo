@@ -10,11 +10,12 @@ use std::str::FromStr;
 
 use thiserror::Error;
 
+mod model;
 mod raw;
 mod schema;
 mod secret;
-mod typed;
 
+pub use model::{Hysteria2Auth, Hysteria2User, Inbound, Obfs, Outbound, TuicUser};
 pub(crate) use raw::{
     RawConfig, RawInbound, RawInboundProtocol, RawObfs, RawOutbound, RawOutboundProtocol,
 };
@@ -26,7 +27,6 @@ pub use schema::{
     StreamTransport, Tls, UdpRelayMode, VmessSecurity, XhttpMode, Xmux, XmuxRange,
 };
 pub use secret::SecretString;
-pub use typed::{Hysteria2Auth, Hysteria2User, Inbound, Obfs, Outbound, TuicUser};
 
 /// Upper bound for a configuration document (4 MiB).
 pub const MAX_CONFIG_BYTES: usize = 4 * 1024 * 1024;
