@@ -193,14 +193,10 @@ async fn authenticates_and_serves_static_masquerade() {
     let _guard = TEST_LOCK.lock().await;
     let (server_address, server_instance) = server().await;
 
-    let (endpoint, connection) = auth_client(server_address).await;
-    let (response, guard) = h3::request(connection.clone(), auth_request("wrong"))
+    let (response, _body) = send_auth(server_address, auth_request("wrong"))
         .await
         .expect("request");
     assert_eq!(response.status().as_u16(), 200);
-    drop(guard);
-    drop(connection);
-    endpoint.close();
 
     let (endpoint, connection) = auth_client(server_address).await;
     let (response, guard) = h3::request(connection.clone(), auth_request(PASSWORD))
@@ -280,18 +276,14 @@ async fn rejects_cross_user_and_unknown_credentials() {
         ("alice", 200),
         ("carol:a", 200),
     ] {
-        let (endpoint, connection) = auth_client(server_address).await;
-        let (response, guard) = h3::request(connection.clone(), auth_request(auth))
+        let (response, _body) = send_auth(server_address, auth_request(auth))
             .await
-            .expect("request");
+            .unwrap_or_else(|error| panic!("request failed for auth {auth}: {error}"));
         assert_eq!(
             response.status().as_u16(),
             expected,
             "unexpected status for auth {auth}"
         );
-        drop(guard);
-        drop(connection);
-        endpoint.close();
     }
 
     server_instance.stop().await;
@@ -715,9 +707,9 @@ async fn provider_server(
     (instance.address(), instance)
 }
 
-async fn send_failed_auth(
+async fn send_auth(
     address: SocketAddr, request: http::Request<()>,
-) -> Result<(u16, Bytes), String> {
+) -> Result<(http::Response<()>, Bytes), String> {
     // The server closes unauthenticated Hysteria2 connections after serving
     // the masquerade response. Under CI load, the QUIC close can race the H3
     // response and surface as `Remote reset: 0x0`; a real client reconnects.
@@ -728,7 +720,7 @@ async fn send_failed_auth(
             .await
             .map(|(response, body, guard)| {
                 drop(guard);
-                (response.status().as_u16(), body)
+                (response, body)
             })
             .map_err(|error| error.to_string());
         drop(connection);
@@ -740,6 +732,13 @@ async fn send_failed_auth(
         }
     }
     Err(last_error.unwrap_or_else(|| "auth request failed".into()))
+}
+
+async fn send_failed_auth(
+    address: SocketAddr, request: http::Request<()>,
+) -> Result<(u16, Bytes), String> {
+    let (response, body) = send_auth(address, request).await?;
+    Ok((response.status().as_u16(), body))
 }
 
 async fn expect_not_found(provider: FakeProvider, limits: MasqueradeLimits) {
@@ -764,8 +763,7 @@ async fn provider_serves_failed_auth_and_skips_success() {
     let (address, instance) =
         provider_server(Arc::clone(&provider), MasqueradeLimits::default()).await;
 
-    let (endpoint, connection) = auth_client(address).await;
-    let (response, body, guard) = h3::request_with_body(connection.clone(), auth_request("wrong"))
+    let (response, body) = send_auth(address, auth_request("wrong"))
         .await
         .expect("request");
     assert_eq!(response.status().as_u16(), 200);
@@ -777,9 +775,6 @@ async fn provider_serves_failed_auth_and_skips_success() {
             .and_then(|value| value.to_str().ok()),
         Some("text/html")
     );
-    drop(guard);
-    drop(connection);
-    endpoint.close();
 
     assert_eq!(provider.calls.load(Ordering::Relaxed), 1);
     let seen = provider

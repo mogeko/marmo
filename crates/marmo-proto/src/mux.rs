@@ -9,7 +9,7 @@
 use marmo_net::Endpoint;
 use thiserror::Error;
 
-use crate::vless::{self, VlessError};
+use crate::address::{AddressError, xray};
 
 /// New session.
 pub const STATUS_NEW: u8 = 1;
@@ -117,7 +117,7 @@ fn parse_target(meta: &[u8], offset: usize) -> Result<(u8, Endpoint, usize), Mux
         return Err(MuxError::Invalid);
     }
     let port = u16::from_be_bytes([meta[offset + 1], meta[offset + 2]]);
-    match vless::decode_address(meta, offset + 3, port) {
+    match xray::decode(meta, offset + 3, port) {
         Ok(Some((target, next))) => Ok((network, target, next)),
         _ => Err(MuxError::Invalid),
     }
@@ -138,7 +138,7 @@ pub fn encode_new_meta(
     out[3] = OPTION_DATA;
     out[4] = network;
     out[5..7].copy_from_slice(&target.port().to_be_bytes());
-    let address = vless::encode_address(target, &mut out[7..]).map_err(map_vless)?;
+    let address = xray::encode(target, &mut out[7..]).map_err(map_address)?;
     let end = 7 + address;
     if out.len() < end + GLOBAL_ID_LEN {
         return Err(MuxError::NoSpace);
@@ -165,7 +165,7 @@ pub fn encode_keep_meta(
     }
     out[4] = NETWORK_UDP;
     out[5..7].copy_from_slice(&target.port().to_be_bytes());
-    let address = vless::encode_address(target, &mut out[7..]).map_err(map_vless)?;
+    let address = xray::encode(target, &mut out[7..]).map_err(map_address)?;
     Ok(7 + address)
 }
 
@@ -212,9 +212,9 @@ pub fn encode_header(meta: &[u8], data_len: usize, out: &mut [u8]) -> Result<usi
     Ok(total)
 }
 
-fn map_vless(error: VlessError) -> MuxError {
+fn map_address(error: AddressError) -> MuxError {
     match error {
-        VlessError::NoSpace => MuxError::NoSpace,
+        AddressError::NoSpace => MuxError::NoSpace,
         _ => MuxError::Invalid,
     }
 }

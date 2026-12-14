@@ -1,4 +1,4 @@
-use crate::vless::Uuid;
+use crate::id::Uuid;
 
 use marmo_net::Endpoint;
 

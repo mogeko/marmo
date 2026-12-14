@@ -13,7 +13,7 @@ use subtle::ConstantTimeEq;
 use thiserror::Error;
 use zeroize::Zeroize;
 
-use crate::vless::Uuid;
+use crate::id::Uuid;
 
 /// Protocol version.
 pub const VERSION: u8 = 0x05;

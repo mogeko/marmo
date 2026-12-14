@@ -1,6 +1,6 @@
 //! VMess auth ID and command key.
 
-use crate::vless::Uuid;
+use crate::id::Uuid;
 use std::fmt;
 
 use aes::Aes128;

@@ -5,10 +5,11 @@ use std::fmt;
 use marmo_net::Endpoint;
 use zeroize::{Zeroize, Zeroizing};
 
-use super::address::{decode_address, encode_address};
 use super::crypto::{derive_subkey, nonce_from_counter, open, seal, validate_timestamp};
 use super::method::Method;
-use super::{MAX_PADDING, MAX_PAYLOAD, SsError, TAG_LENGTH, read_u16};
+use super::{
+    MAX_PADDING, MAX_PAYLOAD, SsError, TAG_LENGTH, decode_address, encode_address, read_u16,
+};
 
 /// The authenticated fixed header of a TCP client request.
 pub struct ClientRequestFixed {
