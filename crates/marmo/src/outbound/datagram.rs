@@ -4,6 +4,7 @@ use marmo_net::Endpoint;
 use marmo_transport::stream::BoxFuture;
 
 use crate::connection::cool::MuxDatagram;
+#[cfg(feature = "tls")]
 use crate::outbound::trojan::TrojanUdpClient;
 use crate::outbound::vless::{VlessUdpClient, VlessXudpClient};
 use crate::outbound::vmess::VmessUdpClient;
@@ -46,6 +47,7 @@ macro_rules! datagram_adapter {
 }
 
 datagram_adapter!(SsUdpClient);
+#[cfg(feature = "tls")]
 datagram_adapter!(TrojanUdpClient);
 datagram_adapter!(VlessUdpClient);
 datagram_adapter!(VlessXudpClient);

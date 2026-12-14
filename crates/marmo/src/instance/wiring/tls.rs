@@ -1,16 +1,23 @@
 //! TLS configuration and transport construction for inbounds and outbounds.
 
+#[cfg(any(feature = "quic", feature = "tls"))]
 use std::sync::Arc;
 use std::time::Duration;
 
 use marmo_net::Endpoint;
+#[cfg(feature = "quic")]
 use marmo_transport::quic::{ObfsOptions, QuicClientOptions, QuicCongestion, QuicServerOptions};
+#[cfg(feature = "tls")]
 use marmo_transport::tls::{TlsClient, TlsClientOptions, TlsServer, TlsServerOptions};
 use zeroize::Zeroize;
 
-use super::super::error::{BindError, BuildError};
+#[cfg(feature = "tls")]
+use super::super::error::BindError;
+use super::super::error::BuildError;
+#[cfg(feature = "tls")]
 use crate::metrics::{MetricEvent, Metrics};
 
+#[cfg(feature = "quic")]
 /// Shared QUIC transport settings for a client or server endpoint.
 #[derive(Clone)]
 pub(crate) struct QuicSettings<'a> {
@@ -22,6 +29,7 @@ pub(crate) struct QuicSettings<'a> {
     pub(crate) max_streams: u32,
 }
 
+#[cfg(feature = "quic")]
 impl<'a> QuicSettings<'a> {
     pub(crate) fn server(
         congestion: QuicCongestion, brutal_rate: Option<Arc<std::sync::atomic::AtomicU64>>,
@@ -53,6 +61,7 @@ impl<'a> QuicSettings<'a> {
     }
 }
 
+#[cfg_attr(not(any(feature = "tls", feature = "quic")), allow(dead_code))]
 pub(crate) struct InboundTlsConfig {
     pub(crate) certificate: String,
     pub(crate) private_key: String,
@@ -75,6 +84,7 @@ impl InboundTlsConfig {
     }
 }
 
+#[cfg(feature = "quic")]
 impl InboundTlsConfig {
     pub(crate) fn quic_options<'a>(&'a self, settings: QuicSettings<'a>) -> QuicServerOptions<'a> {
         QuicServerOptions {
@@ -138,6 +148,7 @@ pub(crate) fn outbound_tls_config(
     })
 }
 
+#[cfg_attr(not(any(feature = "tls", feature = "quic")), allow(dead_code))]
 pub(crate) struct OutboundTlsConfig {
     pub(crate) server_name: String,
     pub(crate) alpn: Vec<String>,
@@ -149,6 +160,7 @@ pub(crate) struct OutboundTlsConfig {
 }
 
 impl OutboundTlsConfig {
+    #[cfg(feature = "quic")]
     pub(crate) fn quic_options<'a>(&'a self, settings: QuicSettings<'a>) -> QuicClientOptions<'a> {
         QuicClientOptions {
             server_name: &self.server_name,
@@ -178,6 +190,7 @@ impl Drop for OutboundTlsConfig {
     }
 }
 
+#[cfg(feature = "tls")]
 pub(super) fn build_tls_server(
     tls: &InboundTlsConfig, tag: &str, metrics: &Arc<Metrics>,
 ) -> Result<Arc<TlsServer>, BindError> {
@@ -201,6 +214,7 @@ pub(super) fn build_tls_server(
     ))))
 }
 
+#[cfg(feature = "tls")]
 pub(super) fn build_tls_client(
     tls: &OutboundTlsConfig, tag: &str, metrics: &Arc<Metrics>,
 ) -> Result<Arc<TlsClient>, BindError> {
@@ -225,6 +239,7 @@ pub(super) fn build_tls_client(
     ))))
 }
 
+#[cfg(feature = "tls")]
 fn transport_client_auth(auth: crate::config::ClientAuth) -> marmo_transport::tls::ClientAuth {
     match auth {
         crate::config::ClientAuth::None => marmo_transport::tls::ClientAuth::None,

@@ -1,33 +1,52 @@
 //! Config-to-runtime inbound wiring and compiled inbound state.
 
 use std::net::SocketAddr;
+#[cfg(feature = "http3")]
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
+#[cfg(feature = "quic")]
 use std::time::Duration;
 
+#[cfg(feature = "tls")]
 use marmo_net::Endpoint;
 use marmo_proto::id::Uuid;
 use marmo_proto::shadowsocks::{Key, Method};
+#[cfg(feature = "tls")]
 use marmo_proto::trojan::PasswordHash;
 use marmo_proto::vmess::CmdKey;
+#[cfg(feature = "http2")]
 use marmo_transport::h2::H2ServerOptions;
+#[cfg(feature = "http3")]
 use marmo_transport::h3::H3ServerOptions;
+#[cfg(feature = "quic")]
 use marmo_transport::quic::QuicCongestion;
 use marmo_transport::stream::Layer;
+#[cfg(feature = "tls")]
 use marmo_transport::tls::TlsServer;
+#[cfg(feature = "ws")]
 use marmo_transport::ws::{WsServer, WsServerOptions};
 
 use super::super::error::BindError;
-use crate::config::{CongestionControl, Hysteria2Congestion, Masquerade};
+#[cfg(feature = "quic")]
+use crate::config::CongestionControl;
+#[cfg(feature = "http3")]
+use crate::config::{Hysteria2Congestion, Masquerade};
 use crate::inbound::Policy;
 use crate::metrics::Metrics;
+#[cfg(feature = "http3")]
 use crate::provider::masquerade::MasqueradeRuntime;
 use crate::wire::shadowsocks::SaltReplay;
 use crate::wire::vmess::ReplayFilter;
 
-use super::tls::{InboundTlsConfig, build_tls_server};
+use super::tls::InboundTlsConfig;
+#[cfg(feature = "tls")]
+use super::tls::build_tls_server;
+#[cfg(feature = "http3")]
 use crate::inbound::hysteria2::Hysteria2AuthState;
+#[cfg(feature = "quic")]
 use crate::inbound::tuic::TuicCredentials;
+
+#[cfg(feature = "quic")]
 pub(crate) fn quic_congestion(value: CongestionControl) -> QuicCongestion {
     match value {
         CongestionControl::Cubic => QuicCongestion::Cubic,
@@ -36,6 +55,7 @@ pub(crate) fn quic_congestion(value: CongestionControl) -> QuicCongestion {
     }
 }
 
+#[cfg(feature = "http3")]
 pub(crate) fn hysteria2_congestion(value: Hysteria2Congestion) -> QuicCongestion {
     match value {
         Hysteria2Congestion::Bbr => QuicCongestion::Bbr,
@@ -46,6 +66,7 @@ pub(crate) fn hysteria2_congestion(value: Hysteria2Congestion) -> QuicCongestion
 }
 
 /// The masquerade path selected for one Hysteria2 inbound.
+#[cfg(feature = "http3")]
 #[derive(Clone)]
 pub(crate) enum MasqueradeMode {
     /// No configured response; 404.
@@ -56,6 +77,7 @@ pub(crate) enum MasqueradeMode {
     Provider(Arc<MasqueradeRuntime>),
 }
 
+#[cfg(feature = "http3")]
 impl MasqueradeMode {
     pub(crate) fn h3_limits(
         &self, handshake_timeout: std::time::Duration,
@@ -79,17 +101,20 @@ pub(crate) enum InboundKind {
         key: Arc<Key>,
         replay: Arc<Mutex<SaltReplay>>,
     },
+    #[cfg(feature = "tls")]
     Trojan {
         password: Arc<PasswordHash>,
         tls: Arc<TlsServer>,
         fallback: Option<Endpoint>,
     },
+    #[cfg(feature = "quic")]
     Tuic {
         credentials: Arc<TuicCredentials>,
         tls: Arc<InboundTlsConfig>,
         congestion: QuicCongestion,
         auth_timeout: Duration,
     },
+    #[cfg(feature = "http3")]
     Hysteria2 {
         auth: Arc<Hysteria2AuthState>,
         tls: Arc<InboundTlsConfig>,
@@ -102,16 +127,22 @@ pub(crate) enum InboundKind {
     Vless {
         uuid: Arc<Uuid>,
         layers: Arc<[Arc<dyn Layer>]>,
+        #[cfg(feature = "http2")]
         h2: Option<H2ServerOptions>,
+        #[cfg(feature = "http3")]
         h3: Option<H3ServerOptions>,
+        #[cfg(feature = "http3")]
         tls: Arc<InboundTlsConfig>,
     },
     Vmess {
         cmd_key: Arc<CmdKey>,
         replay: Arc<Mutex<ReplayFilter>>,
         layers: Arc<[Arc<dyn Layer>]>,
+        #[cfg(feature = "http2")]
         h2: Option<H2ServerOptions>,
+        #[cfg(feature = "http3")]
         h3: Option<H3ServerOptions>,
+        #[cfg(feature = "http3")]
         tls: Option<Arc<InboundTlsConfig>>,
     },
 }
@@ -130,17 +161,20 @@ pub(crate) enum InboundConfig {
         method: Method,
         key: Arc<Key>,
     },
+    #[cfg(feature = "tls")]
     Trojan {
         password: Arc<PasswordHash>,
         tls: InboundTlsConfig,
         fallback: Option<Endpoint>,
     },
+    #[cfg(feature = "quic")]
     Tuic {
         credentials: Arc<TuicCredentials>,
         tls: InboundTlsConfig,
         congestion: QuicCongestion,
         auth_timeout: Duration,
     },
+    #[cfg(feature = "http3")]
     Hysteria2 {
         auth: Arc<Hysteria2AuthState>,
         tls: InboundTlsConfig,
@@ -152,21 +186,29 @@ pub(crate) enum InboundConfig {
     Vless {
         uuid: Arc<Uuid>,
         tls: InboundTlsConfig,
+        #[cfg(feature = "ws")]
         ws: Option<WsServerOptions>,
+        #[cfg(feature = "http2")]
         h2: Option<H2ServerOptions>,
+        #[cfg(feature = "http3")]
         h3: Option<H3ServerOptions>,
     },
     Vmess {
         cmd_key: Arc<CmdKey>,
         tls: Option<InboundTlsConfig>,
+        #[cfg(feature = "ws")]
         ws: Option<WsServerOptions>,
+        #[cfg(feature = "http2")]
         h2: Option<H2ServerOptions>,
+        #[cfg(feature = "http3")]
         h3: Option<H3ServerOptions>,
     },
 }
 
 impl InboundConfig {
     pub(crate) fn build(self, tag: &str, metrics: &Arc<Metrics>) -> Result<InboundKind, BindError> {
+        #[cfg(not(feature = "tls"))]
+        let _ = (tag, metrics);
         Ok(match self {
             Self::Socks5 => InboundKind::Socks5,
             Self::Http => InboundKind::Http,
@@ -175,6 +217,7 @@ impl InboundConfig {
                 key,
                 replay: Arc::new(Mutex::new(SaltReplay::new())),
             },
+            #[cfg(feature = "tls")]
             Self::Trojan {
                 password,
                 tls,
@@ -184,6 +227,7 @@ impl InboundConfig {
                 tls: build_tls_server(&tls, tag, metrics)?,
                 fallback,
             },
+            #[cfg(feature = "quic")]
             Self::Tuic {
                 credentials,
                 tls,
@@ -195,6 +239,7 @@ impl InboundConfig {
                 congestion,
                 auth_timeout,
             },
+            #[cfg(feature = "http3")]
             Self::Hysteria2 {
                 auth,
                 tls,
@@ -214,40 +259,69 @@ impl InboundConfig {
             Self::Vless {
                 uuid,
                 tls,
+                #[cfg(feature = "ws")]
                 ws,
+                #[cfg(feature = "http2")]
                 h2,
+                #[cfg(feature = "http3")]
                 h3,
             } => {
                 let tls = Arc::new(tls);
+                #[cfg(not(feature = "tls"))]
+                let _ = &tls;
+                #[cfg_attr(not(any(feature = "tls", feature = "ws")), allow(unused_mut))]
                 let mut layers: Vec<Arc<dyn Layer>> = Vec::new();
-                if h3.is_none() {
-                    layers.push(build_tls_server(&tls, tag, metrics)?);
+                #[cfg(feature = "tls")]
+                {
+                    #[cfg(feature = "http3")]
+                    let h3_active = h3.is_some();
+                    #[cfg(not(feature = "http3"))]
+                    let h3_active = false;
+                    if !h3_active {
+                        layers.push(build_tls_server(&tls, tag, metrics)?);
+                    }
                 }
+                #[cfg(feature = "ws")]
                 if let Some(options) = ws {
                     layers.push(Arc::new(WsServer::new(options)));
                 }
                 InboundKind::Vless {
                     uuid,
                     layers: Arc::from(layers),
+                    #[cfg(feature = "http2")]
                     h2,
+                    #[cfg(feature = "http3")]
                     h3,
+                    #[cfg(feature = "http3")]
                     tls,
                 }
             }
             Self::Vmess {
                 cmd_key,
                 tls,
+                #[cfg(feature = "ws")]
                 ws,
+                #[cfg(feature = "http2")]
                 h2,
+                #[cfg(feature = "http3")]
                 h3,
             } => {
                 let tls = tls.map(Arc::new);
+                #[cfg(not(feature = "tls"))]
+                let _ = &tls;
+                #[cfg_attr(not(any(feature = "tls", feature = "ws")), allow(unused_mut))]
                 let mut layers: Vec<Arc<dyn Layer>> = Vec::new();
-                if h3.is_none()
-                    && let Some(tls) = tls.as_ref()
+                #[cfg(feature = "tls")]
                 {
-                    layers.push(build_tls_server(tls, tag, metrics)?);
+                    #[cfg(feature = "http3")]
+                    let h3_active = h3.is_some();
+                    #[cfg(not(feature = "http3"))]
+                    let h3_active = false;
+                    if !h3_active && let Some(tls) = tls.as_ref() {
+                        layers.push(build_tls_server(tls, tag, metrics)?);
+                    }
                 }
+                #[cfg(feature = "ws")]
                 if let Some(options) = ws {
                     layers.push(Arc::new(WsServer::new(options)));
                 }
@@ -255,8 +329,11 @@ impl InboundConfig {
                     cmd_key,
                     replay: Arc::new(Mutex::new(ReplayFilter::new())),
                     layers: Arc::from(layers),
+                    #[cfg(feature = "http2")]
                     h2,
+                    #[cfg(feature = "http3")]
                     h3,
+                    #[cfg(feature = "http3")]
                     tls,
                 }
             }

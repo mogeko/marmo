@@ -42,6 +42,7 @@ impl DirectDatagram {
     ///
     /// Only an authenticated TUIC inbound association may use this mode; the
     /// destination set still bounds outgoing fan-out.
+    #[cfg_attr(not(any(feature = "quic", feature = "http3", test)), allow(dead_code))]
     pub(crate) async fn new_any_source(dialer: Dialer, ipv4: bool) -> io::Result<Self> {
         Self::bind(dialer, ipv4, true).await
     }

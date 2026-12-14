@@ -931,6 +931,7 @@ pub(super) fn validate_typed_outbounds(outbounds: &mut [Outbound]) -> Result<(),
         normalize_typed_mux(outbound, index)?;
     }
     for (index, outbound) in outbounds.iter().enumerate() {
+        super::capability::check_typed_outbound(outbound, index)?;
         validate_typed_outbound(outbound, index, outbounds)?;
     }
     Ok(())

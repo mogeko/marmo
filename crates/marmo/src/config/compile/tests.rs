@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::Config;
+#[cfg(any(feature = "quic", feature = "http3"))]
 use serde_json::json;
 
 fn parse(text: &str) -> Result<Config, ConfigError> {
@@ -170,6 +171,7 @@ fn validates_shadowsocks_inbound() {
     assert_path(error(bad_key), "inbounds[0].password");
 }
 
+#[cfg(feature = "tls")]
 #[test]
 fn rejects_file_paths_as_credentials() {
     let inbound_path = r#"{"inbounds":[{
@@ -189,6 +191,7 @@ fn rejects_file_paths_as_credentials() {
     assert_path(error(outbound_path), "outbounds[0].tls.client_certificate");
 }
 
+#[cfg(feature = "tls")]
 #[test]
 fn validates_trojan_inbound() {
     let good = r#"{"inbounds":[{
@@ -212,6 +215,7 @@ fn validates_trojan_inbound() {
     assert_path(error(bad_fallback), "inbounds[0].fallback");
 }
 
+#[cfg(feature = "quic")]
 #[test]
 fn validates_tuic() {
     let good_inbound = r#"{"inbounds":[{
@@ -284,6 +288,7 @@ fn validates_tuic() {
     assert_path(error(tuic_field_on_trojan), "inbounds[0]");
 }
 
+#[cfg(feature = "quic")]
 #[test]
 fn validates_tuic_multi_user() {
     fn inbound(users: serde_json::Value) -> String {
@@ -385,6 +390,7 @@ fn validates_tuic_multi_user() {
     assert_path(error(&inbound(json!(over_cap))), "inbounds[0].users");
 }
 
+#[cfg(feature = "http3")]
 #[test]
 fn validates_hysteria2() {
     let good_inbound = r#"{"inbounds":[{
@@ -501,6 +507,7 @@ fn validates_hysteria2() {
     assert_path(error(tuic_field_on_hysteria2), "inbounds[0]");
 }
 
+#[cfg(feature = "http3")]
 #[test]
 fn validates_hysteria2_multi_user() {
     fn inbound(users: serde_json::Value) -> String {
@@ -607,6 +614,7 @@ fn validates_hysteria2_multi_user() {
     assert_path(error(&users_on_socks), "inbounds[0].users");
 }
 
+#[cfg(feature = "tls")]
 #[test]
 fn validates_vless_inbound() {
     let good = r#"{"inbounds":[{
@@ -631,6 +639,7 @@ fn validates_vless_inbound() {
     assert_path(error(missing_ca), "inbounds[0].tls.client_ca");
 }
 
+#[cfg(all(feature = "tls", feature = "ws", feature = "http2"))]
 #[test]
 fn validates_vmess() {
     let good = r#"{"inbounds":[{
@@ -684,6 +693,7 @@ fn validates_vmess() {
     assert_path(error(h2_without_tls), "outbounds[0].tls");
 }
 
+#[cfg(all(feature = "tls", feature = "http2"))]
 #[test]
 fn validates_mux_option() {
     let vless = r#"{"outbounds":[{
@@ -749,6 +759,7 @@ fn validates_mux_option() {
     assert_path(error(direct), "outbounds[0]");
 }
 
+#[cfg(all(feature = "tls", feature = "ws", feature = "http2"))]
 #[test]
 fn validates_transport_shapes() {
     let tcp_with_path = r#"{"inbounds":[{
@@ -787,6 +798,7 @@ fn validates_transport_shapes() {
     );
 }
 
+#[cfg(all(feature = "tls", feature = "http2"))]
 #[test]
 fn validates_grpc_transport() {
     let outbound = r#"{"outbounds":[{
@@ -869,6 +881,7 @@ fn validates_grpc_transport() {
     assert_path(error(compression), "outbounds[0].transport");
 }
 
+#[cfg(all(feature = "tls", feature = "http2"))]
 #[test]
 fn validates_xhttp_transport() {
     let outbound = r#"{"outbounds":[{
@@ -944,6 +957,7 @@ fn validates_xhttp_transport() {
     assert_path(error(compression), "outbounds[0].transport");
 }
 
+#[cfg(all(feature = "tls", feature = "ws", feature = "http2"))]
 #[test]
 fn validates_xmux_transport() {
     let valid = r#"{"outbounds":[{
@@ -1039,6 +1053,7 @@ fn validates_xmux_transport() {
     );
 }
 
+#[cfg(feature = "http3")]
 #[test]
 fn validates_xhttp_h3_transport() {
     let outbound = r#"{"outbounds":[{
@@ -1082,6 +1097,7 @@ fn validates_xhttp_h3_transport() {
     assert_path(error(inbound_mixed), "inbounds[0].tls.alpn");
 }
 
+#[cfg(all(feature = "http2", feature = "http3"))]
 #[test]
 fn validates_xhttp_stream_up_mode() {
     let outbound = r#"{"outbounds":[{
@@ -1141,6 +1157,7 @@ fn validates_xhttp_stream_up_mode() {
     assert_path(error(auto_on_h2), "outbounds[0].transport.mode");
 }
 
+#[cfg(all(feature = "tls", feature = "http2"))]
 #[test]
 fn validates_xhttp_packet_up_mode() {
     let outbound = r#"{"outbounds":[{
@@ -1262,6 +1279,7 @@ fn validates_selectors() {
     assert_path(error(bad_health), "outbounds[1].health_check");
 }
 
+#[cfg(feature = "tls")]
 #[test]
 fn restricts_insecure_tls_to_loopback() {
     let loopback = r#"{"outbounds":[{
@@ -1283,6 +1301,7 @@ fn restricts_insecure_tls_to_loopback() {
     assert_path(error(name), "outbounds[0].tls.insecure");
 }
 
+#[cfg(feature = "tls")]
 #[test]
 fn validates_tls_and_alpn() {
     let certificate_without_key = r#"{"outbounds":[{
@@ -1498,6 +1517,13 @@ fn rejects_too_many_dns_servers() {
     assert_path(error(&text), "dns.servers");
 }
 
+#[cfg(all(
+    feature = "tls",
+    feature = "ws",
+    feature = "http2",
+    feature = "quic",
+    feature = "http3"
+))]
 #[test]
 fn rejected_document_parity_table() {
     let cases: &[(&str, &str, &str)] = &[
@@ -1674,4 +1700,127 @@ fn rejected_document_parity_table() {
             other => panic!("unexpected error: {other:?}"),
         }
     }
+}
+
+#[cfg(any(
+    not(feature = "tls"),
+    not(feature = "ws"),
+    not(feature = "http2"),
+    not(feature = "quic"),
+    not(feature = "http3")
+))]
+fn assert_capability(text: &str, expected_path: &str, capability: &str, feature: &str) {
+    match error(text) {
+        ConfigError::Validate { path, message } => {
+            assert_eq!(path, expected_path);
+            assert!(
+                message.contains(&format!(
+                    "{capability} support is not compiled in; enable the `{feature}` feature"
+                )),
+                "unexpected message: {message}"
+            );
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[cfg(not(feature = "tls"))]
+#[test]
+fn capability_gate_rejects_disabled_tls() {
+    let inbound = r#"{"inbounds":[{
+        "tag":"vl","protocol":"vless","listen":"127.0.0.1:443",
+        "uuid":"00000000-0000-0000-0000-000000000001",
+        "tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----",
+               "private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"}
+    }]}"#;
+    assert_capability(inbound, "inbounds[0].tls", "TLS", "tls");
+    let outbound = r#"{"outbounds":[{
+        "tag":"tj","protocol":"trojan","server":"example.com:443",
+        "password":"secret","tls":{"sni":"example.com"}
+    }]}"#;
+    assert_capability(outbound, "outbounds[0].tls", "TLS", "tls");
+}
+
+#[cfg(not(feature = "ws"))]
+#[test]
+fn capability_gate_rejects_disabled_ws() {
+    let outbound = r#"{"outbounds":[{
+        "tag":"vm","protocol":"vmess","server":"example.com:443",
+        "uuid":"00000000-0000-0000-0000-000000000001",
+        "transport":{"network":"ws","path":"/ws"}
+    }]}"#;
+    assert_capability(
+        outbound,
+        "outbounds[0].transport.network",
+        "WebSocket",
+        "ws",
+    );
+}
+
+#[cfg(not(feature = "http2"))]
+#[test]
+fn capability_gate_rejects_disabled_http2() {
+    let outbound = r#"{"outbounds":[{
+        "tag":"vm","protocol":"vmess","server":"example.com:443",
+        "uuid":"00000000-0000-0000-0000-000000000001",
+        "transport":{"network":"h2","path":"/h2"}
+    }]}"#;
+    assert_capability(
+        outbound,
+        "outbounds[0].transport.network",
+        "HTTP/2",
+        "http2",
+    );
+}
+
+#[cfg(not(feature = "quic"))]
+#[test]
+fn capability_gate_rejects_disabled_quic() {
+    let inbound = r#"{"inbounds":[{
+        "tag":"tu","protocol":"tuic","listen":"127.0.0.1:443",
+        "uuid":"00000000-0000-0000-0000-000000000001","password":"secret",
+        "tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----",
+               "private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"}
+    }],
+    "route":{"final":"missing"}}"#;
+    assert_capability(inbound, "inbounds[0]", "QUIC", "quic");
+    let outbound = r#"{"outbounds":[{
+        "tag":"tu","protocol":"tuic","server":"example.com:443",
+        "uuid":"00000000-0000-0000-0000-000000000001","password":"secret",
+        "tls":{"sni":"example.com","alpn":["h3"]}
+    }]}"#;
+    assert_capability(outbound, "outbounds[0]", "QUIC", "quic");
+}
+
+#[cfg(not(feature = "http3"))]
+#[test]
+fn capability_gate_rejects_disabled_http3() {
+    let inbound = r#"{"inbounds":[{
+        "tag":"hy","protocol":"hysteria2","listen":"127.0.0.1:443",
+        "password":"secret",
+        "tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----",
+               "private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"}
+    }]}"#;
+    assert_capability(inbound, "inbounds[0]", "HTTP/3", "http3");
+    let outbound = r#"{"outbounds":[{
+        "tag":"hy","protocol":"hysteria2","server":"example.com:443",
+        "password":"secret","congestion":"bbr",
+        "bandwidth":{"up_bps":1000,"down_bps":2000},
+        "tls":{"sni":"example.com","alpn":["h3"]}
+    }]}"#;
+    assert_capability(outbound, "outbounds[0]", "HTTP/3", "http3");
+}
+
+#[cfg(all(feature = "tls", not(feature = "http3")))]
+#[test]
+fn capability_gate_rejects_xhttp_h3_without_http3() {
+    let inbound = r#"{"inbounds":[{
+        "tag":"vl","protocol":"vless","listen":"127.0.0.1:443",
+        "uuid":"00000000-0000-0000-0000-000000000001",
+        "tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----",
+               "private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----",
+               "alpn":["h3"]},
+        "transport":{"network":"xhttp","mode":"stream-one","path":"/xhttp"}
+    }]}"#;
+    assert_capability(inbound, "inbounds[0].tls.alpn", "HTTP/3", "http3");
 }

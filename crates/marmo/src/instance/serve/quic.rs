@@ -144,6 +144,7 @@ async fn dispatch_connection(
             auth_timeout,
             ..
         } => inbound::tuic::serve_connection(connection, env, credentials, auth_timeout).await,
+        #[cfg(feature = "http3")]
         InboundKind::Hysteria2 {
             auth,
             udp,
@@ -161,11 +162,13 @@ async fn dispatch_connection(
             )
             .await;
         }
+        #[cfg(feature = "http3")]
         InboundKind::Vless {
             uuid,
             h3: Some(options),
             ..
         } => inbound::vless::serve_h3(connection, env, uuid, options).await,
+        #[cfg(feature = "http3")]
         InboundKind::Vmess {
             cmd_key,
             replay,

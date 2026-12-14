@@ -1,6 +1,7 @@
 //! Stream transport and mux schema values.
 
 use std::fmt;
+#[cfg(any(feature = "http2", feature = "http3", test))]
 use std::time::Duration;
 
 use serde::de::{self, Visitor};
@@ -95,6 +96,7 @@ impl XmuxRange {
     }
 
     /// Samples one value with Xray's `RandBetween` semantics.
+    #[cfg(any(feature = "http2", feature = "http3", test))]
     pub(crate) fn sample(self) -> u32 {
         if self.from == self.to {
             return self.from;
@@ -263,6 +265,7 @@ impl XmuxPolicy {
     }
 
     /// H2 keepalive; `0` uses Xray's 45-second default.
+    #[cfg(any(feature = "http2", test))]
     pub(crate) fn h2_keep_alive(self) -> Option<Duration> {
         match self.h_keep_alive_period {
             0 => Some(Duration::from_secs(45)),
@@ -272,6 +275,7 @@ impl XmuxPolicy {
     }
 
     /// H3 keepalive; `0` uses Xray's 10-second default.
+    #[cfg(any(feature = "http3", test))]
     pub(crate) fn h3_keep_alive(self) -> Option<Duration> {
         match self.h_keep_alive_period {
             0 => Some(Duration::from_secs(10)),
@@ -281,11 +285,13 @@ impl XmuxPolicy {
     }
 
     /// Samples the configured connection target; `0` means no target.
+    #[cfg(any(feature = "http2", feature = "http3", test))]
     pub(crate) fn sample_connections(self) -> u32 {
         self.max_connections.sample()
     }
 
     /// Samples the per-connection session cap; `0` means no XMUX cap.
+    #[cfg(any(feature = "http2", feature = "http3", test))]
     pub(crate) fn sample_concurrency(self) -> u32 {
         self.max_concurrency.map(XmuxRange::sample).unwrap_or(0)
     }

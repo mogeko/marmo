@@ -17,7 +17,9 @@ pub use self::error::TlsError;
 pub use self::options::{ClientAuth, TimeoutObserver, TlsClientOptions, TlsServerOptions};
 pub use self::server::{AcceptedTls, TlsServer};
 
+#[cfg(feature = "quic")]
 pub(crate) use self::client::build_client_config;
+#[cfg(feature = "quic")]
 pub(crate) use self::server::build_server_config;
 
 #[cfg(test)]

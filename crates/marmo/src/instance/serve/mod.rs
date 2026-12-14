@@ -3,6 +3,7 @@
 mod bound;
 mod common;
 mod dispatch;
+#[cfg(feature = "quic")]
 mod quic;
 mod tcp;
 

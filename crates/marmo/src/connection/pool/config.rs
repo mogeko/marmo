@@ -5,6 +5,10 @@ use std::time::Duration;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Backpressure {
     /// Wait for capacity. Used by HTTP/2.
+    #[cfg_attr(
+        not(any(feature = "http2", feature = "http3", feature = "quic", test)),
+        allow(dead_code)
+    )]
     Wait,
     /// Fail fast with `WouldBlock`. Used by Mux.Cool.
     Reject,
@@ -16,8 +20,10 @@ pub(crate) enum Selection {
     /// Rotate through connections. Used by HTTP/2 and Mux.Cool.
     RoundRobin,
     /// Prefer the connection with the most free session permits.
+    #[cfg_attr(not(any(feature = "http3", feature = "quic", test)), allow(dead_code))]
     LeastLoaded,
     /// Pick uniformly among eligible connections. Used by XHTTP XMUX.
+    #[cfg_attr(not(any(feature = "http2", feature = "http3", test)), allow(dead_code))]
     Random,
 }
 
@@ -30,6 +36,7 @@ pub(crate) struct SampleRange {
 
 impl SampleRange {
     /// Builds a normalized range.
+    #[cfg_attr(not(any(feature = "http2", feature = "http3", test)), allow(dead_code))]
     pub(crate) const fn new(from: u32, to: u32) -> Self {
         if from <= to {
             Self { from, to }

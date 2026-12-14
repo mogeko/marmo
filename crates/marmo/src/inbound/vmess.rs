@@ -8,10 +8,15 @@ use marmo_proto::vmess::{
     COMMAND_MUX, COMMAND_TCP, COMMAND_UDP, ChunkDecoder, ChunkEncoder, CmdKey, REQUEST_HEADER_MAX,
     Request, RequestProgress, encode_response, is_mux_target, request_progress, response_keys,
 };
+#[cfg(feature = "http2")]
 use marmo_transport::h2::H2ServerOptions;
+#[cfg(feature = "http3")]
 use marmo_transport::h3::H3ServerOptions;
+#[cfg(feature = "http3")]
 use marmo_transport::quic::QuicConnection;
-use marmo_transport::stream::{AcceptedStream, BoxFuture, BoxStream, Layer};
+#[cfg(any(feature = "http2", feature = "http3"))]
+use marmo_transport::stream::BoxFuture;
+use marmo_transport::stream::{AcceptedStream, BoxStream, Layer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, WriteHalf};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, mpsc};
@@ -47,6 +52,7 @@ pub(crate) async fn handle(
 }
 
 /// Handles one stream accepted from a VMess HTTP/2 or HTTP/3 connection.
+#[cfg(any(feature = "http2", feature = "http3"))]
 pub(crate) async fn handle_stream(
     stream: BoxStream, env: InboundEnv, cmd_key: Arc<CmdKey>, replay: Arc<Mutex<ReplayFilter>>,
 ) {
@@ -61,6 +67,7 @@ pub(crate) async fn handle_stream(
 }
 
 /// Serves every stream on one VMess HTTP/2 connection.
+#[cfg(feature = "http2")]
 pub(crate) async fn serve_h2(
     client: TcpStream, env: InboundEnv, cmd_key: Arc<CmdKey>, replay: Arc<Mutex<ReplayFilter>>,
     layers: Arc<[Arc<dyn Layer>]>, options: H2ServerOptions,
@@ -85,6 +92,7 @@ pub(crate) async fn serve_h2(
 }
 
 /// Serves every XHTTP stream on one VMess HTTP/3 connection.
+#[cfg(feature = "http3")]
 pub(crate) async fn serve_h3(
     connection: QuicConnection, env: InboundEnv, cmd_key: Arc<CmdKey>,
     replay: Arc<Mutex<ReplayFilter>>, options: H3ServerOptions,

@@ -10,13 +10,20 @@ repository.workspace = true
 authors.workspace = true
 
 [features]
-default = []
+default = ["tls", "ws", "http2", "quic", "http3"]
+tls = ["marmo-transport/tls"]
+ws = ["marmo-transport/ws"]
+http2 = ["marmo-transport/http2"]
+quic = ["tls", "marmo-transport/quic"]
+http3 = ["quic", "marmo-transport/http3"]
 dns = [
+    "dep:h2",
     "dep:hickory-resolver",
     "dep:rustls",
     "dep:rustls-pki-types",
     "dep:rustls-platform-verifier",
 ]
+full = ["tls", "ws", "http2", "quic", "http3", "dns"]
 
 [dependencies]
 aho-corasick.workspace = true
@@ -24,6 +31,8 @@ base64.workspace = true
 bytes.workspace = true
 getrandom.workspace = true
 http.workspace = true
+# Test fixture for the DoH resolver test; already in the `dns` graph via hickory.
+h2 = { workspace = true, optional = true }
 hickory-resolver = { workspace = true, optional = true }
 marmo-net = { workspace = true, features = ["serde"] }
 marmo-proto.workspace = true
@@ -40,16 +49,68 @@ tokio-util.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-h2.workspace = true
 proptest.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
 [[test]]
 name = "interop"
 path = "tests/interop/mod.rs"
+required-features = ["tls", "ws", "http2", "quic", "http3"]
+
+[[test]]
+name = "dns"
+required-features = ["dns", "tls", "http2"]
+
+[[test]]
+name = "hysteria2"
+required-features = ["http3"]
+
+[[test]]
+name = "sniff"
+required-features = ["tls"]
+
+[[test]]
+name = "trojan"
+required-features = ["tls"]
+
+[[test]]
+name = "tuic"
+required-features = ["quic"]
+
+[[test]]
+name = "vless"
+required-features = ["tls", "ws", "http2", "http3"]
+
+[[test]]
+name = "vmess"
+required-features = ["tls", "ws", "http2", "http3"]
+
+[[test]]
+name = "xmux"
+required-features = ["tls", "http2", "http3"]
+
+[[example]]
+name = "hysteria2"
+required-features = ["http3"]
+
+[[example]]
+name = "trojan"
+required-features = ["tls"]
+
+[[example]]
+name = "tuic"
+required-features = ["quic"]
+
+[[example]]
+name = "vless"
+required-features = ["tls", "ws", "http2"]
+
+[[example]]
+name = "vmess"
+required-features = ["tls", "ws", "http2"]
 
 [lints]
 workspace = true
 
 [package.metadata.docs.rs]
-features = ["dns"]
+features = ["full"]

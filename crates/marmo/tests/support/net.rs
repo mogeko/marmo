@@ -8,6 +8,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::time::timeout_at;
 
+#[cfg(feature = "quic")]
 use marmo_transport::quic::{QuicClientEndpoint, QuicClientOptions};
 
 use super::reference::binary;
@@ -31,6 +32,7 @@ pub async fn wait_for_tcp(address: SocketAddr) {
 }
 
 /// Waits until a QUIC reference completes a loopback handshake.
+#[cfg(feature = "quic")]
 pub async fn wait_for_quic(address: SocketAddr, alpn: &[String]) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let mut last_error = None;

@@ -42,6 +42,36 @@ declares API stability.
 - **DNS (`dns` feature, off by default):** a bounded TTL cache, UDP/TCP/DoT/DoH
   upstreams, explicit fallback, and an injectable resolver.
 
+## Cargo features
+
+Capabilities are additive Cargo features; no feature selects a backend or
+changes the behavior of another (ADR-0057). The default feature set is
+`["tls", "ws", "http2", "quic", "http3"]`; `dns` is opt-in, and `full` enables
+all transports plus `dns`.
+
+| Feature | Enables | Implies |
+| --- | --- | --- |
+| `tls` | TLS-terminating inbounds/outbounds, TLS layer | — |
+| `ws` | WebSocket transport | — |
+| `http2` | HTTP/2 transport, gRPC, XHTTP over H2, H2 pool | — |
+| `quic` | TUIC, QUIC carrier | `tls` |
+| `http3` | Hysteria2, H3 transport, XHTTP over H3 | `quic` |
+| `dns` | bounded resolver, DoH/DoT | — |
+| `full` | all of the above | all |
+
+Each transport feature forwards to the same capability on `marmo-transport`.
+The configuration model is always compiled; `config::compile::capability` is
+the single validation gate that rejects a document requiring a disabled
+capability with a path-aware `ConfigError::Validate` naming the feature:
+
+```text
+inbounds[0].tls: TLS support is not compiled in; enable the `tls` feature
+```
+
+With `default-features = false`, SOCKS5, HTTP, Shadowsocks, plain TCP
+VLESS/VMess, routing, and metrics still build without the TLS, HTTP/2, HTTP/3,
+QUIC, and WebSocket dependency stacks. `docs.rs` builds with `features = ["full"]`.
+
 ## Example
 
 ```rust
@@ -120,7 +150,9 @@ let instance = marmo::instance::Instance::builder(config)
 ```
 
 Without the feature, a document containing a `dns` block is rejected with a
-validation error. Without a `dns` block, direct dials use the system resolver.
+validation error naming the `dns` feature. Without a `dns` block, direct dials
+use the system resolver. `full` includes `dns`; the default transport feature
+set does not.
 
 ## Workspace
 

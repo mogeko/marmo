@@ -18,11 +18,25 @@ API stability; APIs and behavior may change between minor releases.
   chosen port as `PermissionDenied` (an excluded or reserved range) as well as
   `AddrInUse`.
 
-- Start the structural refactor under ADR-0056 and ADR-0057: module concept
-  paths and thin facades, a hard public-API cut with no compatibility shims,
-  one-pass configuration compilation, and capability features for optional
-  transports. This entry will be expanded when the public paths and features
-  land.
+- Add capability features for optional transports (ADR-0057). `marmo-transport`
+  gains additive `tls`, `ws`, `http2`, `quic` (implies `tls`), `http3`
+  (implies `quic`), and `full` features and defaults to `full`; optional
+  upstream dependencies (`rustls`, `tokio-rustls`, `ws-net`, `h2`, `h3`,
+  `quinn`, and related crates) are gated behind them. `marmo` exposes the same
+  transport features plus `dns` and `full`, defaults to
+  `["tls", "ws", "http2", "quic", "http3"]`, and forwards transport features
+  to `marmo-transport`. `config::compile::capability` is the single
+  path-aware validation gate for disabled capabilities while the configuration
+  model stays always compiled; minimal builds reject TLS, WebSocket, HTTP/2,
+  HTTP/3, QUIC, and DNS configuration with errors naming the missing feature.
+  CI now runs default, minimal, and all-feature tests on all platforms,
+  single-feature compile checks and minimal clippy/docs on Linux, and minimal
+  MSRV tests. Examples and integration tests that require a capability declare
+  `required-features`.
+
+- Start the structural refactor under ADR-0056: module concept paths and thin
+  facades, a hard public-API cut with no compatibility shims, and one-pass
+  configuration compilation.
 
 - Add XHTTP packet-up POST migration (ADR-0055, P3-19): a packet-up session
   keeps its download GET on the original connection and moves POSTs to a

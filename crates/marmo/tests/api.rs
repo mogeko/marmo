@@ -5,14 +5,16 @@
 //! rejects the same invalid documents as `Config::from_json`.
 
 use marmo::{
-    config::{
-        ClientAuth, Config, CongestionControl, Hysteria2Auth, Hysteria2Congestion, Hysteria2User,
-        Inbound, InboundTls, Limits, Mux, MuxMode, MuxUdp, Outbound, Route, SecretString, TuicUser,
-    },
+    config::{Config, Inbound, Limits, Mux, MuxMode, MuxUdp, Outbound, Route},
     net::Endpoint,
     protocol::Uuid,
     routing::Router,
 };
+
+#[cfg(feature = "quic")]
+use marmo::config::{ClientAuth, CongestionControl, InboundTls, SecretString, TuicUser};
+#[cfg(feature = "http3")]
+use marmo::config::{Hysteria2Auth, Hysteria2Congestion, Hysteria2User};
 
 #[test]
 fn builds_a_config_programmatically() {
@@ -44,6 +46,7 @@ fn builds_a_config_programmatically() {
     Router::compile(&config).expect("router");
 }
 
+#[cfg(feature = "quic")]
 #[test]
 fn builder_accepts_tuic_multi_user() {
     let config = Config::builder()
@@ -88,6 +91,7 @@ fn builder_accepts_tuic_multi_user() {
     assert_eq!(users.len(), 2);
 }
 
+#[cfg(feature = "http3")]
 #[test]
 fn builder_accepts_hysteria2_multi_user() {
     let config = Config::builder()

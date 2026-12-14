@@ -8,16 +8,21 @@ use marmo_net::Endpoint;
 
 use crate::runtime::{Context, Deadline};
 
+#[cfg(feature = "http2")]
 pub(crate) mod h2;
+#[cfg(feature = "http3")]
 pub(crate) mod h3;
 pub(crate) mod http;
+#[cfg(feature = "http3")]
 pub(crate) mod hysteria2;
 pub(crate) mod mux;
 pub(crate) mod shadowsocks;
 pub(crate) mod shadowsocks_udp;
 pub(crate) mod sniff;
 pub(crate) mod socks5;
+#[cfg(feature = "tls")]
 pub(crate) mod trojan;
+#[cfg(feature = "quic")]
 pub(crate) mod tuic;
 pub(crate) mod vless;
 pub(crate) mod vmess;

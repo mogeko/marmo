@@ -5,12 +5,18 @@
 //! upstream crates; this crate owns the relay and the adapter boundaries.
 #![deny(unsafe_code)]
 
+#[cfg(feature = "http2")]
 pub mod grpc;
+#[cfg(feature = "http2")]
 pub mod h2;
+#[cfg(feature = "http3")]
 pub mod h3;
+#[cfg(feature = "quic")]
 pub mod quic;
 pub mod relay;
 pub mod stream;
+#[cfg(feature = "tls")]
 pub mod tls;
+#[cfg(feature = "ws")]
 pub mod ws;
 pub mod xhttp;

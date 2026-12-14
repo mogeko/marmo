@@ -1,13 +1,13 @@
 # Rust workspace
 
-Four crates, one dependency direction, no optional transport backends.
+Four crates, one dependency direction, additive capability features only.
 
 | Crate | Purpose | Published |
 | --- | --- | --- |
 | `marmo` | `Instance`, config, routing, inbounds, outbounds, metrics, public API | yes |
 | `marmo-proto` | HTTP/1, SOCKS5, SS2022, Trojan, VLESS, VMess, Mux.Cool codecs; no I/O, no tokio | yes |
 | `marmo-net` | `Endpoint`, CIDR, `Network`; no protocols | yes |
-| `marmo-transport` | stream traits, `Layer` adapters (TLS/WS/H2), relay | yes |
+| `marmo-transport` | stream traits, capability-gated TLS/WS/H2/gRPC/H3/QUIC/XHTTP adapters, relay | yes |
 
 Dependency direction: `marmo` → all; `marmo-proto` → `marmo-net` (address
 parsing only); `marmo-net` → nothing. `marmo-transport` depends only on
@@ -43,10 +43,13 @@ tag runs the `Release` workflow.
 - `marmo-proto` and `marmo` are `#![forbid(unsafe_code)]`. `marmo-transport`
   denies unsafe by default; any block needs a written justification and a
   safety comment.
-- No feature flag selects a backend or a transport implementation. The `dns`
-  feature is a capability gate for the optional DNS subsystem (ADR-0030); it is
-  off by default, and the default workspace suite runs without it. Other
-  features are limited to test/bench support.
+- Capability features are additive gates (ADR-0057): `tls`, `ws`, `http2`,
+  `quic` (implies `tls`), `http3` (implies `quic`), and `full`; `marmo` also
+  has opt-in `dns` (included in `full`). `marmo-transport` defaults to `full`;
+  `marmo` defaults to `["tls", "ws", "http2", "quic", "http3"]`. No feature
+  selects a backend or a transport implementation, and disabled capabilities
+  are rejected at validation with a path-aware error naming the feature. No
+  other feature flags exist beyond test/bench support.
 - Errors are `thiserror` enums, `#[non_exhaustive]`; `anyhow` stays in examples
   and tests. Config is schema version 3; TLS credentials are inline PEM
   (ADR-0023).

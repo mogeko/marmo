@@ -6,7 +6,9 @@ use std::pin::Pin;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite};
 
+#[cfg(feature = "tls")]
 use crate::tls::TlsError;
+#[cfg(feature = "ws")]
 use crate::ws::WsError;
 
 /// Duplex, ordered bytes with half-close support.
@@ -69,9 +71,11 @@ pub enum LayerError {
     #[error("transport layer does not support this direction")]
     Unsupported,
     /// TLS setup or the handshake failed.
+    #[cfg(feature = "tls")]
     #[error(transparent)]
     Tls(#[from] TlsError),
     /// WebSocket setup or the handshake failed.
+    #[cfg(feature = "ws")]
     #[error(transparent)]
     Ws(#[from] WsError),
 }

@@ -9,10 +9,15 @@ use marmo_proto::vless::{
     COMMAND_MUX, COMMAND_TCP, COMMAND_UDP, REQUEST_HEADER_MAX, RequestProgress, is_mux_target,
     request_progress,
 };
+#[cfg(feature = "http2")]
 use marmo_transport::h2::H2ServerOptions;
+#[cfg(feature = "http3")]
 use marmo_transport::h3::H3ServerOptions;
+#[cfg(feature = "http3")]
 use marmo_transport::quic::QuicConnection;
-use marmo_transport::stream::{AcceptedStream, BoxFuture, BoxStream, Layer};
+#[cfg(any(feature = "http2", feature = "http3"))]
+use marmo_transport::stream::BoxFuture;
+use marmo_transport::stream::{AcceptedStream, BoxStream, Layer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, WriteHalf};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, mpsc};
@@ -47,6 +52,7 @@ pub(crate) async fn handle(
 }
 
 /// Handles one stream accepted from a VLESS HTTP/2 or HTTP/3 connection.
+#[cfg(any(feature = "http2", feature = "http3"))]
 pub(crate) async fn handle_stream(stream: BoxStream, env: InboundEnv, uuid: Arc<Uuid>) {
     let prepared = tokio::select! {
         _ = env.token.cancelled() => return,
@@ -59,6 +65,7 @@ pub(crate) async fn handle_stream(stream: BoxStream, env: InboundEnv, uuid: Arc<
 }
 
 /// Serves every stream on one VLESS HTTP/2 connection.
+#[cfg(feature = "http2")]
 pub(crate) async fn serve_h2(
     client: TcpStream, env: InboundEnv, uuid: Arc<Uuid>, layers: Arc<[Arc<dyn Layer>]>,
     options: H2ServerOptions,
@@ -82,6 +89,7 @@ pub(crate) async fn serve_h2(
 }
 
 /// Serves every XHTTP stream on one VLESS HTTP/3 connection.
+#[cfg(feature = "http3")]
 pub(crate) async fn serve_h3(
     connection: QuicConnection, env: InboundEnv, uuid: Arc<Uuid>, options: H3ServerOptions,
 ) {

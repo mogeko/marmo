@@ -58,6 +58,7 @@ impl Drop for BackgroundTasks {
 
 pub(crate) enum BoundListener {
     Tcp(TcpListener),
+    #[cfg(feature = "quic")]
     Quic(marmo_transport::quic::QuicServerEndpoint),
 }
 
@@ -79,6 +80,7 @@ impl BoundInstance {
                 tag: inbound.tag.as_ref(),
                 network: match inbound.listener {
                     BoundListener::Tcp(_) => Network::Tcp,
+                    #[cfg(feature = "quic")]
                     BoundListener::Quic(_) => Network::Udp,
                 },
                 addr: inbound.local_addr,

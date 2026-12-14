@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(feature = "tls")]
 use marmo_proto::trojan::PasswordHash;
 use marmo_proto::vmess::{CmdKey, Security as VmessCipher};
 use tokio::runtime::Handle;
@@ -12,7 +13,9 @@ use crate::config::{Config, Inbound, MasqueradeKind, Outbound as ConfigOutbound,
 #[cfg(feature = "dns")]
 use crate::dns::DnsRuntime;
 use crate::inbound::Policy;
+#[cfg(feature = "http3")]
 use crate::inbound::hysteria2::Hysteria2AuthState;
+#[cfg(feature = "quic")]
 use crate::inbound::tuic::TuicCredentials;
 use crate::metrics::{Metrics, MetricsSink};
 use crate::provider::masquerade::{
@@ -23,11 +26,16 @@ use crate::provider::ruleset::{DomainSet, IpSet, RuleSets};
 use crate::routing::Router;
 use crate::runtime::Supervisor;
 
+#[cfg(feature = "http3")]
 use super::bind::masquerade_mode;
+#[cfg(feature = "http3")]
+use super::wiring::hysteria2_congestion;
+#[cfg(feature = "quic")]
+use super::wiring::quic_congestion;
 use super::wiring::{
     InboundConfig, InboundSpec, InboundTlsConfig, OutboundConfig, OutboundSpec, client_transport,
-    hysteria2_congestion, outbound_tls_config, quic_congestion, server_transport,
-    shadowsocks_credentials, transport_default_alpn,
+    outbound_tls_config, server_transport, shadowsocks_credentials, transport_default_alpn,
+    transport_required_alpn,
 };
 use super::{BuildError, Instance, InstanceBuilder};
 
@@ -238,6 +246,8 @@ impl InstanceBuilder {
 fn compile_inbounds(
     config: &Config, providers: &HashMap<Arc<str>, Arc<MasqueradeRuntime>>,
 ) -> Result<Vec<InboundSpec>, BuildError> {
+    #[cfg(not(feature = "http3"))]
+    let _ = providers;
     let mut inbounds = Vec::with_capacity(config.inner.inbounds.len());
     for inbound in &config.inner.inbounds {
         let tag = inbound.tag();
@@ -255,6 +265,7 @@ fn compile_inbounds(
                         })?;
                 InboundConfig::Shadowsocks { method, key }
             }
+            #[cfg(feature = "tls")]
             Inbound::Trojan {
                 password,
                 tls,
@@ -265,6 +276,11 @@ fn compile_inbounds(
                 tls: InboundTlsConfig::new(tls),
                 fallback: fallback.clone(),
             },
+            #[cfg(not(feature = "tls"))]
+            Inbound::Trojan { .. } => {
+                return Err(capability_inbound(tag, "TLS", "tls"));
+            }
+            #[cfg(feature = "quic")]
             Inbound::Tuic {
                 users,
                 tls,
@@ -287,6 +303,11 @@ fn compile_inbounds(
                     auth_timeout: Duration::from_secs(u64::from(*auth_timeout_s)),
                 }
             }
+            #[cfg(not(feature = "quic"))]
+            Inbound::Tuic { .. } => {
+                return Err(capability_inbound(tag, "QUIC", "quic"));
+            }
+            #[cfg(feature = "http3")]
             Inbound::Hysteria2 {
                 auth,
                 tls,
@@ -310,29 +331,47 @@ fn compile_inbounds(
                     obfs: obfs.clone(),
                 }
             }
+            #[cfg(not(feature = "http3"))]
+            Inbound::Hysteria2 { .. } => {
+                return Err(capability_inbound(tag, "HTTP/3", "http3"));
+            }
             Inbound::Vless {
                 uuid,
                 tls,
                 transport,
                 ..
             } => {
+                #[cfg_attr(
+                    not(any(feature = "ws", feature = "http2", feature = "http3")),
+                    allow(unused_mut)
+                )]
                 let mut tls = InboundTlsConfig::new(tls);
-                let (ws, h2, h3) = server_transport(transport.as_ref(), &tls.alpn, tag)?;
+                let server = server_transport(transport.as_ref(), &tls.alpn, tag)?;
+                #[cfg(not(any(feature = "ws", feature = "http2", feature = "http3")))]
+                let _ = &server;
                 if tls.alpn.is_empty() {
-                    if h3.is_some() {
+                    #[cfg(feature = "http3")]
+                    if server.h3.is_some() {
                         tls.alpn.push("h3".into());
-                    } else if h2.is_some() {
+                    }
+                    #[cfg(feature = "http2")]
+                    if server.h2.is_some() {
                         tls.alpn.push("h2".into());
-                    } else if ws.is_some() {
+                    }
+                    #[cfg(feature = "ws")]
+                    if server.ws.is_some() {
                         tls.alpn.push("http/1.1".into());
                     }
                 }
                 InboundConfig::Vless {
                     uuid: Arc::new(uuid.clone()),
                     tls,
-                    ws,
-                    h2,
-                    h3,
+                    #[cfg(feature = "ws")]
+                    ws: server.ws,
+                    #[cfg(feature = "http2")]
+                    h2: server.h2,
+                    #[cfg(feature = "http3")]
+                    h3: server.h3,
                 }
             }
             Inbound::Vmess {
@@ -341,24 +380,52 @@ fn compile_inbounds(
                 transport,
                 ..
             } => {
+                #[cfg_attr(
+                    not(any(feature = "ws", feature = "http2", feature = "http3")),
+                    allow(unused_mut)
+                )]
                 let mut tls = tls.as_ref().map(InboundTlsConfig::new);
                 let alpn = tls
                     .as_ref()
                     .map(|tls| tls.alpn.as_slice())
                     .unwrap_or_default();
-                let (ws, h2, h3) = server_transport(transport.as_ref(), alpn, tag)?;
+                let server = server_transport(transport.as_ref(), alpn, tag)?;
+                #[cfg(not(any(feature = "ws", feature = "http2", feature = "http3")))]
+                let _ = &server;
                 if let Some(tls) = tls.as_mut()
                     && tls.alpn.is_empty()
                 {
-                    if h3.is_some() {
+                    #[cfg(feature = "http3")]
+                    if server.h3.is_some() {
                         tls.alpn.push("h3".into());
-                    } else if h2.is_some() {
+                    }
+                    #[cfg(feature = "http2")]
+                    if server.h2.is_some() {
                         tls.alpn.push("h2".into());
-                    } else if ws.is_some() {
+                    }
+                    #[cfg(feature = "ws")]
+                    if server.ws.is_some() {
                         tls.alpn.push("http/1.1".into());
                     }
                 }
-                if (ws.is_some() || h2.is_some() || h3.is_some()) && tls.is_none() {
+                #[cfg_attr(
+                    not(any(feature = "ws", feature = "http2", feature = "http3")),
+                    allow(unused_mut)
+                )]
+                let mut has_transport = false;
+                #[cfg(feature = "http3")]
+                {
+                    has_transport |= server.h3.is_some();
+                }
+                #[cfg(feature = "http2")]
+                {
+                    has_transport |= server.h2.is_some();
+                }
+                #[cfg(feature = "ws")]
+                {
+                    has_transport |= server.ws.is_some();
+                }
+                if has_transport && tls.is_none() {
                     return Err(BuildError::InboundOption {
                         tag: tag.to_owned(),
                         reason: "tls is required for vmess ws/h2/grpc/xhttp".into(),
@@ -367,9 +434,12 @@ fn compile_inbounds(
                 InboundConfig::Vmess {
                     cmd_key: Arc::new(CmdKey::derive(uuid)),
                     tls,
-                    ws,
-                    h2,
-                    h3,
+                    #[cfg(feature = "ws")]
+                    ws: server.ws,
+                    #[cfg(feature = "http2")]
+                    h2: server.h2,
+                    #[cfg(feature = "http3")]
+                    h3: server.h3,
                 }
             }
         };
@@ -388,6 +458,22 @@ fn compile_inbounds(
     }
 
     Ok(inbounds)
+}
+
+#[cfg(not(all(feature = "tls", feature = "quic", feature = "http3")))]
+fn capability_inbound(tag: &str, capability: &str, feature: &str) -> BuildError {
+    BuildError::InboundOption {
+        tag: tag.to_owned(),
+        reason: format!("{capability} support is not compiled in; enable the `{feature}` feature"),
+    }
+}
+
+#[cfg(not(all(feature = "tls", feature = "quic", feature = "http3")))]
+fn capability_outbound(tag: &str, capability: &str, feature: &str) -> BuildError {
+    BuildError::OutboundOption {
+        tag: tag.to_owned(),
+        reason: format!("{capability} support is not compiled in; enable the `{feature}` feature"),
+    }
 }
 
 fn compile_outbounds(config: &Config) -> Result<Vec<OutboundSpec>, BuildError> {
@@ -417,6 +503,7 @@ fn compile_outbounds(config: &Config) -> Result<Vec<OutboundSpec>, BuildError> {
                     key,
                 }
             }
+            #[cfg(feature = "tls")]
             ConfigOutbound::Trojan {
                 server,
                 password,
@@ -427,6 +514,11 @@ fn compile_outbounds(config: &Config) -> Result<Vec<OutboundSpec>, BuildError> {
                 password: Arc::new(PasswordHash::derive(password.expose())),
                 tls: outbound_tls_config(tls, server, tag, None, None)?,
             },
+            #[cfg(not(feature = "tls"))]
+            ConfigOutbound::Trojan { .. } => {
+                return Err(capability_outbound(tag, "TLS", "tls"));
+            }
+            #[cfg(feature = "quic")]
             ConfigOutbound::Tuic {
                 server,
                 uuid,
@@ -448,6 +540,11 @@ fn compile_outbounds(config: &Config) -> Result<Vec<OutboundSpec>, BuildError> {
                     .then(|| Duration::from_secs(u64::from(*heartbeat_s))),
                 mux: *mux,
             },
+            #[cfg(not(feature = "quic"))]
+            ConfigOutbound::Tuic { .. } => {
+                return Err(capability_outbound(tag, "QUIC", "quic"));
+            }
+            #[cfg(feature = "http3")]
             ConfigOutbound::Hysteria2 {
                 server,
                 password,
@@ -466,6 +563,10 @@ fn compile_outbounds(config: &Config) -> Result<Vec<OutboundSpec>, BuildError> {
                 mux: *mux,
                 obfs: obfs.clone(),
             },
+            #[cfg(not(feature = "http3"))]
+            ConfigOutbound::Hysteria2 { .. } => {
+                return Err(capability_outbound(tag, "HTTP/3", "http3"));
+            }
             ConfigOutbound::Vless {
                 server,
                 uuid,
@@ -475,18 +576,8 @@ fn compile_outbounds(config: &Config) -> Result<Vec<OutboundSpec>, BuildError> {
                 ..
             } => {
                 let client = client_transport(transport.as_ref(), tls.as_ref(), server, tag)?;
-                let default_alpn = transport_default_alpn(
-                    client.ws.as_ref(),
-                    client.h2.as_ref(),
-                    client.h3.as_ref(),
-                );
-                let required_alpn = if client.h3.is_some() {
-                    Some("h3")
-                } else if client.h2.is_some() {
-                    Some("h2")
-                } else {
-                    None
-                };
+                let default_alpn = transport_default_alpn(&client);
+                let required_alpn = transport_required_alpn(&client);
                 let tls = tls
                     .as_ref()
                     .map(|tls| outbound_tls_config(tls, server, tag, default_alpn, required_alpn))
@@ -496,11 +587,17 @@ fn compile_outbounds(config: &Config) -> Result<Vec<OutboundSpec>, BuildError> {
                     uuid: Arc::new(uuid.clone()),
                     tls,
                     mux: *mux,
+                    #[cfg(feature = "ws")]
                     ws: client.ws,
+                    #[cfg(feature = "http2")]
                     h2: client.h2,
+                    #[cfg(feature = "http3")]
                     h3: client.h3,
+                    #[cfg(feature = "http2")]
                     h2_pool: client.h2_pool,
+                    #[cfg(feature = "http3")]
                     h3_pool: client.h3_pool,
+                    #[cfg(feature = "http3")]
                     h3_keep_alive: client.h3_keep_alive,
                 }
             }
@@ -514,18 +611,8 @@ fn compile_outbounds(config: &Config) -> Result<Vec<OutboundSpec>, BuildError> {
                 ..
             } => {
                 let client = client_transport(transport.as_ref(), tls.as_ref(), server, tag)?;
-                let default_alpn = transport_default_alpn(
-                    client.ws.as_ref(),
-                    client.h2.as_ref(),
-                    client.h3.as_ref(),
-                );
-                let required_alpn = if client.h3.is_some() {
-                    Some("h3")
-                } else if client.h2.is_some() {
-                    Some("h2")
-                } else {
-                    None
-                };
+                let default_alpn = transport_default_alpn(&client);
+                let required_alpn = transport_required_alpn(&client);
                 let tls = tls
                     .as_ref()
                     .map(|tls| outbound_tls_config(tls, server, tag, default_alpn, required_alpn))
@@ -540,11 +627,17 @@ fn compile_outbounds(config: &Config) -> Result<Vec<OutboundSpec>, BuildError> {
                     security,
                     mux: *mux,
                     tls,
+                    #[cfg(feature = "ws")]
                     ws: client.ws,
+                    #[cfg(feature = "http2")]
                     h2: client.h2,
+                    #[cfg(feature = "http3")]
                     h3: client.h3,
+                    #[cfg(feature = "http2")]
                     h2_pool: client.h2_pool,
+                    #[cfg(feature = "http3")]
                     h3_pool: client.h3_pool,
+                    #[cfg(feature = "http3")]
                     h3_keep_alive: client.h3_keep_alive,
                 }
             }

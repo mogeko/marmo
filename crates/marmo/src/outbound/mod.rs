@@ -9,20 +9,27 @@ use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(feature = "http2")]
 use crate::outbound::h2::H2Pool;
+#[cfg(feature = "http3")]
 use crate::outbound::h3::H3Transport;
 use crate::runtime::Dialer;
 use crate::session::{BoxDatagram, Connected};
 
 pub(crate) mod datagram;
 pub(crate) mod direct;
+#[cfg(feature = "http2")]
 pub(crate) mod h2;
+#[cfg(feature = "http3")]
 pub(crate) mod h3;
 pub(crate) mod http_connect;
+#[cfg(feature = "http3")]
 pub(crate) mod hysteria2;
 pub(crate) mod selector;
 pub(crate) mod shadowsocks;
+#[cfg(feature = "tls")]
 pub(crate) mod trojan;
+#[cfg(feature = "quic")]
 pub(crate) mod tuic;
 pub(crate) mod vless;
 pub(crate) mod vmess;
@@ -32,7 +39,9 @@ pub(crate) struct DialRequest<'a> {
     pub(crate) dialer: &'a Dialer,
     pub(crate) server: &'a Endpoint,
     pub(crate) layers: &'a [Arc<dyn Layer>],
+    #[cfg(feature = "http2")]
     pub(crate) h2_pool: Option<&'a Arc<H2Pool>>,
+    #[cfg(feature = "http3")]
     pub(crate) h3_runtime: Option<&'a Arc<H3Transport>>,
 }
 

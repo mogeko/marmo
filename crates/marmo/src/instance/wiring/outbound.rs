@@ -1,27 +1,40 @@
 //! Config-to-runtime outbound wiring and compiled outbound state.
 
 use std::sync::{Arc, OnceLock};
+#[cfg(feature = "quic")]
 use std::time::Duration;
 
 use marmo_net::Endpoint;
 use marmo_proto::id::Uuid;
 use marmo_proto::shadowsocks::{Key, Method};
+#[cfg(feature = "tls")]
 use marmo_proto::trojan::PasswordHash;
 use marmo_proto::vmess::{CmdKey, Security as VmessCipher};
+#[cfg(feature = "http2")]
 use marmo_transport::h2::H2ClientOptions;
+#[cfg(feature = "http3")]
 use marmo_transport::h3::H3ClientOptions;
+#[cfg(feature = "quic")]
 use marmo_transport::quic::QuicCongestion;
 use marmo_transport::stream::Layer;
+#[cfg(feature = "ws")]
 use marmo_transport::ws::{WsClient, WsClientOptions};
 
 use super::super::error::BindError;
-use crate::config::{Bandwidth, HealthCheck, Mux, SecretString, Strategy, UdpRelayMode};
+#[cfg(feature = "http3")]
+use crate::config::Bandwidth;
+use crate::config::{HealthCheck, Mux, Strategy};
+#[cfg(feature = "quic")]
+use crate::config::{SecretString, UdpRelayMode};
+#[cfg(any(feature = "http2", feature = "http3"))]
 use crate::connection::pool::SessionPoolConfig;
 use crate::metrics::Metrics;
 use crate::outbound::{self, Outbound, http_connect};
 use crate::runtime::Dialer;
 
-use super::tls::{OutboundTlsConfig, build_tls_client};
+use super::tls::OutboundTlsConfig;
+#[cfg(feature = "tls")]
+use super::tls::build_tls_client;
 pub(crate) struct OutboundSpec {
     pub(crate) tag: Arc<str>,
     pub(crate) config: OutboundConfig,
@@ -37,11 +50,13 @@ pub(crate) enum OutboundConfig {
         method: Method,
         key: Arc<Key>,
     },
+    #[cfg(feature = "tls")]
     Trojan {
         server: Endpoint,
         password: Arc<PasswordHash>,
         tls: OutboundTlsConfig,
     },
+    #[cfg(feature = "quic")]
     Tuic {
         server: Endpoint,
         uuid: Arc<Uuid>,
@@ -52,6 +67,7 @@ pub(crate) enum OutboundConfig {
         heartbeat: Option<Duration>,
         mux: Mux,
     },
+    #[cfg(feature = "http3")]
     Hysteria2 {
         server: Endpoint,
         password: Arc<SecretString>,
@@ -66,11 +82,17 @@ pub(crate) enum OutboundConfig {
         uuid: Arc<Uuid>,
         tls: Option<OutboundTlsConfig>,
         mux: Mux,
+        #[cfg(feature = "ws")]
         ws: Option<WsClientOptions>,
+        #[cfg(feature = "http2")]
         h2: Option<H2ClientOptions>,
+        #[cfg(feature = "http3")]
         h3: Option<H3ClientOptions>,
+        #[cfg(feature = "http2")]
         h2_pool: SessionPoolConfig,
+        #[cfg(feature = "http3")]
         h3_pool: SessionPoolConfig,
+        #[cfg(feature = "http3")]
         h3_keep_alive: Option<Duration>,
     },
     Vmess {
@@ -79,11 +101,17 @@ pub(crate) enum OutboundConfig {
         security: VmessCipher,
         mux: Mux,
         tls: Option<OutboundTlsConfig>,
+        #[cfg(feature = "ws")]
         ws: Option<WsClientOptions>,
+        #[cfg(feature = "http2")]
         h2: Option<H2ClientOptions>,
+        #[cfg(feature = "http3")]
         h3: Option<H3ClientOptions>,
+        #[cfg(feature = "http2")]
         h2_pool: SessionPoolConfig,
+        #[cfg(feature = "http3")]
         h3_pool: SessionPoolConfig,
+        #[cfg(feature = "http3")]
         h3_keep_alive: Option<Duration>,
     },
     Selector {
@@ -91,6 +119,45 @@ pub(crate) enum OutboundConfig {
         strategy: Strategy,
         health_check: Option<HealthCheck>,
     },
+}
+
+struct VlessLayers {
+    layers: Vec<Arc<dyn Layer>>,
+    h3_tls: Option<Arc<OutboundTlsConfig>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn vless_layers(
+    tls: Option<OutboundTlsConfig>, #[cfg(feature = "ws")] ws: Option<WsClientOptions>,
+    #[cfg(feature = "http2")] _h2: Option<&H2ClientOptions>,
+    #[cfg(feature = "http3")] h3: Option<&H3ClientOptions>, tag: &str, metrics: &Arc<Metrics>,
+) -> Result<VlessLayers, BindError> {
+    #[cfg(feature = "http3")]
+    let use_h3 = h3.is_some();
+    #[cfg(not(feature = "http3"))]
+    let use_h3 = false;
+    if use_h3 {
+        return Ok(VlessLayers {
+            layers: Vec::new(),
+            h3_tls: tls.map(Arc::new),
+        });
+    }
+    #[cfg_attr(not(any(feature = "tls", feature = "ws")), allow(unused_mut))]
+    let mut layers: Vec<Arc<dyn Layer>> = Vec::new();
+    #[cfg(feature = "tls")]
+    if let Some(tls) = tls.as_ref() {
+        layers.push(build_tls_client(tls, tag, metrics)?);
+    }
+    #[cfg(not(feature = "tls"))]
+    let _ = (&tls, tag, metrics);
+    #[cfg(feature = "ws")]
+    if let Some(options) = ws {
+        layers.push(Arc::new(WsClient::new(options)));
+    }
+    Ok(VlessLayers {
+        layers,
+        h3_tls: None,
+    })
 }
 
 impl OutboundSpec {
@@ -101,6 +168,13 @@ impl OutboundSpec {
     pub(crate) fn build_node(
         self, metrics: &Arc<Metrics>, dialer: &Dialer,
     ) -> Result<Arc<dyn Outbound>, BindError> {
+        #[cfg(not(any(
+            feature = "tls",
+            feature = "http2",
+            feature = "http3",
+            feature = "quic"
+        )))]
+        let _ = metrics;
         let Self { tag, config } = self;
         Ok(match config {
             OutboundConfig::Direct => {
@@ -120,6 +194,7 @@ impl OutboundSpec {
                 key,
                 dialer: dialer.clone(),
             }),
+            #[cfg(feature = "tls")]
             OutboundConfig::Trojan {
                 server,
                 password,
@@ -130,6 +205,7 @@ impl OutboundSpec {
                 tls: build_tls_client(&tls, &tag, metrics)?,
                 dialer: dialer.clone(),
             }),
+            #[cfg(feature = "quic")]
             OutboundConfig::Tuic {
                 server,
                 uuid,
@@ -152,6 +228,7 @@ impl OutboundSpec {
                 metrics: Arc::clone(metrics),
                 pool: OnceLock::new(),
             }),
+            #[cfg(feature = "http3")]
             OutboundConfig::Hysteria2 {
                 server,
                 password,
@@ -177,39 +254,55 @@ impl OutboundSpec {
                 uuid,
                 tls,
                 mux,
+                #[cfg(feature = "ws")]
                 ws,
+                #[cfg(feature = "http2")]
                 h2,
+                #[cfg(feature = "http3")]
                 h3,
+                #[cfg(feature = "http2")]
                 h2_pool,
+                #[cfg(feature = "http3")]
                 h3_pool,
+                #[cfg(feature = "http3")]
                 h3_keep_alive,
             } => {
-                let (layers, h3_tls) = if h3.is_some() {
-                    (Vec::new(), tls.map(Arc::new))
-                } else {
-                    let mut layers: Vec<Arc<dyn Layer>> = Vec::new();
-                    if let Some(tls) = tls.as_ref() {
-                        layers.push(build_tls_client(tls, &tag, metrics)?);
-                    }
-                    if let Some(options) = ws {
-                        layers.push(Arc::new(WsClient::new(options)));
-                    }
-                    (layers, None)
-                };
+                let VlessLayers { layers, h3_tls } = vless_layers(
+                    tls,
+                    #[cfg(feature = "ws")]
+                    ws,
+                    #[cfg(feature = "http2")]
+                    h2.as_ref(),
+                    #[cfg(feature = "http3")]
+                    h3.as_ref(),
+                    &tag,
+                    metrics,
+                )?;
+                #[cfg(not(feature = "http3"))]
+                let _ = &h3_tls;
                 Arc::new(outbound::vless::VlessOutbound {
                     server,
                     uuid,
                     mux,
                     layers,
+                    #[cfg(feature = "http2")]
                     h2,
+                    #[cfg(feature = "http3")]
                     h3,
+                    #[cfg(feature = "http3")]
                     h3_tls,
-                    h3_runtime: OnceLock::new(),
+                    #[cfg(feature = "http2")]
                     h2_pool: OnceLock::new(),
+                    #[cfg(feature = "http3")]
+                    h3_runtime: OnceLock::new(),
                     pool: OnceLock::new(),
+                    #[cfg(feature = "http2")]
                     h2_pool_config: h2_pool,
+                    #[cfg(feature = "http3")]
                     h3_pool_config: h3_pool,
+                    #[cfg(feature = "http3")]
                     h3_keep_alive,
+                    #[cfg(any(feature = "http2", feature = "http3"))]
                     metrics: Arc::clone(metrics),
                     dialer: dialer.clone(),
                 })
@@ -220,40 +313,56 @@ impl OutboundSpec {
                 security,
                 mux,
                 tls,
+                #[cfg(feature = "ws")]
                 ws,
+                #[cfg(feature = "http2")]
                 h2,
+                #[cfg(feature = "http3")]
                 h3,
+                #[cfg(feature = "http2")]
                 h2_pool,
+                #[cfg(feature = "http3")]
                 h3_pool,
+                #[cfg(feature = "http3")]
                 h3_keep_alive,
             } => {
-                let (layers, h3_tls) = if h3.is_some() {
-                    (Vec::new(), tls.map(Arc::new))
-                } else {
-                    let mut layers: Vec<Arc<dyn Layer>> = Vec::new();
-                    if let Some(tls) = tls.as_ref() {
-                        layers.push(build_tls_client(tls, &tag, metrics)?);
-                    }
-                    if let Some(options) = ws {
-                        layers.push(Arc::new(WsClient::new(options)));
-                    }
-                    (layers, None)
-                };
+                let VlessLayers { layers, h3_tls } = vless_layers(
+                    tls,
+                    #[cfg(feature = "ws")]
+                    ws,
+                    #[cfg(feature = "http2")]
+                    h2.as_ref(),
+                    #[cfg(feature = "http3")]
+                    h3.as_ref(),
+                    &tag,
+                    metrics,
+                )?;
+                #[cfg(not(feature = "http3"))]
+                let _ = &h3_tls;
                 Arc::new(outbound::vmess::VmessOutbound {
                     server,
                     cmd_key,
                     security,
                     mux,
                     layers,
+                    #[cfg(feature = "http2")]
                     h2,
+                    #[cfg(feature = "http3")]
                     h3,
+                    #[cfg(feature = "http3")]
                     h3_tls,
-                    h3_runtime: OnceLock::new(),
+                    #[cfg(feature = "http2")]
                     h2_pool: OnceLock::new(),
+                    #[cfg(feature = "http3")]
+                    h3_runtime: OnceLock::new(),
                     pool: OnceLock::new(),
+                    #[cfg(feature = "http2")]
                     h2_pool_config: h2_pool,
+                    #[cfg(feature = "http3")]
                     h3_pool_config: h3_pool,
+                    #[cfg(feature = "http3")]
                     h3_keep_alive,
+                    #[cfg(any(feature = "http2", feature = "http3"))]
                     metrics: Arc::clone(metrics),
                     dialer: dialer.clone(),
                 })

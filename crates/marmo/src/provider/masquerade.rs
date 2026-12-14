@@ -11,7 +11,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::{HeaderMap, HeaderValue, Method};
+#[cfg(any(feature = "http3", test))]
+use http::HeaderValue;
+use http::{HeaderMap, Method};
 use tokio::io::AsyncRead;
 
 /// Hard upper bound for one streamed masquerade body.
@@ -158,15 +160,23 @@ impl MasqueradeLimits {
     }
 }
 
+#[cfg(any(feature = "http3", test))]
 const MAX_REQUEST_PATH: usize = 8 * 1024;
+#[cfg(any(feature = "http3", test))]
 const MAX_REQUEST_HEADERS: usize = 32;
+#[cfg(any(feature = "http3", test))]
 const MAX_REQUEST_HEADER_NAME: usize = 64;
+#[cfg(any(feature = "http3", test))]
 const MAX_REQUEST_HEADER_VALUE: usize = 1024;
+#[cfg(any(feature = "http3", test))]
 const MAX_RESPONSE_HEADERS: usize = 16;
+#[cfg(any(feature = "http3", test))]
 const MAX_RESPONSE_HEADER_NAME: usize = 64;
+#[cfg(any(feature = "http3", test))]
 const MAX_RESPONSE_HEADER_VALUE: usize = 1024;
 
 /// A bounded runtime around one injected provider.
+#[cfg_attr(not(feature = "http3"), allow(dead_code))]
 pub(crate) struct MasqueradeRuntime {
     provider: Arc<dyn MasqueradeProvider>,
     limits: MasqueradeLimits,
@@ -185,6 +195,7 @@ impl MasqueradeRuntime {
         })
     }
 
+    #[cfg(feature = "http3")]
     pub(crate) fn h3_limits(&self, handshake_timeout: Duration) -> marmo_transport::h3::H3Limits {
         marmo_transport::h3::H3Limits {
             handshake_timeout,
@@ -194,6 +205,7 @@ impl MasqueradeRuntime {
         }
     }
 
+    #[cfg(feature = "http3")]
     pub(crate) async fn respond(
         &self, request: &http::Request<()>, peer: SocketAddr,
     ) -> marmo_transport::h3::H3Reply {
@@ -211,6 +223,7 @@ impl MasqueradeRuntime {
         self.render(response).unwrap_or_else(not_found)
     }
 
+    #[cfg(feature = "http3")]
     fn render(&self, response: MasqueradeResponse) -> Option<marmo_transport::h3::H3Reply> {
         if !(100..=599).contains(&response.status) || response.status == 233 {
             return None;
@@ -238,6 +251,7 @@ impl MasqueradeRuntime {
     }
 }
 
+#[cfg(feature = "http3")]
 pub(crate) fn not_found() -> marmo_transport::h3::H3Reply {
     marmo_transport::h3::H3Reply::empty(
         http::Response::builder()
@@ -247,6 +261,7 @@ pub(crate) fn not_found() -> marmo_transport::h3::H3Reply {
     )
 }
 
+#[cfg(any(feature = "http3", test))]
 fn request_from_http(request: &http::Request<()>, peer: SocketAddr) -> Option<MasqueradeRequest> {
     let path = request
         .uri()
@@ -274,6 +289,7 @@ fn request_from_http(request: &http::Request<()>, peer: SocketAddr) -> Option<Ma
     })
 }
 
+#[cfg(any(feature = "http3", test))]
 fn response_headers(headers: &HeaderMap) -> Option<HeaderMap> {
     let mut output = HeaderMap::new();
     for (name, value) in headers {
@@ -294,6 +310,7 @@ fn response_headers(headers: &HeaderMap) -> Option<HeaderMap> {
     Some(output)
 }
 
+#[cfg(any(feature = "http3", test))]
 fn is_hop_by_hop(name: &http::HeaderName) -> bool {
     name.as_str().starts_with("proxy-")
         || matches!(
@@ -302,6 +319,7 @@ fn is_hop_by_hop(name: &http::HeaderName) -> bool {
         )
 }
 
+#[cfg(any(feature = "http3", test))]
 fn is_request_header(name: &http::HeaderName) -> bool {
     !is_hop_by_hop(name)
         && !name.as_str().starts_with("hysteria-")

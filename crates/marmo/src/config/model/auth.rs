@@ -44,6 +44,7 @@ pub enum Obfs {
 }
 
 impl Obfs {
+    #[cfg(feature = "http3")]
     pub(crate) fn transport_options(&self) -> marmo_transport::quic::ObfsOptions<'_> {
         match self {
             Self::Salamander { password } => marmo_transport::quic::ObfsOptions::Salamander {

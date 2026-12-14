@@ -4,20 +4,29 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
 
-use marmo_transport::quic::QuicCongestion;
 use tokio::net::{TcpListener, UdpSocket};
 
+#[cfg(feature = "http3")]
 use crate::config::MasqueradeKind;
 use crate::metrics::Metrics;
 use crate::outbound::Outbound;
+#[cfg(feature = "http3")]
 use crate::provider::masquerade::MasqueradeRuntime;
 use crate::runtime::Dialer;
 
+#[cfg(feature = "http3")]
+use super::BuildError;
 use super::serve::{BoundInbound, BoundListener};
+#[cfg(feature = "http3")]
+use super::wiring::MasqueradeMode;
+#[cfg(feature = "quic")]
 use super::wiring::tls::QuicSettings;
-use super::wiring::{InboundKind, InboundSpec, MasqueradeMode, OutboundSpec};
-use super::{BindError, BoundInstance, BuildError, Instance};
+use super::wiring::{InboundKind, InboundSpec, OutboundSpec};
+use super::{BindError, BoundInstance, Instance};
+#[cfg(feature = "http3")]
+use marmo_transport::quic::QuicCongestion;
 
+#[cfg(feature = "http3")]
 pub(super) fn masquerade_mode(
     inbound: &str, configured: Option<&crate::config::Masquerade>,
     providers: &HashMap<Arc<str>, Arc<MasqueradeRuntime>>,
@@ -134,33 +143,48 @@ async fn bind_inbound(
         listen,
         sniffing,
     };
+    #[cfg(feature = "quic")]
     if is_quic(&kind) {
         return bind_quic(spec, kind, limits.max_connections).await;
     }
+    #[cfg(not(feature = "quic"))]
+    let _ = limits;
     bind_tcp_pair(spec, kind).await
 }
 
+#[cfg(feature = "quic")]
 fn is_quic(kind: &InboundKind) -> bool {
-    matches!(
-        kind,
-        InboundKind::Tuic { .. }
-            | InboundKind::Hysteria2 { .. }
-            | InboundKind::Vless { h3: Some(_), .. }
-            | InboundKind::Vmess {
-                h3: Some(_),
-                tls: Some(_),
-                ..
-            }
-    )
+    let mut quic = false;
+    #[cfg(feature = "quic")]
+    {
+        quic |= matches!(kind, InboundKind::Tuic { .. });
+    }
+    #[cfg(feature = "http3")]
+    {
+        quic |= matches!(
+            kind,
+            InboundKind::Hysteria2 { .. }
+                | InboundKind::Vless { h3: Some(_), .. }
+                | InboundKind::Vmess {
+                    h3: Some(_),
+                    tls: Some(_),
+                    ..
+                }
+        );
+    }
+    quic
 }
 
+#[cfg(feature = "quic")]
 async fn bind_quic(
     spec: BindSpec, kind: InboundKind, max_connections: u32,
 ) -> Result<BoundInbound, BindError> {
     let (tls, settings) = match &kind {
+        #[cfg(feature = "quic")]
         InboundKind::Tuic {
             tls, congestion, ..
         } => (tls, QuicSettings::server(*congestion, None, None, 64)),
+        #[cfg(feature = "http3")]
         InboundKind::Hysteria2 {
             tls,
             congestion,
@@ -176,12 +200,14 @@ async fn bind_quic(
                 64,
             ),
         ),
+        #[cfg(feature = "http3")]
         InboundKind::Vless {
             h3: Some(_), tls, ..
         } => (
             tls,
             QuicSettings::server(QuicCongestion::Cubic, None, None, 128),
         ),
+        #[cfg(feature = "http3")]
         InboundKind::Vmess {
             h3: Some(_),
             tls: Some(tls),

@@ -67,11 +67,16 @@ pub(super) fn validate_transport_shape(
                             "compression, subprotocols, and origins only apply to ws",
                         ));
                     }
-                    let service = transport.service_name.as_deref().unwrap_or_default();
-                    marmo_transport::grpc::GrpcOptions::new(service)
-                        .map(|options| options.with_multi(transport.multi_mode))
-                        .map(|_| ())
-                        .map_err(|error| fail(format!("{base}.service_name"), error.to_string()))?;
+                    #[cfg(feature = "http2")]
+                    {
+                        let service = transport.service_name.as_deref().unwrap_or_default();
+                        marmo_transport::grpc::GrpcOptions::new(service)
+                            .map(|options| options.with_multi(transport.multi_mode))
+                            .map(|_| ())
+                            .map_err(|error| {
+                                fail(format!("{base}.service_name"), error.to_string())
+                            })?;
+                    }
                 }
                 StreamNetwork::H2 => {
                     if transport.mode.is_some() {
@@ -124,6 +129,7 @@ pub(super) fn validate_transport_shape(
                     if let Some(protocols) = transport.subprotocols.as_deref() {
                         validate_subprotocols(protocols, base)?;
                     }
+                    #[cfg(feature = "ws")]
                     if let Some(origins) = transport.origins.as_deref() {
                         marmo_transport::ws::validate_origins(origins)
                             .map_err(|message| fail(format!("{base}.origins"), message))?;

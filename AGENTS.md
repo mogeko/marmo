@@ -71,6 +71,7 @@ selection.
 
 ```sh
 cargo test --workspace --locked
+cargo test --workspace --locked --no-default-features
 cargo test --workspace --locked --all-features
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --all-features -- -D warnings
