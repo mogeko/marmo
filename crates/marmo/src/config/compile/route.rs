@@ -2,31 +2,48 @@
 
 use marmo_net::DomainName;
 
+use super::super::model::{Inbound, Outbound};
 use super::*;
 
 pub(super) fn validate_route(
     route: &Route, outbounds: &[RawOutbound], inbounds: &[RawInbound],
 ) -> Result<(), ConfigError> {
-    if !is_valid_route_target(&route.final_outbound, outbounds) {
+    let outbound_tags: Vec<&str> = outbounds.iter().map(|item| item.tag.as_str()).collect();
+    let inbound_tags: Vec<&str> = inbounds.iter().map(|item| item.tag.as_str()).collect();
+    validate_route_tags(route, &outbound_tags, &inbound_tags)
+}
+
+pub(super) fn validate_typed_route(
+    route: &Route, outbounds: &[Outbound], inbounds: &[Inbound],
+) -> Result<(), ConfigError> {
+    let outbound_tags: Vec<&str> = outbounds.iter().map(Outbound::tag).collect();
+    let inbound_tags: Vec<&str> = inbounds.iter().map(Inbound::tag).collect();
+    validate_route_tags(route, &outbound_tags, &inbound_tags)
+}
+
+fn validate_route_tags(
+    route: &Route, outbound_tags: &[&str], inbound_tags: &[&str],
+) -> Result<(), ConfigError> {
+    if !is_valid_route_target(&route.final_outbound, outbound_tags) {
         return Err(fail(
             "route.final",
             format!("unknown outbound '{}'", route.final_outbound),
         ));
     }
     for (index, rule) in route.rules.iter().enumerate() {
-        if !is_valid_route_target(&rule.outbound, outbounds) {
+        if !is_valid_route_target(&rule.outbound, outbound_tags) {
             return Err(fail(
                 format!("route.rules[{index}].outbound"),
                 format!("unknown '{}'", rule.outbound),
             ));
         }
-        validate_rule(rule, index, inbounds)?;
+        validate_rule(rule, index, inbound_tags)?;
     }
     Ok(())
 }
 
 pub(super) fn validate_rule(
-    rule: &Rule, index: usize, inbounds: &[RawInbound],
+    rule: &Rule, index: usize, inbound_tags: &[&str],
 ) -> Result<(), ConfigError> {
     if let Some(domains) = rule.domain.as_deref() {
         for (domain_index, domain) in domains.iter().enumerate() {
@@ -99,7 +116,7 @@ pub(super) fn validate_rule(
         ));
     }
     validate_port_ranges(rule.port_range.as_deref(), index)?;
-    validate_rule_inbounds(rule.inbound.as_deref(), index, inbounds)?;
+    validate_rule_inbounds(rule.inbound.as_deref(), index, inbound_tags)?;
     validate_rule_values(
         rule.process_name.as_deref(),
         &format!("route.rules[{index}].process_name"),
@@ -185,7 +202,7 @@ pub(super) fn validate_port_ranges(
 }
 
 pub(super) fn validate_rule_inbounds(
-    tags: Option<&[String]>, rule_index: usize, inbounds: &[RawInbound],
+    tags: Option<&[String]>, rule_index: usize, inbound_tags: &[&str],
 ) -> Result<(), ConfigError> {
     let Some(tags) = tags else {
         return Ok(());
@@ -196,7 +213,7 @@ pub(super) fn validate_rule_inbounds(
         None,
     )?;
     for (index, tag) in tags.iter().enumerate() {
-        if !inbounds.iter().any(|inbound| inbound.tag == *tag) {
+        if !inbound_tags.contains(&tag.as_str()) {
             return Err(fail(
                 format!("route.rules[{rule_index}].inbound[{index}]"),
                 format!("unknown inbound '{tag}'"),
@@ -206,6 +223,6 @@ pub(super) fn validate_rule_inbounds(
     Ok(())
 }
 
-pub(super) fn is_valid_route_target(tag: &str, outbounds: &[RawOutbound]) -> bool {
-    tag == "direct" || tag == "reject" || outbounds.iter().any(|item| item.tag == tag)
+pub(super) fn is_valid_route_target(tag: &str, outbound_tags: &[&str]) -> bool {
+    tag == "direct" || tag == "reject" || outbound_tags.contains(&tag)
 }

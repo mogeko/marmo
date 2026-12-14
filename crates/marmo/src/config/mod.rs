@@ -1,22 +1,21 @@
 //! Strict JSON configuration.
 //!
 //! This module is the data model and parser: unknown fields, duplicate fields,
-//! bad enum tags, and oversized documents are rejected here. Semantic
-//! validation (tag references, selector graphs, credential shapes) lives in
-//! `validate`.
+//! bad enum tags, and oversized documents are rejected here. Single-pass
+//! semantic validation and typed conversion live in `compile`.
 
 use std::fmt;
 use std::str::FromStr;
 
 use thiserror::Error;
 
+mod compile;
 mod model;
 mod raw;
 mod schema;
 mod secret;
 
 pub use model::{Hysteria2Auth, Hysteria2User, Inbound, Obfs, Outbound, TuicUser};
-pub(crate) use model::{resolve_mux, resolve_quic_mux};
 pub(crate) use raw::{
     RawConfig, RawInbound, RawInboundProtocol, RawObfs, RawOutbound, RawOutboundProtocol,
 };
@@ -83,9 +82,8 @@ impl Config {
     /// ```
     pub fn from_json(text: &str) -> Result<Self, ConfigError> {
         let raw = RawConfig::from_json(text)?;
-        raw.validate()?;
         Ok(Self {
-            inner: ConfigInner::from_raw(&raw)?,
+            inner: compile::config(&raw)?,
         })
     }
 
@@ -210,19 +208,17 @@ impl ConfigBuilder {
 
     /// Validates the assembled configuration.
     pub fn build(self) -> Result<Config, ConfigError> {
-        let raw = RawConfig {
+        let mut inner = ConfigInner {
             version: 3,
-            limits: self.limits.clone(),
-            process: self.process.clone(),
-            dns: self.dns.clone(),
-            inbounds: self.inbounds.iter().map(Inbound::to_raw).collect(),
-            outbounds: self.outbounds.iter().map(Outbound::to_raw).collect(),
-            route: self.route.clone(),
+            limits: self.limits,
+            process: self.process,
+            dns: self.dns,
+            inbounds: self.inbounds,
+            outbounds: self.outbounds,
+            route: self.route,
         };
-        raw.validate()?;
-        Ok(Config {
-            inner: ConfigInner::from_raw(&raw)?,
-        })
+        compile::validate_typed(&mut inner)?;
+        Ok(Config { inner })
     }
 }
 

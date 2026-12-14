@@ -1,9 +1,9 @@
-//! Semantic validation for [`Config`].
+//! Single-pass semantic validation and raw-to-typed compilation for [`Config`].
 //!
-//! Parsing rejects unknown fields and malformed JSON. This module rejects
-//! documents that are structurally valid but inconsistent: duplicate tags,
-//! missing credentials, unsupported transport combinations, selector graphs,
-//! and route targets. Paths match the JSON field layout.
+//! Parsing rejects unknown fields and malformed JSON. This module validates
+//! cross-field constraints and converts each section in declaration order:
+//! version, limits, process, dns, inbounds, outbounds, and route. Paths match
+//! the JSON field layout.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -15,11 +15,17 @@ use std::net::SocketAddr;
 
 use crate::config::{
     ClientAuth, ConfigError, Dns as ConfigDns, DnsProtocol, DnsServer, Limits as ConfigLimits,
-    MAX_HYSTERIA2_USERS, MAX_TUIC_USERS, Process as ConfigProcess, RawConfig, RawInbound,
+    MAX_HYSTERIA2_USERS, MAX_TUIC_USERS, ObfsKind, Process as ConfigProcess, RawConfig, RawInbound,
     RawInboundProtocol, RawObfs, RawOutbound, RawOutboundProtocol, Route, Rule, Sniffing,
     StreamNetwork, StreamTransport, Tls, XhttpMode, Xmux, XmuxRange,
 };
 use marmo_proto::id::Uuid;
+use marmo_proto::shadowsocks::Method as SsMethod;
+
+use super::ConfigInner;
+use super::model::auth::Obfs;
+use super::model::{Inbound, Outbound};
+use super::secret::SecretString;
 
 mod dns;
 mod inbound;
@@ -28,42 +34,115 @@ mod route;
 mod transport;
 
 use dns::validate_dns;
-use inbound::validate_inbounds;
-use outbound::validate_outbounds;
+use inbound::validate_inbound;
+use outbound::validate_outbound;
 use route::validate_route;
 
-impl RawConfig {
-    /// Validates cross-field constraints.
-    ///
-    /// Called by `Config::from_json` and `ConfigBuilder::build`; the result is
-    /// never exposed as an unvalidated `Config`.
-    pub(crate) fn validate(&self) -> Result<(), ConfigError> {
-        if self.version != 3 {
-            let message = match self.version {
-                1 => "version 1 is not supported by the Rust schema; version 2 carries inline PEM TLS credentials (ADR-0023)"
-                    .to_owned(),
-                2 => "version 2 is not supported; version 3 replaces the mux/xudp booleans with the mux object (ADR-0044)"
-                    .to_owned(),
-                other => format!("unsupported version {other}"),
-            };
-            return Err(fail("version", message));
-        }
-        validate_limits(&self.limits)?;
-        validate_process(&self.process)?;
-        if self.dns.is_some() && !cfg!(feature = "dns") {
-            return Err(fail(
-                "dns",
-                "dns support is not compiled in; enable the `dns` feature",
-            ));
-        }
-        if let Some(dns) = self.dns.as_ref() {
-            validate_dns(dns)?;
-        }
-        validate_inbounds(&self.inbounds)?;
-        validate_outbounds(&self.outbounds)?;
-        validate_route(&self.route, &self.outbounds, &self.inbounds)?;
-        Ok(())
+/// Compiles one raw document into validated typed state in one traversal.
+pub(crate) fn config(raw: &RawConfig) -> Result<ConfigInner, ConfigError> {
+    if raw.version != 3 {
+        let message = match raw.version {
+            1 => "version 1 is not supported by the Rust schema; version 2 carries inline PEM TLS credentials (ADR-0023)"
+                .to_owned(),
+            2 => "version 2 is not supported; version 3 replaces the mux/xudp booleans with the mux object (ADR-0044)"
+                .to_owned(),
+            other => format!("unsupported version {other}"),
+        };
+        return Err(fail("version", message));
     }
+    validate_limits(&raw.limits)?;
+    validate_process(&raw.process)?;
+    if raw.dns.is_some() && !cfg!(feature = "dns") {
+        return Err(fail(
+            "dns",
+            "dns support is not compiled in; enable the `dns` feature",
+        ));
+    }
+    if let Some(dns) = raw.dns.as_ref() {
+        validate_dns(dns)?;
+    }
+    let mut inbounds = Vec::with_capacity(raw.inbounds.len());
+    for (index, inbound) in raw.inbounds.iter().enumerate() {
+        validate_inbound(inbound, index, &raw.inbounds[..index])?;
+        inbounds.push(Inbound::from_raw(inbound, index)?);
+    }
+    let mut outbounds = Vec::with_capacity(raw.outbounds.len());
+    for (index, outbound) in raw.outbounds.iter().enumerate() {
+        validate_outbound(outbound, index, &raw.outbounds)?;
+        outbounds.push(Outbound::from_raw(outbound, index)?);
+    }
+    validate_route(&raw.route, &raw.outbounds, &raw.inbounds)?;
+    Ok(ConfigInner {
+        version: raw.version,
+        limits: raw.limits.clone(),
+        process: raw.process.clone(),
+        dns: raw.dns.clone(),
+        inbounds,
+        outbounds,
+        route: raw.route.clone(),
+    })
+}
+
+pub(super) fn conversion_error(path: String, message: impl Into<String>) -> ConfigError {
+    ConfigError::Validate {
+        path,
+        message: message.into(),
+    }
+}
+
+pub(super) fn conversion_endpoint(text: &str, path: String) -> Result<Endpoint, ConfigError> {
+    Endpoint::parse(text).map_err(|_| conversion_error(path, format!("invalid endpoint '{text}'")))
+}
+
+pub(super) fn conversion_server(raw: &RawOutbound, index: usize) -> Result<Endpoint, ConfigError> {
+    let text = raw
+        .server
+        .as_deref()
+        .ok_or_else(|| conversion_error(format!("outbounds[{index}].server"), "required"))?;
+    conversion_endpoint(text, format!("outbounds[{index}].server"))
+}
+
+pub(super) fn conversion_method_text(
+    method: Option<&str>, path: String,
+) -> Result<SsMethod, ConfigError> {
+    method
+        .and_then(SsMethod::parse)
+        .ok_or_else(|| conversion_error(path, "required or unsupported shadowsocks method"))
+}
+
+pub(super) fn conversion_secret_text(
+    value: Option<&str>, path: String,
+) -> Result<SecretString, ConfigError> {
+    value
+        .map(|text| SecretString::new(text.to_owned()))
+        .ok_or_else(|| conversion_error(path, "required"))
+}
+
+pub(super) fn conversion_uuid_text(text: Option<&str>, path: String) -> Result<Uuid, ConfigError> {
+    text.and_then(|value| Uuid::parse(value).ok())
+        .ok_or_else(|| conversion_error(path, "required or invalid UUID"))
+}
+
+impl Obfs {
+    pub(super) fn from_raw(raw: &RawObfs, path: String) -> Result<Self, ConfigError> {
+        match raw.kind {
+            ObfsKind::Salamander => Ok(Self::Salamander {
+                password: conversion_secret_text(Some(&raw.password), path)?,
+            }),
+        }
+    }
+}
+
+pub(crate) fn validate_typed(inner: &mut ConfigInner) -> Result<(), ConfigError> {
+    validate_limits(&inner.limits)?;
+    validate_process(&inner.process)?;
+    if let Some(dns) = inner.dns.as_ref() {
+        validate_dns(dns)?;
+    }
+    inbound::validate_typed_inbounds(&inner.inbounds)?;
+    outbound::validate_typed_outbounds(&mut inner.outbounds)?;
+    route::validate_typed_route(&inner.route, &inner.outbounds, &inner.inbounds)?;
+    Ok(())
 }
 
 fn validate_limits(limits: &ConfigLimits) -> Result<(), ConfigError> {

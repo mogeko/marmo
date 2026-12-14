@@ -1497,3 +1497,181 @@ fn rejects_too_many_dns_servers() {
     let text = format!(r#"{{"dns":{{"servers":[{servers}]}}}}"#);
     assert_path(error(&text), "dns.servers");
 }
+
+#[test]
+fn rejected_document_parity_table() {
+    let cases: &[(&str, &str, &str)] = &[
+        (r#"{"version":1}"#, "version", "version 1 is not supported"),
+        (
+            r#"{"limits":{"max_connections":70000}}"#,
+            "limits.max_connections",
+            "must be at most 65535",
+        ),
+        (
+            r#"{"limits":{"handshake_timeout_s":0}}"#,
+            "limits.handshake_timeout_s",
+            "must be 1..600",
+        ),
+        (
+            r#"{"process":{"cache_ttl_s":3601}}"#,
+            "process.cache_ttl_s",
+            "must be at most 3600",
+        ),
+        (
+            r#"{"dns":{"fallback":[{"address":"1.1.1.1:53","protocol":"udp"}]}}"#,
+            "dns.fallback",
+            "requires at least one dns.servers entry",
+        ),
+        (
+            r#"{"dns":{"servers":[{"address":"1.1.1.1:53","protocol":"udp"},{"address":"1.1.1.1:53","protocol":"udp"}]}}"#,
+            "dns.servers[1]",
+            "duplicate protocol and address",
+        ),
+        (
+            r#"{"dns":{"timeout_ms":99}}"#,
+            "dns.timeout_ms",
+            "must be 100..30000",
+        ),
+        (
+            r#"{"inbounds":[{"tag":"","protocol":"socks5","listen":"127.0.0.1:1"}]}"#,
+            "inbounds[0].tag",
+            "must not be empty",
+        ),
+        (
+            r#"{"inbounds":[{"tag":"a","protocol":"socks5","listen":"127.0.0.1:1"},{"tag":"a","protocol":"socks5","listen":"127.0.0.1:2"}]}"#,
+            "inbounds[1].tag",
+            "duplicate 'a'",
+        ),
+        (
+            r#"{"inbounds":[{"tag":"a","protocol":"socks5","listen":"localhost:1080"}]}"#,
+            "inbounds[0].listen",
+            "must be an IP endpoint",
+        ),
+        (
+            r#"{"inbounds":[{"tag":"a","protocol":"socks5","listen":"127.0.0.1:1","password":"x"}]}"#,
+            "inbounds[0]",
+            "socks5/http do not take credentials",
+        ),
+        (
+            r#"{"inbounds":[{"tag":"s","protocol":"shadowsocks","listen":"127.0.0.1:1","method":"2022-blake3-aes-128-gcm","password":"bad"}]}"#,
+            "inbounds[0].password",
+            "invalid base64 or key length",
+        ),
+        (
+            r#"{"inbounds":[{"tag":"t","protocol":"trojan","listen":"127.0.0.1:1","password":"","tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"}}]}"#,
+            "inbounds[0].password",
+            "must not be empty",
+        ),
+        (
+            r#"{"inbounds":[{"tag":"u","protocol":"tuic","listen":"127.0.0.1:1","users":[],"tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"}}]}"#,
+            "inbounds[0].users",
+            "must not be empty",
+        ),
+        (
+            r#"{"inbounds":[{"tag":"h","protocol":"hysteria2","listen":"127.0.0.1:1","tls":{"certificate":"-----BEGIN CERTIFICATE----- x -----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"}}]}"#,
+            "inbounds[0].password",
+            "required for hysteria2 unless users is set",
+        ),
+        (
+            r#"{"inbounds":[{"tag":"v","protocol":"vless","listen":"127.0.0.1:1","uuid":"00000000-0000-0000-0000-000000000001"}]}"#,
+            "inbounds[0].tls",
+            "required for vless",
+        ),
+        (
+            r#"{"inbounds":[{"tag":"v","protocol":"vless","listen":"127.0.0.1:1","uuid":"00000000-0000-0000-0000-000000000001","tls":{"certificate":"file.pem","private_key":"-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"}}]}"#,
+            "inbounds[0].tls.certificate",
+            "must be inline PEM",
+        ),
+        (
+            r#"{"inbounds":[{"tag":"a","protocol":"socks5","listen":"127.0.0.1:1","sniffing":{"protocols":["tls"]}}]}"#,
+            "inbounds[0].sniffing.protocols",
+            "requires enabled",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"h","protocol":"http"}]}"#,
+            "outbounds[0].server",
+            "required for http",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"s","protocol":"shadowsocks","server":"127.0.0.1:1"}]}"#,
+            "outbounds[0].method",
+            "required for shadowsocks",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"g","protocol":"selector","strategy":"manual","nodes":[]}]}"#,
+            "outbounds[0].nodes",
+            "must not be empty",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"g","protocol":"selector","strategy":"manual","nodes":["missing"]}]}"#,
+            "outbounds[0].nodes[0]",
+            "unknown 'missing'",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"reject","protocol":"direct"}]}"#,
+            "outbounds[0].tag",
+            "'reject' is reserved",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"direct","protocol":"http","server":"127.0.0.1:1"}]}"#,
+            "outbounds[0].tag",
+            "'direct' is reserved for direct",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"t","protocol":"trojan","server":"192.0.2.1:1","password":"x","tls":{"insecure":true}}]}"#,
+            "outbounds[0].tls.insecure",
+            "only allowed for a loopback test server",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"t","protocol":"trojan","server":"127.0.0.1:1","password":"x","tls":{}}]}"#,
+            "outbounds[0].tls.sni",
+            "required for an IP server",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"t","protocol":"tuic","server":"127.0.0.1:1","uuid":"00000000-0000-0000-0000-000000000001","password":"x","heartbeat_s":3601,"tls":{"sni":"localhost"}}]}"#,
+            "outbounds[0].heartbeat_s",
+            "must be 0..3600",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"h","protocol":"hysteria2","server":"127.0.0.1:1","password":"x","congestion":"brutal","tls":{"sni":"localhost"}}]}"#,
+            "outbounds[0].bandwidth",
+            "brutal requires a positive",
+        ),
+        (
+            r#"{"outbounds":[{"tag":"v","protocol":"vless","server":"127.0.0.1:1","uuid":"00000000-0000-0000-0000-000000000001","mux":{"mode":"transport"}}]}"#,
+            "outbounds[0].mux.mode",
+            "transport reuse requires h2 or grpc",
+        ),
+        (
+            r#"{"route":{"final":"missing"}}"#,
+            "route.final",
+            "unknown outbound 'missing'",
+        ),
+        (
+            r#"{"route":{"final":"direct","rules":[{"domain":["bad domain"],"outbound":"direct"}]}}"#,
+            "route.rules[0].domain[0]",
+            "invalid domain",
+        ),
+    ];
+    for (text, path, fragment) in cases {
+        let result = match Config::from_json(text) {
+            Ok(_) => panic!("config should be rejected: {text}"),
+            Err(error) => error,
+        };
+        match result {
+            ConfigError::Validate { path: got, message } => {
+                if !cfg!(feature = "dns") && path.starts_with("dns.") {
+                    assert_eq!(got, "dns", "for {text}");
+                    assert!(message.contains("dns support is not compiled in"));
+                } else {
+                    assert_eq!(&got, path, "for {text}");
+                    assert!(
+                        message.contains(fragment),
+                        "unexpected message {message:?} for {text}"
+                    );
+                }
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+}
