@@ -202,7 +202,7 @@ be dialed as an HTTP/2 stream, as ADR-0031 permits.
 | core | `marmo` | limits, errors, metrics, config | protocols, sockets |
 | net | `marmo-net` | addresses, endpoints, network | proxy protocols |
 | transport | `marmo-transport` | stream/datagram adapters: TLS, WebSocket, HTTP/2, HTTP/3 auth, QUIC, relay | routing, config, pools |
-| connection | `marmo` (`mux`) | carrier contract, session pool, Mux.Cool I/O, capability resolution, admission | routing rules, config parsing |
+| connection | `marmo` (`connection`) | carrier contract, session pool, Mux.Cool I/O, capability resolution, admission | routing rules, config parsing |
 | protocol | `marmo-proto` | wire codecs (header encode/decode, auth, per-connection state) | routing, config, listeners, pools |
 | inbound | `marmo` | accept loops, protocol handshakes, connection metadata | outbound selection |
 | outbound | `marmo` | dialers, protocol handshakes, groups, health checks | inbound parsing |
@@ -222,7 +222,9 @@ crate.
 The layer table names runtime responsibilities; the code tree names the
 concepts. A concept is a directory with a thin facade (`mod.rs`/`lib.rs`) and
 implementation files underneath. Facades contain documentation, `mod`
-declarations, and re-exports only; they do not define behavior.
+declarations, and re-exports; behavior belongs in implementation files.
+Existing facades that still carry behavior are a reviewed allowlist and must
+not grow.
 
 | Crate | Concept | Responsibility |
 | --- | --- | --- |
@@ -238,10 +240,12 @@ declarations, and re-exports only; they do not define behavior.
 | `marmo` | `instance` | lifecycle, build/bind/serve, config-to-runtime wiring |
 | `marmo` | `dns` | feature-gated resolver |
 | `marmo` | `metrics` | counters, events, snapshots, sink |
+| `marmo` | `net`, `protocol` | public re-export facades over `marmo-net` values and protocol identifiers |
+| `marmo` | `capability` | crate-private protocol capability flags on the connection plane |
 | `marmo-proto` | `id`, `address` | shared UUID and address dialects |
-| `marmo-proto` | one module per codec | wire codecs; no I/O and no tokio |
+| `marmo-proto` | one module per codec | wire codecs, `sniff`; no I/O and no tokio |
 | `marmo-transport` | `stream`, `relay` | erased stream/layer contract and bidirectional relay |
-| `marmo-transport` | `tls`, `ws`, `h2`, `h3`, `grpc`, `quic`, `xhttp` | upstream adapters; optional capabilities (ADR-0057) |
+| `marmo-transport` | `tls`, `ws`, `h2`, `h3`, `grpc`, `quic`, `xhttp` | upstream adapters; `tls`/`ws`/`h2`/`grpc`/`quic`/`h3` are capability-gated, `xhttp` is always compiled (ADR-0057) |
 | `marmo-net` | `cidr`, `endpoint`, `network` | protocol-agnostic values |
 
 Dependency direction is downward and is reviewed, not scripted:
@@ -261,9 +265,14 @@ Dependency direction is downward and is reviewed, not scripted:
   routing knowledge.
 
 Cross-concept code imports through the concept facade, not a sibling
-implementation file. The public API is the concept path
-(`marmo::config`, `marmo::provider`, `marmo_proto::id`,
-`marmo_transport::stream`, ...); the crate root is not a second flat surface.
+implementation file. The public API is the concept path:
+`marmo::{config, instance, routing, provider, metrics, protocol, net, dns}`,
+`marmo_proto::{id, address}` plus one module per codec, and
+`marmo_transport::{stream, relay}` plus the capability-gated adapters `tls`,
+`ws`, `h2`, `h3`, `grpc`, and `quic`, and always-present `xhttp`. The
+crate-private concepts `capability`, `connection`, `inbound`, `outbound`,
+`runtime`, `session`, and `wire` are reached through their facades; the crate
+root is not a second flat surface.
 
 ## 7. Component overview
 
@@ -312,19 +321,20 @@ implementation file. The public API is the concept path
 
 | Crate | Published | Contents |
 | --- | --- | --- |
-| `marmo` | yes | public facade, `Instance`, config, routing, inbounds, outbounds, metrics |
-| `marmo-proto` | yes | HTTP/1, SOCKS5, SS2022, Trojan, VLESS, VMess, Mux.Cool codecs; no I/O, no tokio |
+| `marmo` | yes | public facade: `config`, `instance`, `routing`, `provider`, `metrics`, `protocol`, `net`, `dns`, plus internal `connection`, `wire`, `inbound`, `outbound`, `runtime`, and `session` concepts |
+| `marmo-proto` | yes | HTTP/1, SOCKS5, SS2022, Trojan, TUIC v5, Hysteria2, VLESS, VMess, Mux.Cool, and sniff codecs; no I/O, no tokio |
 | `marmo-net` | yes | `Endpoint`, CIDR, `Network` |
-| `marmo-transport` | yes | stream/relay contract, TLS/WS layers, HTTP/2, HTTP/3, QUIC, gRPC, XHTTP adapters |
+| `marmo-transport` | yes | stream/relay contract, TLS/WS/HTTP/2/HTTP/3/QUIC/gRPC/XHTTP adapters behind capability features |
 
 Four crates. `inbound`, `outbound`, `routing`, and `config` stay inside
 `marmo` because `Instance` wires all of them and splitting would only add
 re-export churn. Public paths follow the concept tree in §6.1: `marmo::config`,
 `marmo::instance`, `marmo::routing`, `marmo::provider`, `marmo::metrics`,
-`marmo::protocol`, `marmo::net`, `marmo::dns`; `marmo_proto::id` and
-`marmo_proto::address`; `marmo_transport::stream` and
-`marmo_transport::relay`. All crates version together at `0.x` until the API
-is stable.
+`marmo::protocol`, `marmo::net`, `marmo::dns`; `marmo_proto::id`,
+`marmo_proto::address`, and one module per codec; `marmo_transport::stream`,
+`marmo_transport::relay`, and the capability-gated adapters `tls`, `ws`, `h2`,
+`h3`, `grpc`, `quic`, and `xhttp`. All crates version together at `0.x` until
+the API is stable.
 
 ### 8.2 Streams and datagrams
 
@@ -562,10 +572,20 @@ not performed, so HTTP/2 inside TLS is identified by SNI only.
 ### 8.8 Codec
 
 Wire codecs are plain functions plus per-connection state structs. They do not
-perform I/O and do not import tokio. `marmo-proto` is shared by inbound and
-outbound halves so header/auth logic has one implementation. Every decoder
-takes a bounded input (`&mut Bytes` or `&[u8]`), returns a typed error, never
-panics, and never allocates based on an unvalidated length.
+perform I/O and do not import tokio. `marmo-proto` exposes shared `id` and
+`address` modules and one module per codec (`http`, `socks5`, `shadowsocks`,
+`trojan`, `tuic`, `hysteria2`, `vless`, `vmess`, `mux`), plus `sniff` for
+first-byte protocol detection. Larger codec concepts use a facade directory
+with implementation files (`shadowsocks`, `vmess`, `sniff`). `marmo-proto` is
+shared by inbound and outbound halves so header/auth logic has one
+implementation.
+
+`marmo::wire` holds the async sequencing adapters that drive those codecs over
+`BoxStream`/`BoxDatagram`: Trojan and Hysteria2 frame helpers, VLESS and VMess
+stream state, and the Shadowsocks replay/stream adapters. It uses `runtime`,
+`session`, and `metrics` and does not import `outbound` or `inbound`. Every
+decoder takes a bounded input (`&mut Bytes` or `&[u8]`), returns a typed error,
+never panics, and never allocates based on an unvalidated length.
 
 ## 9. Data flow
 
@@ -1208,7 +1228,8 @@ root.
 ```text
 Cargo.toml                 workspace + MSRV
 crates/
-  marmo/                   facade: Instance, config, routing, inbound, outbound
+  marmo/                   concept tree: config, instance, routing, provider,
+                           metrics, dns, connection, wire, inbound, outbound
     tests/                 loopback integration tests
     examples/              runnable examples
   marmo-proto/             codecs, no I/O
@@ -1426,7 +1447,7 @@ Open questions:
 
 ## 21. Decision index
 
-Current decisions are ADR-0017 through ADR-0055. Historical decisions from the
+Current decisions are ADR-0017 through ADR-0057. Historical decisions from the
 initial implementation are ADR-0001 through ADR-0016 and remain in
 [`docs/decisions/`](decisions/README.md); their bodies are unchanged.
 
@@ -1471,3 +1492,5 @@ initial implementation are ADR-0001 through ADR-0016 and remain in
 | [0053](decisions/0053-grpc-multi-mode.md) | gRPC multi-mode framing (`TunMulti`) | Accepted |
 | [0054](decisions/0054-xhttp-auto.md) | XHTTP `auto` mode and server dispatch | Accepted |
 | [0055](decisions/0055-xhttp-packet-migration.md) | XHTTP packet-up POST migration | Accepted |
+| [0056](decisions/0056-module-concept-paths.md) | Module concept paths and facades | Accepted |
+| [0057](decisions/0057-capability-features.md) | Capability features for optional transports | Accepted |

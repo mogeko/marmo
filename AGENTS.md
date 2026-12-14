@@ -28,6 +28,27 @@ selection.
 - `docs/protocols/` records wire formats and interop; `docs/security/audit.md`
   records the threat model and open obligations.
 
+## Facade and import rules
+
+- `lib.rs` and every `mod.rs` are facades: documentation, `mod` declarations,
+  and re-exports; behavior belongs in implementation files. Existing facades
+  that still carry behavior are a reviewed allowlist and must not grow.
+- Cross-concept code imports through the concept facade, not a sibling
+  implementation file.
+- Forbidden edges (ADR-0056): `config` must not import `connection`, `inbound`,
+  `outbound`, or `instance`; `connection` uses `runtime`, `session`, and
+  `metrics` and must not import `outbound` or `inbound`; `wire` uses `runtime`,
+  `session`, and `metrics` and must not import `outbound` or `inbound`;
+  `inbound` and `outbound` use `runtime`, `session`, `wire`, `connection`,
+  `provider`, and `metrics`; `marmo-proto` and `marmo-net` perform no I/O and
+  do not depend on tokio, `marmo-transport`, or `marmo`; `marmo-transport`
+  depends only on upstream crates.
+- Public paths are the concept facades only: `marmo::{config, instance,
+  routing, provider, metrics, protocol, net, dns}`, `marmo_proto::{id,
+  address}` plus one module per codec, and `marmo_transport::{stream, relay}`
+  plus capability-gated adapter modules. Do not add crate-root compatibility
+  re-exports.
+
 ## Toolchain
 
 - Edition 2024, MSRV 1.88. Raise it only with a commit message naming the
@@ -74,24 +95,37 @@ cargo test --workspace --locked
 cargo test --workspace --locked --no-default-features
 cargo test --workspace --locked --all-features
 cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo clippy --workspace --all-targets --locked --all-features -- -D warnings
+cargo clippy --workspace --all-targets --locked --no-default-features -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-default-features --no-deps --locked
+cargo +1.88.0 test --workspace --locked --no-default-features
 cargo +1.88.0 test --workspace --locked --all-features
 cargo audit
 cargo deny --locked check licenses
 cargo +nightly fuzz build
+
+for feature in dns tls ws http2 quic http3; do
+  cargo check -p marmo --all-targets --locked --no-default-features --features "$feature"
+done
 ```
 
-The `dns` feature is off by default; run the feature suite with
-`--all-features`.
+Transports are enabled by default and `dns` is opt-in. Run the minimal suite
+with `--no-default-features`, the full feature suite with `--all-features` (or
+`full`), and single-capability compile checks with
+`--no-default-features --features <f>`.
 
 Run one test with `cargo test -p marmo --test <name>` or
 `cargo test -p marmo-proto <filter>`. Loopback tests use port 0; never use
 live third-party servers in tests.
 
-CI runs the first four checks on Linux, macOS, and Windows, and the doc check
-on Linux. The license allowlist check and `cargo audit` run in the
-`Dependencies` workflow; the PR-only fuzz smoke runs all decoder targets.
+CI runs formatting, default/all clippy, and default/minimal/all-feature tests
+on Linux, macOS, and Windows. Linux also runs the single-feature compile checks
+and minimal clippy; the MSRV job runs minimal and all-feature tests, and the
+docs job builds all features and minimal docs. The license allowlist check and
+`cargo audit` run in the `Dependencies` workflow; the PR-only fuzz smoke runs
+all decoder targets.
 
 ## Review checklist
 

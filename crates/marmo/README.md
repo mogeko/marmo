@@ -110,6 +110,13 @@ TLS credentials are inline PEM. See the
 [configuration reference](https://github.com/mogeko/marmo/blob/master/docs/architecture.md)
 for the full schema.
 
+The public API uses concept paths only, with no crate-root compatibility
+re-exports: `marmo::{config, instance, routing, provider, metrics, protocol,
+net, dns}`. Shared protocol identifiers and addresses live in
+`marmo_proto::{id, address}` (plus the codec modules); stream and transport
+adapters live in `marmo_transport::{stream, relay}` and the feature-gated
+adapter modules.
+
 Runnable examples live in
 [`crates/marmo/examples/`](https://github.com/mogeko/marmo/tree/master/crates/marmo/examples):
 
