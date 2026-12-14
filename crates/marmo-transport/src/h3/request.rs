@@ -18,7 +18,6 @@ use super::options::{H3_CHUNK, H3_CLIENT_BODY, H3Body, H3Limits, H3Reply, H3Resp
 
 use crate::quic::QuicConnection;
 
-/// Buffer for each direction of an H3 stream.
 /// Keeps the client HTTP/3 state alive after authentication.
 ///
 /// Dropping this guard closes the HTTP/3 connection state. It must live for as
