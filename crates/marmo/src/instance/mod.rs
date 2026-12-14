@@ -27,6 +27,7 @@ use crate::routing::Router;
 use crate::ruleset::{DomainSet, IpSet};
 use crate::supervisor::Supervisor;
 
+mod bind;
 mod build;
 mod context;
 mod error;
