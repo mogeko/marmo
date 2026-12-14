@@ -23,8 +23,8 @@ use h2::{RecvStream, SendStream};
 use http::{Response, StatusCode, header};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use crate::BoxStream;
 use crate::grpc::{self, GrpcError};
+use crate::stream::BoxStream;
 
 use super::client::KeepAlive;
 use super::error::H2Error;

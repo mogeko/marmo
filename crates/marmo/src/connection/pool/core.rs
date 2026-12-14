@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use marmo_net::Endpoint;
-use marmo_transport::BoxStream;
+use marmo_transport::stream::BoxStream;
 use marmo_transport::xhttp::PacketPoster;
 use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};

@@ -14,7 +14,7 @@ use marmo_net::{Endpoint, Network};
 use marmo_proto::http::{
     self, HEAD_MAX, HttpError, RequestHead, build_forward_head, find_head_end, parse_absolute,
 };
-use marmo_transport::BoxStream;
+use marmo_transport::stream::BoxStream;
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 

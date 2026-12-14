@@ -4,8 +4,8 @@ use std::io;
 use std::sync::Arc;
 
 use marmo_net::Endpoint;
+use marmo_transport::stream::{BoxFuture, BoxStream};
 use marmo_transport::xhttp::PacketPoster;
-use marmo_transport::{BoxFuture, BoxStream};
 
 use super::error::unsupported;
 use crate::session::BoxDatagram;

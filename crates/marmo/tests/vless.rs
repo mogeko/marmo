@@ -7,8 +7,8 @@ use support::*;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use marmo_transport::Layer;
 use marmo_transport::h2::{H2Client, H2ClientOptions};
+use marmo_transport::stream::Layer;
 use marmo_transport::tls::{TlsClient, TlsClientOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -1474,7 +1474,7 @@ async fn terminates_vless_mux_tcp_and_udp_sessions() {
     let proxy_instance = MarmoInstance::start(&proxy).await;
     let proxy_address = proxy_instance.address();
 
-    let uuid = marmo_proto::vless::Uuid::parse(UUID).expect("uuid");
+    let uuid = marmo_proto::id::Uuid::parse(UUID).expect("uuid");
     let tcp = TcpStream::connect(proxy_address).await.expect("connect");
     let tls = TlsClient::new(&TlsClientOptions {
         server_name: "localhost",
@@ -1549,7 +1549,7 @@ async fn mux_session_budget_is_separate_from_connections() {
     let proxy_instance = MarmoInstance::start(&proxy).await;
     let proxy_address = proxy_instance.address();
 
-    let uuid = marmo_proto::vless::Uuid::parse(UUID).expect("uuid");
+    let uuid = marmo_proto::id::Uuid::parse(UUID).expect("uuid");
     let tcp = TcpStream::connect(proxy_address).await.expect("connect");
     let tls = TlsClient::new(&TlsClientOptions {
         server_name: "localhost",
@@ -1625,7 +1625,7 @@ async fn mux_downlink_activity_resets_idle_timeout() {
     let proxy_instance = MarmoInstance::start(&proxy).await;
     let proxy_address = proxy_instance.address();
 
-    let uuid = marmo_proto::vless::Uuid::parse(UUID).expect("uuid");
+    let uuid = marmo_proto::id::Uuid::parse(UUID).expect("uuid");
     let tcp = TcpStream::connect(proxy_address).await.expect("connect");
     let tls = TlsClient::new(&TlsClientOptions {
         server_name: "localhost",
@@ -1877,7 +1877,7 @@ async fn relays_through_vless_mux_over_http2() {
     echo_task.shutdown().await;
 }
 
-async fn h2_client(server: SocketAddr) -> marmo_transport::H2ClientConnection {
+async fn h2_client(server: SocketAddr) -> marmo_transport::h2::H2ClientConnection {
     let tcp = TcpStream::connect(server).await.expect("connect");
     let tls = TlsClient::new(&TlsClientOptions {
         server_name: "localhost",
@@ -1902,7 +1902,7 @@ async fn h2_client(server: SocketAddr) -> marmo_transport::H2ClientConnection {
     .expect("h2 handshake")
 }
 
-async fn grpc_client(server: SocketAddr) -> marmo_transport::H2ClientConnection {
+async fn grpc_client(server: SocketAddr) -> marmo_transport::h2::H2ClientConnection {
     let tcp = TcpStream::connect(server).await.expect("connect");
     let tls = TlsClient::new(&TlsClientOptions {
         server_name: "localhost",
@@ -1930,7 +1930,7 @@ async fn grpc_client(server: SocketAddr) -> marmo_transport::H2ClientConnection 
 }
 
 fn vless_tcp_request(target: &marmo_net::Endpoint) -> Vec<u8> {
-    let uuid = marmo_proto::vless::Uuid::parse(UUID).expect("uuid");
+    let uuid = marmo_proto::id::Uuid::parse(UUID).expect("uuid");
     let mut header = [0_u8; 256];
     let length = marmo_proto::vless::encode_request(
         &uuid,

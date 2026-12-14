@@ -7,7 +7,7 @@ use super::connection::WsConnection;
 use super::error::WsError;
 use super::options::{MAX_HEAD, WsClientOptions, connection_limits};
 use super::stream::{WsStream, read_more};
-use crate::BoxStream;
+use crate::stream::{BoxFuture, BoxStream, Layer, LayerError};
 
 /// A WebSocket client with a fixed host, path, and subprotocol list.
 #[derive(Clone, Debug)]
@@ -79,6 +79,17 @@ impl WsClient {
             stream: Box::new(WsStream::new(inner, conn)),
             subprotocol: selected,
             compression,
+        })
+    }
+}
+
+impl Layer for WsClient {
+    fn wrap<'a>(&'a self, inner: BoxStream) -> BoxFuture<'a, Result<BoxStream, LayerError>> {
+        Box::pin(async move {
+            self.connect(inner)
+                .await
+                .map(|connection| connection.stream)
+                .map_err(LayerError::Ws)
         })
     }
 }

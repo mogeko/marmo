@@ -8,19 +8,19 @@ use std::net::SocketAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use marmo_net::Endpoint;
+use marmo_proto::id::Uuid;
 use marmo_proto::mux::{
     KEEPALIVE_META, NETWORK_TCP, NETWORK_UDP, STATUS_END, STATUS_KEEP, encode_header,
     encode_new_meta, parse_meta,
 };
-use marmo_proto::vless::Uuid;
 use marmo_proto::vmess::{
     CHUNK_WIRE_MAX, COMMAND_MUX, COMMAND_TCP, ChunkDecoder, ChunkEncoder, ChunkProgress, CmdKey,
     OPTION_MASKING, OPTION_PADDING, OPTION_STREAM, REQUEST_HEADER_MAX, Request, RequestProgress,
     RequestSecrets, RequestSpec, ResponseProgress, Security, encode_request, request_progress,
     response_keys, response_progress,
 };
-use marmo_transport::Layer;
 use marmo_transport::h2::{H2Client, H2ClientOptions};
+use marmo_transport::stream::Layer;
 use marmo_transport::tls::{TlsClient, TlsClientOptions};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
@@ -887,7 +887,7 @@ async fn rejects_a_replayed_auth_id() {
     echo_task.shutdown().await;
 }
 
-async fn h2_client(server: SocketAddr) -> marmo_transport::H2ClientConnection {
+async fn h2_client(server: SocketAddr) -> marmo_transport::h2::H2ClientConnection {
     let tcp = TcpStream::connect(server).await.expect("connect");
     let tls = TlsClient::new(&TlsClientOptions {
         server_name: "localhost",

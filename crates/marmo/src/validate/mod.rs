@@ -19,7 +19,7 @@ use crate::config::{
     RawInboundProtocol, RawObfs, RawOutbound, RawOutboundProtocol, Route, Rule, Sniffing,
     StreamNetwork, StreamTransport, Tls, XhttpMode, Xmux, XmuxRange,
 };
-use marmo_proto::vless::Uuid;
+use marmo_proto::id::Uuid;
 
 mod dns;
 mod inbound;

@@ -5,14 +5,14 @@ use marmo_net::Endpoint;
 use super::AddressError;
 
 /// IPv4 address type.
-pub(crate) const ATYP_IPV4: u8 = 1;
+pub const ATYP_IPV4: u8 = 1;
 /// Domain address type.
-pub(crate) const ATYP_DOMAIN: u8 = 2;
+pub const ATYP_DOMAIN: u8 = 2;
 /// IPv6 address type.
-pub(crate) const ATYP_IPV6: u8 = 3;
+pub const ATYP_IPV6: u8 = 3;
 
 /// Encodes an Xray address, excluding the port.
-pub(crate) fn encode(endpoint: &Endpoint, out: &mut [u8]) -> Result<usize, AddressError> {
+pub fn encode(endpoint: &Endpoint, out: &mut [u8]) -> Result<usize, AddressError> {
     match endpoint.ip() {
         Some(std::net::IpAddr::V4(address)) => {
             if out.len() < 5 {
@@ -49,7 +49,7 @@ pub(crate) fn encode(endpoint: &Endpoint, out: &mut [u8]) -> Result<usize, Addre
 }
 
 /// Decodes an Xray address starting at `start`; `Ok(None)` means more bytes.
-pub(crate) fn decode(
+pub fn decode(
     bytes: &[u8], start: usize, port: u16,
 ) -> Result<Option<(Endpoint, usize)>, AddressError> {
     if start >= bytes.len() {

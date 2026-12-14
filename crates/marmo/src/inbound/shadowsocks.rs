@@ -9,7 +9,7 @@ use crate::runtime::Deadline;
 use crate::wire::shadowsocks::{SaltReplay, SsStream, unix_now};
 use marmo_net::{Endpoint, Network};
 use marmo_proto::shadowsocks::{Key, Method};
-use marmo_transport::BoxStream;
+use marmo_transport::stream::BoxStream;
 use tokio::net::TcpStream;
 
 /// Handles one accepted Shadowsocks 2022 connection.

@@ -70,7 +70,7 @@ impl Config {
     /// # Examples
     ///
     /// ```
-    /// use marmo::Config;
+    /// use marmo::config::Config;
     ///
     /// let config = Config::from_json(r#"{
     ///   "inbounds": [

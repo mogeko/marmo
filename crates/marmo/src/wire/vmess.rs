@@ -14,7 +14,7 @@ use marmo_proto::vmess::{
     AUTH_ID_LEN, CHUNK_PLAINTEXT_MAX, CHUNK_WIRE_MAX, ChunkDecoder, ChunkEncoder, ChunkProgress,
     Request, ResponseProgress, TIMESTAMP_WINDOW_S, VmessError, response_keys, response_progress,
 };
-use marmo_transport::BoxStream;
+use marmo_transport::stream::BoxStream;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 /// Bytes requested from the stream per read.
@@ -481,7 +481,7 @@ pub(crate) async fn read_response_header(
 mod tests {
     use super::*;
     use marmo_net::Endpoint;
-    use marmo_proto::vless::Uuid;
+    use marmo_proto::id::Uuid;
     use marmo_proto::vmess::{
         COMMAND_TCP, ChunkDecoder, ChunkEncoder, RequestSecrets, RequestSpec, Security,
         encode_request, request_progress,

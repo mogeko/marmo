@@ -10,7 +10,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, Rea
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::BoxStream;
+use crate::stream::BoxStream;
 
 use super::options::{
     MAX_BUFFERED_BYTES, MAX_BUFFERED_POSTS, MAX_POST_BYTES, MAX_SESSIONS, PACKET_BUFFER,

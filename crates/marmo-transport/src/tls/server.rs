@@ -10,7 +10,7 @@ use tokio_rustls::TlsAcceptor;
 use super::error::TlsError;
 use super::options::{ClientAuth, TimeoutObserver, TlsServerOptions};
 use super::pem::{parse_alpn, parse_certificates, parse_private_key};
-use crate::BoxStream;
+use crate::stream::{AcceptedStream, BoxFuture, BoxStream, Layer, LayerError};
 
 /// A TLS server with a fixed certificate and client-auth policy.
 #[derive(Clone)]
@@ -119,5 +119,34 @@ fn client_verifier(
             verifier.map_err(|error| TlsError::ClientCa(error.to_string()))
         }
         (_, None) => Err(TlsError::ClientCaRequired),
+    }
+}
+
+impl Layer for TlsServer {
+    fn wrap<'a>(&'a self, _inner: BoxStream) -> BoxFuture<'a, Result<BoxStream, LayerError>> {
+        Box::pin(async { Err(LayerError::Unsupported) })
+    }
+
+    fn accept<'a>(&'a self, inner: BoxStream) -> BoxFuture<'a, Result<BoxStream, LayerError>> {
+        Box::pin(async move {
+            self.accept(inner)
+                .await
+                .map(|accepted| accepted.stream)
+                .map_err(LayerError::Tls)
+        })
+    }
+
+    fn accept_stream<'a>(
+        &'a self, inner: AcceptedStream,
+    ) -> BoxFuture<'a, Result<AcceptedStream, LayerError>> {
+        Box::pin(async move {
+            self.accept(inner.stream)
+                .await
+                .map(|accepted| AcceptedStream {
+                    stream: accepted.stream,
+                    alpn: accepted.alpn,
+                })
+                .map_err(LayerError::Tls)
+        })
     }
 }

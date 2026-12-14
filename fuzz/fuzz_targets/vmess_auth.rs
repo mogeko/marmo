@@ -2,7 +2,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use marmo_net::Endpoint;
-use marmo_proto::vless::Uuid;
+use marmo_proto::id::Uuid;
 use marmo_proto::vmess::{
     COMMAND_MUX, COMMAND_TCP, COMMAND_UDP, ChunkDecoder, ChunkEncoder, ChunkProgress, CmdKey,
     OPTION_MASKING, OPTION_PADDING, OPTION_STREAM, REQUEST_HEADER_MAX, RequestProgress,

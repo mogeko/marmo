@@ -5,8 +5,11 @@
 //! they can be fuzzed in isolation. See `docs/architecture.md` §8.8.
 #![forbid(unsafe_code)]
 
-mod address;
-mod id;
+/// Shared protocol identifiers.
+pub mod id;
+
+/// Shared address dialects used by several codecs.
+pub mod address;
 
 /// HTTP/1.1 request and CONNECT response helpers.
 pub mod http;

@@ -45,12 +45,12 @@ pub use self::tcp::{
 pub use self::udp::{Direction, UdpDecoded, UdpPacket, decode_udp_packet, encode_udp_packet};
 
 /// Decodes a SOCKS-style address starting at `start`.
-pub fn decode_address(bytes: &[u8], start: usize) -> Result<(Endpoint, usize), SsError> {
+pub(crate) fn decode_address(bytes: &[u8], start: usize) -> Result<(Endpoint, usize), SsError> {
     socks::decode(bytes, start).map_err(map_address)
 }
 
 /// Encodes a SOCKS-style address into `out`.
-pub fn encode_address(endpoint: &Endpoint, out: &mut [u8]) -> Result<usize, SsError> {
+pub(crate) fn encode_address(endpoint: &Endpoint, out: &mut [u8]) -> Result<usize, SsError> {
     socks::encode(endpoint, out).map_err(map_address)
 }
 

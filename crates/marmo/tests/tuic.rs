@@ -8,8 +8,8 @@ use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use marmo_proto::id::Uuid;
 use marmo_proto::tuic::encode_authenticate;
-use marmo_proto::vless::Uuid;
 use marmo_transport::quic::{QuicClientEndpoint, QuicClientOptions, QuicConnection};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

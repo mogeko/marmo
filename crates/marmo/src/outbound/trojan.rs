@@ -7,7 +7,7 @@ use marmo_net::Endpoint;
 use marmo_proto::trojan::{
     COMMAND_CONNECT, COMMAND_UDP_ASSOCIATE, PasswordHash, REQUEST_HEADER_MAX, encode_request_header,
 };
-use marmo_transport::BoxStream;
+use marmo_transport::stream::BoxStream;
 use marmo_transport::tls::TlsClient;
 use tokio::io::AsyncWriteExt;
 use zeroize::Zeroizing;
@@ -41,7 +41,7 @@ pub(crate) struct TrojanOutbound {
 impl crate::outbound::Outbound for TrojanOutbound {
     fn connect<'a>(
         &'a self, target: &'a Endpoint,
-    ) -> marmo_transport::BoxFuture<'a, io::Result<crate::session::Connected>> {
+    ) -> marmo_transport::stream::BoxFuture<'a, io::Result<crate::session::Connected>> {
         Box::pin(async move {
             let (stream, bound) = connect(
                 &self.dialer,
@@ -57,7 +57,8 @@ impl crate::outbound::Outbound for TrojanOutbound {
 
     fn connect_datagram<'a>(
         &'a self, target: &'a Endpoint, _ipv4: bool,
-    ) -> marmo_transport::BoxFuture<'a, io::Result<Option<crate::session::BoxDatagram>>> {
+    ) -> marmo_transport::stream::BoxFuture<'a, io::Result<Option<crate::session::BoxDatagram>>>
+    {
         Box::pin(async move {
             let client = connect_udp(
                 &self.dialer,

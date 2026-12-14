@@ -8,8 +8,8 @@ use marmo_transport::quic::QuicCongestion;
 use tokio::net::{TcpListener, UdpSocket};
 
 use crate::config::MasqueradeKind;
-use crate::masquerade::MasqueradeRuntime;
 use crate::outbound::Outbound;
+use crate::provider::masquerade::MasqueradeRuntime;
 use crate::runtime::Dialer;
 
 use super::serve::{BoundInbound, BoundListener};

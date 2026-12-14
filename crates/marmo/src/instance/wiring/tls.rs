@@ -45,9 +45,9 @@ impl InboundTlsConfig {
             alpn: &self.alpn,
             client_ca: self.client_ca.as_deref(),
             client_auth: match self.client_auth {
-                crate::config::ClientAuth::None => marmo_transport::ClientAuth::None,
-                crate::config::ClientAuth::Optional => marmo_transport::ClientAuth::Optional,
-                crate::config::ClientAuth::Required => marmo_transport::ClientAuth::Required,
+                crate::config::ClientAuth::None => marmo_transport::tls::ClientAuth::None,
+                crate::config::ClientAuth::Optional => marmo_transport::tls::ClientAuth::Optional,
+                crate::config::ClientAuth::Required => marmo_transport::tls::ClientAuth::Required,
             },
             idle_timeout: None,
             handshake_timeout: Some(self.handshake_timeout),

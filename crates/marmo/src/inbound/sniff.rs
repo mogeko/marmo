@@ -10,7 +10,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use marmo_proto::sniff::{self, SNIFF_MAX, SniffError};
-use marmo_transport::BoxStream;
+use marmo_transport::stream::BoxStream;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 
 use crate::config::{SniffProtocol, Sniffing};

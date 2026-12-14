@@ -17,14 +17,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::Config;
 use crate::dns::DnsRuntime;
-use crate::masquerade::{MasqueradeLimits, MasqueradeProvider};
 use crate::metrics::{Metrics, MetricsSink, MetricsSnapshot};
 use crate::outbound::Outbound;
-use crate::process::{ProcessResolver, ProcessRuntime};
+use crate::provider::masquerade::{MasqueradeLimits, MasqueradeProvider};
+use crate::provider::process::{ProcessResolver, ProcessRuntime};
+use crate::provider::ruleset::{DomainSet, IpSet};
 use crate::routing::Router;
-use crate::ruleset::{DomainSet, IpSet};
 use crate::runtime::Dialer;
-use crate::runtime::RuntimeLimits;
 use crate::runtime::Supervisor;
 
 mod bind;
@@ -33,6 +32,7 @@ mod error;
 mod serve;
 mod wiring;
 
+pub use crate::runtime::RuntimeLimits;
 pub use error::{BindError, BuildError, ServeError};
 use serve::BoundInbound;
 pub(crate) use wiring::{InboundSpec, MasqueradeMode, OutboundSpec, OutboundTlsConfig};

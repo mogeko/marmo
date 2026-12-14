@@ -1,8 +1,8 @@
 //! Validated outbound values.
 
 use marmo_net::Endpoint;
+use marmo_proto::id::Uuid;
 use marmo_proto::shadowsocks::Method as SsMethod;
-use marmo_proto::vless::Uuid;
 
 use super::super::raw::{RawOutbound, RawOutboundProtocol};
 use super::super::secret::SecretString;

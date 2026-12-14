@@ -7,6 +7,7 @@
 
 use marmo_net::Endpoint;
 use marmo_proto::http::{parse_absolute, parse_connect_response, parse_request};
+use marmo_proto::id::Uuid;
 use marmo_proto::mux::{
     KEEPALIVE_META, NETWORK_TCP, NETWORK_UDP, STATUS_END, STATUS_KEEP, STATUS_KEEPALIVE,
     STATUS_NEW, encode_end_meta, encode_header, encode_keep_meta, encode_new_meta, parse_meta,
@@ -18,7 +19,7 @@ use marmo_proto::trojan::{
     request_progress as trojan_request_progress,
 };
 use marmo_proto::vless::{
-    COMMAND_MUX, COMMAND_TCP, RequestProgress as VlessProgress, Uuid, is_mux_target,
+    COMMAND_MUX, COMMAND_TCP, RequestProgress as VlessProgress, is_mux_target,
     request_progress as vless_request_progress, udp_progress,
 };
 use marmo_proto::vmess::{

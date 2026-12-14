@@ -1,6 +1,6 @@
 //! Inbound credential and obfuscation values.
 
-use marmo_proto::vless::Uuid;
+use marmo_proto::id::Uuid;
 
 use super::super::raw::RawObfs;
 use super::super::secret::SecretString;

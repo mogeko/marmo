@@ -7,7 +7,7 @@ use support::*;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use marmo_transport::TlsClient;
+use marmo_transport::tls::TlsClient;
 use marmo_transport::tls::TlsClientOptions;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};

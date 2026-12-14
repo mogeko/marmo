@@ -4,14 +4,14 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use marmo_net::Endpoint;
+use marmo_proto::id::Uuid;
 use marmo_proto::shadowsocks::{Key, Method};
 use marmo_proto::trojan::PasswordHash;
-use marmo_proto::vless::Uuid;
 use marmo_proto::vmess::{CmdKey, Security as VmessCipher};
-use marmo_transport::Layer;
 use marmo_transport::h2::H2ClientOptions;
 use marmo_transport::h3::H3ClientOptions;
 use marmo_transport::quic::QuicCongestion;
+use marmo_transport::stream::Layer;
 use marmo_transport::ws::{WsClient, WsClientOptions};
 
 use super::super::error::BindError;

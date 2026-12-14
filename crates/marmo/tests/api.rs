@@ -1,13 +1,17 @@
 //! Public API construction checks.
 //!
-//! These tests use only names reachable from the crate root. They check that a
+//! These tests use only public concept paths. They check that a
 //! complete typed configuration can be built without JSON and that the builder
 //! rejects the same invalid documents as `Config::from_json`.
 
 use marmo::{
-    ClientAuth, Config, CongestionControl, Endpoint, Hysteria2Auth, Hysteria2Congestion,
-    Hysteria2User, Inbound, InboundTls, Limits, Mux, MuxMode, MuxUdp, Outbound, Route, Router,
-    SecretString, TuicUser, Uuid,
+    config::{
+        ClientAuth, Config, CongestionControl, Hysteria2Auth, Hysteria2Congestion, Hysteria2User,
+        Inbound, InboundTls, Limits, Mux, MuxMode, MuxUdp, Outbound, Route, SecretString, TuicUser,
+    },
+    net::Endpoint,
+    protocol::Uuid,
+    routing::Router,
 };
 
 #[test]
@@ -192,7 +196,7 @@ fn builder_rejects_duplicate_tags_and_unknown_targets() {
             tag: "direct".into(),
         })
         .route(Route {
-            rules: vec![marmo::Rule {
+            rules: vec![marmo::config::Rule {
                 domain: None,
                 domain_suffix: None,
                 domain_keyword: None,

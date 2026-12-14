@@ -3,7 +3,7 @@
 //! Only TLS 1.3 is configured. Certificates and keys are PEM or DER text from
 //! config; test-only certificates live in `tests/fixtures/tls/`.
 //!
-//! The adapters operate on the erased [`crate::BoxStream`] boundary so the same
+//! The adapters operate on the erased [`crate::stream::BoxStream`] boundary so the same
 //! layer composes with plain TCP, WebSocket, and HTTP/2 (ADR-0004, ADR-0016).
 
 mod client;

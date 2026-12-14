@@ -3,7 +3,7 @@
 use std::io;
 use std::sync::{Arc, Mutex};
 
-use marmo_transport::BoxFuture;
+use marmo_transport::stream::BoxFuture;
 use marmo_transport::xhttp::PacketPoster;
 
 use super::core::SessionPool;

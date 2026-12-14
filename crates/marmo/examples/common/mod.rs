@@ -24,7 +24,7 @@ pub fn read(path: &str) -> Result<String, Box<dyn Error>> {
 /// `::1`). A name such as `localhost` is not accepted by config validation for
 /// `tls.insecure`.
 pub fn is_loopback(server: &str) -> bool {
-    marmo::Endpoint::parse(server)
+    marmo::net::Endpoint::parse(server)
         .is_ok_and(|endpoint| endpoint.ip().is_some_and(|ip| ip.is_loopback()))
 }
 
@@ -51,8 +51,8 @@ pub fn json_string(value: &str) -> String {
 
 /// Builds, binds, and serves one instance until the process is stopped.
 pub async fn serve(json: String) -> Result<(), Box<dyn Error>> {
-    let config = marmo::Config::from_json(&json)?;
-    let instance = marmo::Instance::builder(config).build()?;
+    let config = marmo::config::Config::from_json(&json)?;
+    let instance = marmo::instance::Instance::builder(config).build()?;
     let bound = instance.bind().await?;
     for address in bound.local_addrs() {
         println!("{} {:?} {}", address.tag, address.network, address.addr);

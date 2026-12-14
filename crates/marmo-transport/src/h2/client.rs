@@ -27,8 +27,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-use crate::BoxStream;
 use crate::grpc::{GrpcRole, GrpcStream};
+use crate::stream::BoxStream;
 use crate::xhttp::{self, XhttpMode, XhttpOptions};
 
 use super::error::H2Error;
@@ -185,7 +185,7 @@ struct LocalPacketPoster {
 impl xhttp::PacketPoster for LocalPacketPoster {
     fn post<'a>(
         &'a self, session_path: &'a str, sequence: u64, data: &'a [u8],
-    ) -> crate::BoxFuture<'a, std::io::Result<()>> {
+    ) -> crate::stream::BoxFuture<'a, std::io::Result<()>> {
         Box::pin(async move {
             self.connection
                 .send_packet_post(&self.xhttp, &self.scheme, session_path, sequence, data)

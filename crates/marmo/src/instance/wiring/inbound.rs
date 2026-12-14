@@ -6,22 +6,22 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use marmo_net::Endpoint;
+use marmo_proto::id::Uuid;
 use marmo_proto::shadowsocks::{Key, Method};
 use marmo_proto::trojan::PasswordHash;
-use marmo_proto::vless::Uuid;
 use marmo_proto::vmess::CmdKey;
-use marmo_transport::Layer;
 use marmo_transport::h2::H2ServerOptions;
 use marmo_transport::h3::H3ServerOptions;
 use marmo_transport::quic::QuicCongestion;
+use marmo_transport::stream::Layer;
 use marmo_transport::tls::TlsServer;
 use marmo_transport::ws::{WsServer, WsServerOptions};
 
 use super::super::error::BindError;
 use crate::config::{CongestionControl, Hysteria2Congestion, Masquerade};
 use crate::inbound::Policy;
-use crate::masquerade::MasqueradeRuntime;
 use crate::metrics::Metrics;
+use crate::provider::masquerade::MasqueradeRuntime;
 use crate::wire::shadowsocks::SaltReplay;
 use crate::wire::vmess::ReplayFilter;
 

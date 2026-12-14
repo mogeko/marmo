@@ -1,7 +1,7 @@
 //! Datagram adapters for protocol clients.
 
 use marmo_net::Endpoint;
-use marmo_transport::BoxFuture;
+use marmo_transport::stream::BoxFuture;
 
 use crate::connection::cool::MuxDatagram;
 use crate::outbound::trojan::TrojanUdpClient;

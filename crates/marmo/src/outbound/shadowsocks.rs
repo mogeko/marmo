@@ -32,7 +32,7 @@ pub(crate) struct ShadowsocksOutbound {
 impl crate::outbound::Outbound for ShadowsocksOutbound {
     fn connect<'a>(
         &'a self, target: &'a Endpoint,
-    ) -> marmo_transport::BoxFuture<'a, io::Result<crate::session::Connected>> {
+    ) -> marmo_transport::stream::BoxFuture<'a, io::Result<crate::session::Connected>> {
         Box::pin(async move {
             let (stream, bound) = connect(
                 &self.dialer,
@@ -43,7 +43,7 @@ impl crate::outbound::Outbound for ShadowsocksOutbound {
             )
             .await?;
             Ok(crate::session::Connected::with_bound(
-                Box::new(stream) as marmo_transport::BoxStream,
+                Box::new(stream) as marmo_transport::stream::BoxStream,
                 bound,
             ))
         })
@@ -51,7 +51,8 @@ impl crate::outbound::Outbound for ShadowsocksOutbound {
 
     fn connect_datagram<'a>(
         &'a self, _target: &'a Endpoint, _ipv4: bool,
-    ) -> marmo_transport::BoxFuture<'a, io::Result<Option<crate::session::BoxDatagram>>> {
+    ) -> marmo_transport::stream::BoxFuture<'a, io::Result<Option<crate::session::BoxDatagram>>>
+    {
         Box::pin(async move {
             let client = crate::wire::shadowsocks::SsUdpClient::connect(
                 &self.dialer,

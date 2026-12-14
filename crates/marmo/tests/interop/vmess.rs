@@ -12,7 +12,7 @@ use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use marmo_net::Endpoint;
-use marmo_proto::vless::Uuid;
+use marmo_proto::id::Uuid;
 use marmo_proto::vmess::{
     CHUNK_WIRE_MAX, COMMAND_TCP, COMMAND_UDP, ChunkDecoder, ChunkEncoder, ChunkProgress, CmdKey,
     OPTION_MASKING, OPTION_PADDING, OPTION_STREAM, REQUEST_HEADER_MAX, Request, RequestProgress,

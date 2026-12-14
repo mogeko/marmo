@@ -57,7 +57,7 @@ use std::time::Duration;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let config = marmo::Config::from_json(r#"{
+    let config = marmo::config::Config::from_json(r#"{
       "inbounds": [
         { "tag": "socks", "protocol": "socks5", "listen": "127.0.0.1:1080" }
       ],
@@ -67,7 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
       "route": { "final": "direct" }
     }"#)?;
 
-    let instance = marmo::Instance::builder(config)
+    let instance = marmo::instance::Instance::builder(config)
         .shutdown_grace(Duration::from_secs(10))
         .build()?;
 

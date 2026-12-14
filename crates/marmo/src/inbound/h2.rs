@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use marmo_net::Endpoint;
 use marmo_transport::h2::{H2Error, H2Server, H2ServerConnection, H2ServerOptions};
-use marmo_transport::{AcceptedStream, BoxFuture, BoxStream, Layer};
+use marmo_transport::stream::{AcceptedStream, BoxFuture, BoxStream, Layer};
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;

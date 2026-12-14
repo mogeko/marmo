@@ -9,13 +9,13 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use marmo_net::Endpoint;
+use marmo_proto::id::Uuid;
 use marmo_proto::tuic::{
     COMMAND_HEARTBEAT, PacketHeader, VERSION, decode_packet, encode_authenticate, encode_connect,
     encode_dissociate, encode_packet,
 };
-use marmo_proto::vless::Uuid;
 use marmo_transport::quic::{QuicClientEndpoint, QuicConnection, QuicRecvStream};
-use marmo_transport::{BoxFuture, BoxStream};
+use marmo_transport::stream::{BoxFuture, BoxStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;

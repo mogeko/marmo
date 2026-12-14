@@ -4,13 +4,14 @@ use std::io;
 use std::sync::{Arc, OnceLock};
 
 use marmo_net::Endpoint;
+use marmo_proto::id::Uuid;
 use marmo_proto::mux::{NETWORK_UDP, STATUS_END, STATUS_KEEP, STATUS_KEEPALIVE, STATUS_NEW};
 use marmo_proto::vless::{
-    COMMAND_TCP, COMMAND_UDP, REQUEST_HEADER_MAX, Uuid, encode_mux_request, encode_request,
+    COMMAND_TCP, COMMAND_UDP, REQUEST_HEADER_MAX, encode_mux_request, encode_request,
 };
 use marmo_transport::h2::H2ClientOptions;
 use marmo_transport::h3::H3ClientOptions;
-use marmo_transport::{BoxFuture, BoxStream, Layer};
+use marmo_transport::stream::{BoxFuture, BoxStream, Layer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
@@ -52,7 +53,7 @@ pub(crate) struct VlessOutbound {
 impl crate::outbound::Outbound for VlessOutbound {
     fn connect<'a>(
         &'a self, target: &'a Endpoint,
-    ) -> marmo_transport::BoxFuture<'a, io::Result<crate::session::Connected>> {
+    ) -> marmo_transport::stream::BoxFuture<'a, io::Result<crate::session::Connected>> {
         Box::pin(async move {
             if self.mux.mode == MuxMode::Protocol {
                 let Some(pool) = self.pool.get() else {
@@ -75,7 +76,8 @@ impl crate::outbound::Outbound for VlessOutbound {
 
     fn connect_datagram<'a>(
         &'a self, target: &'a Endpoint, _ipv4: bool,
-    ) -> marmo_transport::BoxFuture<'a, io::Result<Option<crate::session::BoxDatagram>>> {
+    ) -> marmo_transport::stream::BoxFuture<'a, io::Result<Option<crate::session::BoxDatagram>>>
+    {
         Box::pin(async move {
             if self.mux.udp == MuxUdp::Mux {
                 let Some(pool) = self.pool.get() else {

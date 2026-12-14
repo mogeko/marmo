@@ -1,6 +1,10 @@
 //! Property tests for parsing boundaries that see untrusted text.
 
-use marmo::{Config, Endpoint, Metadata, Network, Router};
+use marmo::{
+    config::Config,
+    net::{Endpoint, Network},
+    routing::{Metadata, Router},
+};
 use marmo_proto::mux::{NETWORK_TCP, encode_new_meta, parse_meta};
 use proptest::prelude::*;
 

@@ -7,7 +7,7 @@ use super::connection::WsConnection;
 use super::error::WsError;
 use super::options::{MAX_HEAD, WsServerOptions, connection_limits};
 use super::stream::{WsStream, read_more};
-use crate::BoxStream;
+use crate::stream::{BoxFuture, BoxStream, Layer, LayerError};
 
 /// A WebSocket server with a fixed path and subprotocol list.
 #[derive(Clone, Debug)]
@@ -85,5 +85,20 @@ impl WsServer {
                 return Err(WsError::Handshake("request head is too large".into()));
             }
         }
+    }
+}
+
+impl Layer for WsServer {
+    fn wrap<'a>(&'a self, _inner: BoxStream) -> BoxFuture<'a, Result<BoxStream, LayerError>> {
+        Box::pin(async { Err(LayerError::Unsupported) })
+    }
+
+    fn accept<'a>(&'a self, inner: BoxStream) -> BoxFuture<'a, Result<BoxStream, LayerError>> {
+        Box::pin(async move {
+            self.accept(inner)
+                .await
+                .map(|connection| connection.stream)
+                .map_err(LayerError::Ws)
+        })
     }
 }

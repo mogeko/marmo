@@ -22,7 +22,7 @@ use crate::config::Process as ProcessConfig;
 /// Identity of the local process that opened a connection.
 ///
 /// Fields are private so the identity cannot leak through a derived `Debug`
-/// on [`Metadata`](crate::Metadata). Use [`ProcessInfo::name`] and
+/// on [`Metadata`](crate::routing::Metadata). Use [`ProcessInfo::name`] and
 /// [`ProcessInfo::path`] to inspect it.
 #[derive(Clone)]
 pub struct ProcessInfo {

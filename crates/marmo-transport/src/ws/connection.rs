@@ -1,6 +1,6 @@
 //! WebSocket connection result.
 
-use crate::BoxStream;
+use crate::stream::BoxStream;
 
 /// A connected WebSocket stream and its negotiated parameters.
 pub struct WsConnection {

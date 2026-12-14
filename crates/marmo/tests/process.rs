@@ -5,7 +5,11 @@ mod support;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use marmo::{BuildError, Config, Instance, ProcessInfo, ProcessRequest, ProcessResolver};
+use marmo::{
+    config::Config,
+    instance::{BuildError, Instance},
+    provider::{ProcessInfo, ProcessRequest, ProcessResolver},
+};
 use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

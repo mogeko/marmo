@@ -7,7 +7,7 @@ use support::*;
 use std::net::Ipv4Addr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use marmo::{Endpoint, Network};
+use marmo::net::{Endpoint, Network};
 use marmo_proto::shadowsocks::{
     Direction, Key, Method, UdpPacket, decode_udp_packet, encode_udp_packet,
 };

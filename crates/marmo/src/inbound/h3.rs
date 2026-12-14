@@ -7,9 +7,9 @@
 use std::sync::Arc;
 
 use marmo_net::Endpoint;
-use marmo_transport::BoxFuture;
 use marmo_transport::h3::{H3Error, H3Server, H3ServerOptions};
 use marmo_transport::quic::QuicConnection;
+use marmo_transport::stream::BoxFuture;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -18,7 +18,12 @@ use crate::runtime::Context;
 use crate::runtime::Deadline;
 
 /// One protocol handler for an accepted HTTP/3 stream.
-pub(crate) type StreamHandler = dyn Fn(marmo_transport::BoxStream, Endpoint, Deadline, CancellationToken) -> BoxFuture<'static, ()>
+pub(crate) type StreamHandler = dyn Fn(
+        marmo_transport::stream::BoxStream,
+        Endpoint,
+        Deadline,
+        CancellationToken,
+    ) -> BoxFuture<'static, ()>
     + Send
     + Sync;
 

@@ -6,7 +6,7 @@ use std::task::{Context as TaskContext, Poll, ready};
 
 use marmo_net::Endpoint;
 use marmo_proto::http::{self, HEAD_MAX, find_head_end};
-use marmo_transport::BoxStream;
+use marmo_transport::stream::BoxStream;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 
@@ -41,7 +41,7 @@ pub(crate) struct HttpOutbound {
 impl crate::outbound::Outbound for HttpOutbound {
     fn connect<'a>(
         &'a self, target: &'a Endpoint,
-    ) -> marmo_transport::BoxFuture<'a, io::Result<crate::session::Connected>> {
+    ) -> marmo_transport::stream::BoxFuture<'a, io::Result<crate::session::Connected>> {
         Box::pin(async move {
             let (stream, bound) = connect(&self.dialer, &self.server, target).await?;
             Ok(crate::session::Connected::with_bound(stream, bound))
@@ -50,7 +50,8 @@ impl crate::outbound::Outbound for HttpOutbound {
 
     fn connect_datagram<'a>(
         &'a self, _target: &'a Endpoint, _ipv4: bool,
-    ) -> marmo_transport::BoxFuture<'a, io::Result<Option<crate::session::BoxDatagram>>> {
+    ) -> marmo_transport::stream::BoxFuture<'a, io::Result<Option<crate::session::BoxDatagram>>>
+    {
         Box::pin(async { Ok(None) })
     }
 }
