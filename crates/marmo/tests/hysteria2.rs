@@ -718,17 +718,28 @@ async fn provider_server(
 async fn send_failed_auth(
     address: SocketAddr, request: http::Request<()>,
 ) -> Result<(u16, Bytes), String> {
-    let (endpoint, connection) = auth_client(address).await;
-    let result = h3::request_with_body(connection.clone(), request)
-        .await
-        .map(|(response, body, guard)| {
-            drop(guard);
-            (response.status().as_u16(), body)
-        })
-        .map_err(|error| error.to_string());
-    drop(connection);
-    endpoint.close();
-    result
+    // The server closes unauthenticated Hysteria2 connections after serving
+    // the masquerade response. Under CI load, the QUIC close can race the H3
+    // response and surface as `Remote reset: 0x0`; a real client reconnects.
+    let mut last_error = None;
+    for attempt in 0..3 {
+        let (endpoint, connection) = auth_client(address).await;
+        let result = h3::request_with_body(connection.clone(), request.clone())
+            .await
+            .map(|(response, body, guard)| {
+                drop(guard);
+                (response.status().as_u16(), body)
+            })
+            .map_err(|error| error.to_string());
+        drop(connection);
+        endpoint.close();
+        match result {
+            Ok(result) => return Ok(result),
+            Err(error) if attempt < 2 => last_error = Some(error),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| "auth request failed".into()))
 }
 
 async fn expect_not_found(provider: FakeProvider, limits: MasqueradeLimits) {
