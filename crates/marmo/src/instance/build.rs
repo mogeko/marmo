@@ -52,6 +52,16 @@ fn masquerade_mode(
     }
 }
 
+/// A port chosen for a `:0` listener can still be unusable for the companion
+/// protocol. Windows reports an excluded or reserved port as
+/// `PermissionDenied` rather than `AddrInUse`, so both are retryable.
+fn retry_ephemeral_bind(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
+    )
+}
+
 impl Instance {
     /// Binds every inbound, builds TLS configurations, and returns the
     /// running-bound state. This is the only startup step that performs I/O.
@@ -155,14 +165,15 @@ impl Instance {
             }
             // A `:0` listener needs a port free for both TCP and, for
             // Shadowsocks, UDP. Another process can take the ephemeral port
-            // between the two binds, so retry a bounded number of times.
+            // between the two binds, and Windows can return `PermissionDenied`
+            // for a port in an excluded range. Retry a bounded number of times.
             let attempts = if spec.listen.port() == 0 { 8 } else { 1 };
             let mut pair = None;
             let mut last_error = None;
             for _ in 0..attempts {
                 let listener = match TcpListener::bind(spec.listen).await {
                     Ok(listener) => listener,
-                    Err(source) if attempts > 1 && source.kind() == io::ErrorKind::AddrInUse => {
+                    Err(source) if attempts > 1 && retry_ephemeral_bind(&source) => {
                         last_error = Some(source);
                         continue;
                     }
@@ -182,9 +193,7 @@ impl Instance {
                 let udp = if matches!(kind, InboundKind::Shadowsocks { .. }) {
                     match UdpSocket::bind(local_addr).await {
                         Ok(socket) => Some(socket),
-                        Err(source)
-                            if attempts > 1 && source.kind() == io::ErrorKind::AddrInUse =>
-                        {
+                        Err(source) if attempts > 1 && retry_ephemeral_bind(&source) => {
                             last_error = Some(source);
                             continue;
                         }
@@ -754,5 +763,24 @@ impl InstanceBuilder {
             inbounds,
             ready: tokio::sync::watch::channel(false).0,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::retry_ephemeral_bind;
+    use std::io;
+
+    #[test]
+    fn retries_excluded_and_colliding_ephemeral_ports() {
+        assert!(retry_ephemeral_bind(&io::Error::from(
+            io::ErrorKind::AddrInUse
+        )));
+        assert!(retry_ephemeral_bind(&io::Error::from(
+            io::ErrorKind::PermissionDenied
+        )));
+        assert!(!retry_ephemeral_bind(&io::Error::from(
+            io::ErrorKind::ConnectionRefused
+        )));
     }
 }

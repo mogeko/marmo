@@ -5,6 +5,10 @@ API stability; APIs and behavior may change between minor releases.
 
 ## Unreleased
 
+- Fix Windows binding of a `:0` TCP/UDP pair: retry when the OS reports the
+  chosen port as `PermissionDenied` (an excluded or reserved range) as well as
+  `AddrInUse`.
+
 - Start the structural refactor under ADR-0056 and ADR-0057: module concept
   paths and thin facades, a hard public-API cut with no compatibility shims,
   one-pass configuration compilation, and capability features for optional
