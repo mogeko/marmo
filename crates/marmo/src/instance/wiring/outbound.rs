@@ -1,4 +1,4 @@
-//! Compiled inbound and outbound state shared by the lifecycle.
+//! Config-to-runtime outbound wiring and compiled outbound state.
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -11,19 +11,17 @@ use marmo_proto::vmess::{CmdKey, Security as VmessCipher};
 use marmo_transport::Layer;
 use marmo_transport::h2::H2ClientOptions;
 use marmo_transport::h3::H3ClientOptions;
-use marmo_transport::quic::{QuicClientOptions, QuicCongestion};
+use marmo_transport::quic::QuicCongestion;
 use marmo_transport::ws::{WsClient, WsClientOptions};
-use zeroize::Zeroize;
 
-use super::super::error::{BindError, BuildError};
-use crate::config::{
-    Bandwidth, HealthCheck, Mux, SecretString, Strategy, UdpRelayMode, XmuxPolicy,
-};
-use crate::direct::Dialer;
+use super::super::error::BindError;
+use crate::config::{Bandwidth, HealthCheck, Mux, SecretString, Strategy, UdpRelayMode};
+use crate::connection::pool::SessionPoolConfig;
 use crate::metrics::Metrics;
 use crate::outbound::{self, Outbound, http_connect};
+use crate::runtime::Dialer;
 
-use super::transport::build_tls_client;
+use super::tls::{OutboundTlsConfig, build_tls_client};
 pub(crate) struct OutboundSpec {
     pub(crate) tag: Arc<str>,
     pub(crate) config: OutboundConfig,
@@ -71,7 +69,9 @@ pub(crate) enum OutboundConfig {
         ws: Option<WsClientOptions>,
         h2: Option<H2ClientOptions>,
         h3: Option<H3ClientOptions>,
-        xmux: Option<XmuxPolicy>,
+        h2_pool: SessionPoolConfig,
+        h3_pool: SessionPoolConfig,
+        h3_keep_alive: Option<Duration>,
     },
     Vmess {
         server: Endpoint,
@@ -82,88 +82,15 @@ pub(crate) enum OutboundConfig {
         ws: Option<WsClientOptions>,
         h2: Option<H2ClientOptions>,
         h3: Option<H3ClientOptions>,
-        xmux: Option<XmuxPolicy>,
+        h2_pool: SessionPoolConfig,
+        h3_pool: SessionPoolConfig,
+        h3_keep_alive: Option<Duration>,
     },
     Selector {
         nodes: Vec<String>,
         strategy: Strategy,
         health_check: Option<HealthCheck>,
     },
-}
-
-pub(crate) fn outbound_tls_config(
-    tls: &crate::config::Tls, server: &Endpoint, tag: &str, default_alpn: Option<&str>,
-    required_alpn: Option<&str>,
-) -> Result<OutboundTlsConfig, BuildError> {
-    let server_name = tls
-        .sni
-        .clone()
-        .or_else(|| server.domain().map(str::to_owned))
-        .or_else(|| server.ip().map(|ip| ip.to_string()))
-        .ok_or_else(|| BuildError::OutboundOption {
-            tag: tag.to_owned(),
-            reason: "tls.sni is required".into(),
-        })?;
-    let alpn = match tls.alpn.clone() {
-        Some(alpn) => alpn,
-        None => default_alpn.map(str::to_owned).into_iter().collect(),
-    };
-    Ok(OutboundTlsConfig {
-        server_name,
-        alpn,
-        required_alpn: tls
-            .required_alpn
-            .clone()
-            .or_else(|| required_alpn.map(str::to_owned)),
-        insecure: tls.insecure,
-        client_certificate: tls.client_certificate.clone(),
-        client_private_key: tls.client_private_key.clone(),
-        handshake_timeout: Duration::from_secs(u64::from(tls.handshake_timeout_s)),
-    })
-}
-
-pub(crate) struct OutboundTlsConfig {
-    pub(crate) server_name: String,
-    pub(crate) alpn: Vec<String>,
-    pub(crate) required_alpn: Option<String>,
-    pub(crate) insecure: bool,
-    pub(crate) client_certificate: Option<String>,
-    pub(crate) client_private_key: Option<String>,
-    pub(crate) handshake_timeout: Duration,
-}
-
-impl OutboundTlsConfig {
-    pub(crate) fn quic_options<'a>(
-        &'a self, idle_timeout: Option<Duration>, congestion: QuicCongestion,
-        brutal_rate: Option<Arc<std::sync::atomic::AtomicU64>>, keep_alive: Option<Duration>,
-        obfs: Option<marmo_transport::quic::ObfsOptions<'a>>, max_streams: u32,
-    ) -> QuicClientOptions<'a> {
-        QuicClientOptions {
-            server_name: &self.server_name,
-            alpn: &self.alpn,
-            insecure: self.insecure,
-            client_certificate: self.client_certificate.as_deref(),
-            client_private_key: self.client_private_key.as_deref(),
-            idle_timeout,
-            keep_alive,
-            handshake_timeout: Some(self.handshake_timeout),
-            congestion: Some(congestion),
-            brutal_rate,
-            obfs,
-            max_streams,
-        }
-    }
-}
-
-impl Drop for OutboundTlsConfig {
-    fn drop(&mut self) {
-        if let Some(certificate) = self.client_certificate.as_mut() {
-            certificate.zeroize();
-        }
-        if let Some(key) = self.client_private_key.as_mut() {
-            key.zeroize();
-        }
-    }
 }
 
 impl OutboundSpec {
@@ -176,7 +103,9 @@ impl OutboundSpec {
     ) -> Result<Arc<dyn Outbound>, BindError> {
         let Self { tag, config } = self;
         Ok(match config {
-            OutboundConfig::Direct => Arc::new(crate::direct::DirectOutbound::new(dialer.clone())),
+            OutboundConfig::Direct => {
+                Arc::new(crate::outbound::direct::DirectOutbound::new(dialer.clone()))
+            }
             OutboundConfig::Http { server } => Arc::new(http_connect::HttpOutbound {
                 server,
                 dialer: dialer.clone(),
@@ -251,7 +180,9 @@ impl OutboundSpec {
                 ws,
                 h2,
                 h3,
-                xmux,
+                h2_pool,
+                h3_pool,
+                h3_keep_alive,
             } => {
                 let (layers, h3_tls) = if h3.is_some() {
                     (Vec::new(), tls.map(Arc::new))
@@ -276,7 +207,9 @@ impl OutboundSpec {
                     h3_runtime: OnceLock::new(),
                     h2_pool: OnceLock::new(),
                     pool: OnceLock::new(),
-                    xmux,
+                    h2_pool_config: h2_pool,
+                    h3_pool_config: h3_pool,
+                    h3_keep_alive,
                     metrics: Arc::clone(metrics),
                     dialer: dialer.clone(),
                 })
@@ -290,7 +223,9 @@ impl OutboundSpec {
                 ws,
                 h2,
                 h3,
-                xmux,
+                h2_pool,
+                h3_pool,
+                h3_keep_alive,
             } => {
                 let (layers, h3_tls) = if h3.is_some() {
                     (Vec::new(), tls.map(Arc::new))
@@ -316,7 +251,9 @@ impl OutboundSpec {
                     h3_runtime: OnceLock::new(),
                     h2_pool: OnceLock::new(),
                     pool: OnceLock::new(),
-                    xmux,
+                    h2_pool_config: h2_pool,
+                    h3_pool_config: h3_pool,
+                    h3_keep_alive,
                     metrics: Arc::clone(metrics),
                     dialer: dialer.clone(),
                 })

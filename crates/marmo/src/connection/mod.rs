@@ -1,10 +1,9 @@
-//! Mux.Cool frame IO over a byte stream.
+//! Carrier contract, session pools, and Mux.Cool frame I/O.
 //!
 //! The frame codec lives in `marmo_proto::mux`; this module adds bounded
-//! streaming reads and serialized writes. The connection plane lives in the
-//! `pool` and `cool` submodules.
+//! streaming reads and serialized writes. The carrier pool and Mux.Cool
+//! connection live in the `pool` and `cool` submodules.
 
-pub(crate) mod capability;
 pub(crate) mod cool;
 pub(crate) mod pool;
 

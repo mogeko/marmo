@@ -1,6 +1,6 @@
 //! HTTP/2 connection factory and pool instantiation (ADR-0031, ADR-0043).
 //!
-//! The pool machinery lives in [`crate::mux::pool`] because QUIC and Mux.Cool
+//! The pool machinery lives in [`crate::connection::pool`] because QUIC and Mux.Cool
 //! reuse it. This module only knows how to dial TCP + TLS, perform the HTTP/2
 //! handshake, and adapt the transport connection to the session carrier.
 
@@ -11,74 +11,12 @@ use marmo_net::Endpoint;
 use marmo_transport::h2::{H2Client, H2ClientConnection, H2ClientOptions, H2Mode};
 use marmo_transport::{BoxFuture, BoxStream, Layer};
 
-use crate::config::XmuxPolicy;
-use crate::direct::Dialer;
+use crate::connection::pool::{SessionConnection, SessionDialer, SessionPool};
 use crate::metrics::{MetricEvent, Metrics};
-use crate::mux::pool::{
-    Backpressure, ReusePolicy, Selection, SessionConnection, SessionDialer, SessionPool,
-    SessionPoolConfig,
-};
-
-/// Physical HTTP/2 connections per outbound.
-const MAX_CONNECTIONS: usize = 4;
-/// Concurrent streams per HTTP/2 connection.
-const MAX_STREAMS: usize = 16;
-/// Logical streams in flight per outbound.
-const MAX_IN_FLIGHT: usize = MAX_CONNECTIONS * MAX_STREAMS;
-/// Safety cap when XMUX leaves the connection target open.
-const MAX_XMUX_CONNECTIONS: usize = 16;
-/// XMUX per-connection session cap.
-const MAX_XMUX_STREAMS: usize = 64;
-/// XMUX in-flight cap.
-const MAX_XMUX_IN_FLIGHT: usize = 256;
+use crate::runtime::Dialer;
 
 /// The HTTP/2 outbound pool.
 pub(crate) type H2Pool = SessionPool<H2Connection>;
-
-/// HTTP/2 pool bounds, optionally overridden by XMUX.
-pub(crate) fn pool_config(xmux: Option<XmuxPolicy>, packet: bool) -> SessionPoolConfig {
-    let Some(policy) = xmux else {
-        return SessionPoolConfig {
-            max_connections: MAX_CONNECTIONS,
-            max_streams_per_connection: MAX_STREAMS,
-            max_in_flight: MAX_IN_FLIGHT,
-            max_migrations: 0,
-            backpressure: Backpressure::Wait,
-            selection: Selection::RoundRobin,
-            reuse: ReusePolicy::default(),
-        };
-    };
-    let target = usize::try_from(policy.sample_connections()).unwrap_or(0);
-    let concurrency = usize::try_from(policy.sample_concurrency()).unwrap_or(0);
-    let max_connections = if target == 0 {
-        if concurrency > 0 {
-            MAX_XMUX_CONNECTIONS
-        } else {
-            1
-        }
-    } else {
-        target.min(MAX_XMUX_CONNECTIONS)
-    };
-    let max_streams = if concurrency == 0 {
-        MAX_XMUX_STREAMS
-    } else {
-        concurrency.min(MAX_XMUX_STREAMS)
-    };
-    SessionPoolConfig {
-        max_connections,
-        max_streams_per_connection: max_streams,
-        max_in_flight: (max_connections * max_streams).min(MAX_XMUX_IN_FLIGHT),
-        max_migrations: if packet { max_connections.min(16) } else { 0 },
-        backpressure: Backpressure::Wait,
-        selection: Selection::Random,
-        reuse: ReusePolicy {
-            max_reuse_times: policy.c_max_reuse_times,
-            max_requests: policy.h_max_request_times,
-            max_reusable: policy.h_max_reusable_secs,
-            eager_fill: target > 0,
-        },
-    }
-}
 
 /// Dials TCP, applies TLS, and performs the HTTP/2 handshake.
 pub(crate) struct H2Dialer {

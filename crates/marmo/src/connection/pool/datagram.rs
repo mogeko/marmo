@@ -5,7 +5,7 @@ use marmo_transport::BoxFuture;
 use tokio::sync::{OwnedSemaphorePermit, watch};
 
 use super::error::notify_capacity;
-use crate::outbound::datagram::{BoxDatagram, Datagram, DatagramError};
+use crate::session::{BoxDatagram, Datagram, DatagramError};
 
 pub(super) struct PooledDatagram {
     pub(super) inner: BoxDatagram,

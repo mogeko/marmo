@@ -8,14 +8,15 @@ use std::time::Duration;
 use tokio::task::JoinSet;
 use tokio::time::{interval, timeout};
 
+use crate::inbound::Policy;
 use crate::inbound::{self};
 use crate::metrics::MetricEvent;
-use crate::sniff::Policy;
 
 use super::super::ServeError;
-use super::super::context::{Context, InboundKind};
+use super::super::wiring::InboundKind;
 use super::bound::ConnectionGuard;
 use super::common::reap_finished;
+use crate::runtime::Context;
 pub(super) async fn serve_quic_inbound(
     tag: Arc<str>, kind: InboundKind, endpoint: marmo_transport::quic::QuicServerEndpoint,
     sniffing: Option<Policy>, context: Arc<Context>,

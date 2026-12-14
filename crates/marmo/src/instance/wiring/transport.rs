@@ -1,4 +1,4 @@
-//! Compiled inbound and outbound state shared by the lifecycle.
+//! Config-to-runtime transport stacks and session-pool construction.
 
 use std::sync::Arc;
 
@@ -6,18 +6,19 @@ use marmo_net::Endpoint;
 use marmo_transport::grpc::GrpcOptions;
 use marmo_transport::h2::{DEFAULT_MAX_STREAMS, H2ClientOptions, H2Mode, H2ServerOptions};
 use marmo_transport::h3::{H3ClientOptions, H3ServerOptions};
-use marmo_transport::tls::{TlsClient, TlsClientOptions, TlsServer, TlsServerOptions};
 use marmo_transport::ws::{WsClientOptions, WsServerOptions};
 use marmo_transport::xhttp::{
     XhttpAutoTable, XhttpMode, XhttpOptions, XhttpPacketTable, XhttpSessionTable,
 };
 
-use super::super::error::{BindError, BuildError};
-use crate::config::{StreamNetwork, StreamTransport, XhttpMode as ConfigXhttpMode, XmuxPolicy};
-use crate::metrics::{MetricEvent, Metrics};
+use super::super::error::BuildError;
+use crate::config::{
+    StreamNetwork, StreamTransport, XhttpMode as ConfigXhttpMode, XmuxPolicy, XmuxRange,
+};
+use crate::connection::pool::{
+    Backpressure, ReusePolicy, SampleRange, Selection, SessionPoolConfig,
+};
 
-use super::inbound::InboundTlsConfig;
-use super::outbound::OutboundTlsConfig;
 pub(super) fn is_h3_alpn(alpn: &[String]) -> bool {
     alpn.len() == 1 && alpn[0] == "h3"
 }
@@ -28,12 +29,14 @@ pub(super) type ServerTransport = (
     Option<H3ServerOptions>,
 );
 
-pub(super) type ClientTransport = (
-    Option<WsClientOptions>,
-    Option<H2ClientOptions>,
-    Option<H3ClientOptions>,
-    Option<XmuxPolicy>,
-);
+pub(crate) struct ClientTransport {
+    pub(crate) ws: Option<WsClientOptions>,
+    pub(crate) h2: Option<H2ClientOptions>,
+    pub(crate) h3: Option<H3ClientOptions>,
+    pub(crate) h2_pool: SessionPoolConfig,
+    pub(crate) h3_pool: SessionPoolConfig,
+    pub(crate) h3_keep_alive: Option<std::time::Duration>,
+}
 
 fn xhttp_mode(mode: Option<ConfigXhttpMode>) -> XhttpMode {
     match mode.unwrap_or_default() {
@@ -146,33 +149,54 @@ pub(crate) fn client_transport(
     tag: &str,
 ) -> Result<ClientTransport, BuildError> {
     let Some(transport) = transport else {
-        return Ok((None, None, None, None));
+        return Ok(ClientTransport {
+            ws: None,
+            h2: None,
+            h3: None,
+            h2_pool: h2_pool_config(None, false),
+            h3_pool: h3_pool_config(None, false),
+            h3_keep_alive: None,
+        });
     };
     match transport.network {
-        StreamNetwork::Tcp => Ok((None, None, None, None)),
-        StreamNetwork::Ws => Ok((
-            Some(WsClientOptions {
+        StreamNetwork::Tcp => Ok(ClientTransport {
+            ws: None,
+            h2: None,
+            h3: None,
+            h2_pool: h2_pool_config(None, false),
+            h3_pool: h3_pool_config(None, false),
+            h3_keep_alive: None,
+        }),
+        StreamNetwork::Ws => Ok(ClientTransport {
+            ws: Some(WsClientOptions {
                 host: transport_host(transport, tls, server, tag, "ws")?,
                 path: transport.path.clone(),
                 subprotocols: transport.subprotocols.clone().unwrap_or_default(),
                 compression: transport.compression,
             }),
-            None,
-            None,
-            None,
-        )),
-        StreamNetwork::H2 => Ok((
-            None,
-            Some(H2ClientOptions {
+            h2: None,
+            h3: None,
+            h2_pool: h2_pool_config(None, false),
+            h3_pool: h3_pool_config(None, false),
+            h3_keep_alive: None,
+        }),
+        StreamNetwork::H2 => {
+            let h2 = H2ClientOptions {
                 host: transport_host(transport, tls, server, tag, "h2")?,
                 path: transport.path.clone(),
                 tls: tls.is_some(),
                 mode: H2Mode::Tunnel,
                 keep_alive: None,
-            }),
-            None,
-            None,
-        )),
+            };
+            Ok(ClientTransport {
+                ws: None,
+                h2_pool: h2_pool_config(None, h2.is_packet_up()),
+                h2: Some(h2),
+                h3: None,
+                h3_pool: h3_pool_config(None, false),
+                h3_keep_alive: None,
+            })
+        }
         StreamNetwork::Grpc => {
             let service = transport.service_name.as_deref().unwrap_or_default();
             let options = GrpcOptions::new(service)
@@ -181,18 +205,21 @@ pub(crate) fn client_transport(
                     tag: tag.to_owned(),
                     reason: error.to_string(),
                 })?;
-            Ok((
-                None,
-                Some(H2ClientOptions {
-                    host: transport_host(transport, tls, server, tag, "grpc")?,
-                    path: transport.path.clone(),
-                    tls: tls.is_some(),
-                    mode: H2Mode::Grpc(options),
-                    keep_alive: None,
-                }),
-                None,
-                None,
-            ))
+            let h2 = H2ClientOptions {
+                host: transport_host(transport, tls, server, tag, "grpc")?,
+                path: transport.path.clone(),
+                tls: tls.is_some(),
+                mode: H2Mode::Grpc(options),
+                keep_alive: None,
+            };
+            Ok(ClientTransport {
+                ws: None,
+                h2_pool: h2_pool_config(None, h2.is_packet_up()),
+                h2: Some(h2),
+                h3: None,
+                h3_pool: h3_pool_config(None, false),
+                h3_keep_alive: None,
+            })
         }
         StreamNetwork::Xhttp => {
             let mode = xhttp_mode(transport.mode);
@@ -206,28 +233,34 @@ pub(crate) fn client_transport(
             let host = transport_host(transport, tls, server, tag, "xhttp")?;
             let xmux = XmuxPolicy::resolve(transport.xmux);
             if tls.is_some_and(|tls| tls.alpn.as_deref().is_some_and(is_h3_alpn)) {
-                return Ok((
-                    None,
-                    None,
-                    Some(H3ClientOptions {
-                        host,
-                        xhttp: options,
-                    }),
-                    Some(xmux),
-                ));
-            }
-            Ok((
-                None,
-                Some(H2ClientOptions {
+                let h3 = H3ClientOptions {
                     host,
-                    path: options.path().to_owned(),
-                    tls: tls.is_some(),
-                    mode: H2Mode::Xhttp(options),
-                    keep_alive: xmux.h2_keep_alive(),
-                }),
-                None,
-                Some(xmux),
-            ))
+                    xhttp: options,
+                };
+                return Ok(ClientTransport {
+                    ws: None,
+                    h2: None,
+                    h2_pool: h2_pool_config(Some(xmux), false),
+                    h3_pool: h3_pool_config(Some(xmux), h3.is_packet_up()),
+                    h3_keep_alive: xmux.h3_keep_alive(),
+                    h3: Some(h3),
+                });
+            }
+            let h2 = H2ClientOptions {
+                host,
+                path: options.path().to_owned(),
+                tls: tls.is_some(),
+                mode: H2Mode::Xhttp(options),
+                keep_alive: xmux.h2_keep_alive(),
+            };
+            Ok(ClientTransport {
+                ws: None,
+                h2_pool: h2_pool_config(Some(xmux), h2.is_packet_up()),
+                h2: Some(h2),
+                h3: None,
+                h3_pool: h3_pool_config(Some(xmux), false),
+                h3_keep_alive: xmux.h3_keep_alive(),
+            })
         }
     }
 }
@@ -266,57 +299,114 @@ fn host_from_ip(ip: std::net::IpAddr) -> String {
     }
 }
 
-pub(super) fn build_tls_server(
-    tls: &InboundTlsConfig, tag: &str, metrics: &Arc<Metrics>,
-) -> Result<Arc<TlsServer>, BindError> {
-    let options = TlsServerOptions {
-        certificate: &tls.certificate,
-        private_key: &tls.private_key,
-        alpn: &tls.alpn,
-        client_ca: tls.client_ca.as_deref(),
-        client_auth: transport_client_auth(tls.client_auth),
-        handshake_timeout: Some(tls.handshake_timeout),
-    };
-    let server = TlsServer::new(&options).map_err(|error| BindError::Tls {
-        tag: tag.to_owned(),
-        reason: error.to_string(),
-    })?;
-    let metrics = Arc::clone(metrics);
-    Ok(Arc::new(server.with_timeout_observer(Arc::new(
-        move || {
-            metrics.record(MetricEvent::HandshakeTimeout);
-        },
-    ))))
-}
+/// Physical HTTP/2 connections per outbound.
+const MAX_CONNECTIONS: usize = 4;
+/// Concurrent streams per HTTP/2 connection.
+const MAX_STREAMS: usize = 16;
+/// Logical streams in flight per outbound.
+const MAX_IN_FLIGHT: usize = MAX_CONNECTIONS * MAX_STREAMS;
+/// Safety cap when XMUX leaves the connection target open.
+const MAX_XMUX_CONNECTIONS: usize = 16;
+/// XMUX per-connection session cap.
+const MAX_XMUX_STREAMS: usize = 64;
+/// XMUX in-flight cap.
+const MAX_XMUX_IN_FLIGHT: usize = 256;
 
-pub(super) fn build_tls_client(
-    tls: &OutboundTlsConfig, tag: &str, metrics: &Arc<Metrics>,
-) -> Result<Arc<TlsClient>, BindError> {
-    let options = TlsClientOptions {
-        server_name: &tls.server_name,
-        alpn: &tls.alpn,
-        required_alpn: tls.required_alpn.as_deref(),
-        insecure: tls.insecure,
-        client_certificate: tls.client_certificate.as_deref(),
-        client_private_key: tls.client_private_key.as_deref(),
-        handshake_timeout: Some(tls.handshake_timeout),
+/// HTTP/2 pool bounds, optionally overridden by XMUX.
+pub(crate) fn h2_pool_config(xmux: Option<XmuxPolicy>, packet: bool) -> SessionPoolConfig {
+    let Some(policy) = xmux else {
+        return SessionPoolConfig {
+            max_connections: MAX_CONNECTIONS,
+            max_streams_per_connection: MAX_STREAMS,
+            max_in_flight: MAX_IN_FLIGHT,
+            max_migrations: 0,
+            backpressure: Backpressure::Wait,
+            selection: Selection::RoundRobin,
+            reuse: ReusePolicy::default(),
+        };
     };
-    let client = TlsClient::new(&options).map_err(|error| BindError::Tls {
-        tag: tag.to_owned(),
-        reason: error.to_string(),
-    })?;
-    let metrics = Arc::clone(metrics);
-    Ok(Arc::new(client.with_timeout_observer(Arc::new(
-        move || {
-            metrics.record(MetricEvent::HandshakeTimeout);
+    let target = usize::try_from(policy.sample_connections()).unwrap_or(0);
+    let concurrency = usize::try_from(policy.sample_concurrency()).unwrap_or(0);
+    let max_connections = if target == 0 {
+        if concurrency > 0 {
+            MAX_XMUX_CONNECTIONS
+        } else {
+            1
+        }
+    } else {
+        target.min(MAX_XMUX_CONNECTIONS)
+    };
+    let max_streams = if concurrency == 0 {
+        MAX_XMUX_STREAMS
+    } else {
+        concurrency.min(MAX_XMUX_STREAMS)
+    };
+    SessionPoolConfig {
+        max_connections,
+        max_streams_per_connection: max_streams,
+        max_in_flight: (max_connections * max_streams).min(MAX_XMUX_IN_FLIGHT),
+        max_migrations: if packet { max_connections.min(16) } else { 0 },
+        backpressure: Backpressure::Wait,
+        selection: Selection::Random,
+        reuse: ReusePolicy {
+            max_reuse_times: policy.c_max_reuse_times.map(sample_range),
+            max_requests: policy.h_max_request_times.map(sample_range),
+            max_reusable: policy.h_max_reusable_secs.map(sample_range),
+            eager_fill: target > 0,
         },
-    ))))
-}
-
-fn transport_client_auth(auth: crate::config::ClientAuth) -> marmo_transport::tls::ClientAuth {
-    match auth {
-        crate::config::ClientAuth::None => marmo_transport::tls::ClientAuth::None,
-        crate::config::ClientAuth::Optional => marmo_transport::tls::ClientAuth::Optional,
-        crate::config::ClientAuth::Required => marmo_transport::tls::ClientAuth::Required,
     }
+}
+
+/// One H3 connection when XMUX is absent.
+const DEFAULT_CONNECTIONS: usize = 1;
+/// QUIC stream budget per connection.
+const DEFAULT_STREAMS: usize = 64;
+
+/// H3 pool bounds, optionally overridden by XMUX.
+pub(crate) fn h3_pool_config(xmux: Option<XmuxPolicy>, packet: bool) -> SessionPoolConfig {
+    let Some(policy) = xmux else {
+        return SessionPoolConfig {
+            max_connections: DEFAULT_CONNECTIONS,
+            max_streams_per_connection: DEFAULT_STREAMS,
+            max_in_flight: DEFAULT_CONNECTIONS * DEFAULT_STREAMS,
+            max_migrations: 0,
+            backpressure: Backpressure::Wait,
+            selection: Selection::LeastLoaded,
+            reuse: ReusePolicy::default(),
+        };
+    };
+    let target = usize::try_from(policy.sample_connections()).unwrap_or(0);
+    let concurrency = usize::try_from(policy.sample_concurrency()).unwrap_or(0);
+    let max_connections = if target == 0 {
+        if concurrency > 0 {
+            MAX_XMUX_CONNECTIONS
+        } else {
+            DEFAULT_CONNECTIONS
+        }
+    } else {
+        target.min(MAX_XMUX_CONNECTIONS)
+    };
+    let max_streams = if concurrency == 0 {
+        MAX_XMUX_STREAMS
+    } else {
+        concurrency.min(MAX_XMUX_STREAMS)
+    };
+    SessionPoolConfig {
+        max_connections,
+        max_streams_per_connection: max_streams,
+        max_in_flight: (max_connections * max_streams).min(MAX_XMUX_IN_FLIGHT),
+        max_migrations: if packet { max_connections.min(16) } else { 0 },
+        backpressure: Backpressure::Wait,
+        selection: Selection::Random,
+        reuse: ReusePolicy {
+            max_reuse_times: policy.c_max_reuse_times.map(sample_range),
+            max_requests: policy.h_max_request_times.map(sample_range),
+            max_reusable: policy.h_max_reusable_secs.map(sample_range),
+            eager_fill: target > 0,
+        },
+    }
+}
+
+fn sample_range(range: XmuxRange) -> SampleRange {
+    SampleRange::new(range.from(), range.to())
 }

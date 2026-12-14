@@ -8,7 +8,7 @@ use marmo_transport::xhttp::PacketPoster;
 use marmo_transport::{BoxFuture, BoxStream};
 
 use super::error::unsupported;
-use crate::outbound::datagram::BoxDatagram;
+use crate::session::BoxDatagram;
 
 pub(crate) trait SessionConnection: Send + Sync + 'static {
     /// Opens one stream, or fails when the connection is gone.

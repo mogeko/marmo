@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::config::{IDLE, KEEPALIVE, READ_BUFFER};
 use super::connection::{ConnectionState, FrameData, SessionEntry, Sessions, WriteCommand};
-use crate::mux::{Frame, MuxReader, MuxWriter};
+use crate::connection::{Frame, MuxReader, MuxWriter};
 use marmo_transport::BoxStream;
 
 pub(super) async fn driver(

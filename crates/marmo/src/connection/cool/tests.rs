@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::config::MAX_SESSIONS;
 use super::*;
-use crate::mux::{MuxReader, MuxWriter};
+use crate::connection::{MuxReader, MuxWriter};
 
 struct EchoDialer {
     dials: Arc<AtomicUsize>,

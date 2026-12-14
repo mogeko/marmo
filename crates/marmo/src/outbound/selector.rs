@@ -13,8 +13,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::{HealthCheck, Strategy};
 use crate::metrics::{MetricEvent, Metrics};
-use crate::outbound::datagram::BoxDatagram;
-use crate::outbound::{Connected, Outbound};
+use crate::outbound::Outbound;
+use crate::session::BoxDatagram;
+use crate::session::Connected;
 
 /// A selector outbound over a flat list of nodes (ADR-0006).
 pub(crate) struct SelectorOutbound {
@@ -256,8 +257,7 @@ mod tests {
 
         fn connect_datagram<'a>(
             &'a self, _target: &'a Endpoint, _ipv4: bool,
-        ) -> BoxFuture<'a, std::io::Result<Option<crate::outbound::datagram::BoxDatagram>>>
-        {
+        ) -> BoxFuture<'a, std::io::Result<Option<crate::session::BoxDatagram>>> {
             Box::pin(async { Ok(None) })
         }
     }

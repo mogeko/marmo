@@ -13,7 +13,9 @@ mod slot;
 mod stream;
 mod traits;
 
-pub(crate) use self::config::{Backpressure, ReusePolicy, Selection, SessionPoolConfig};
+pub(crate) use self::config::{
+    Backpressure, ReusePolicy, SampleRange, Selection, SessionPoolConfig,
+};
 pub(crate) use self::core::SessionPool;
 pub(crate) use self::traits::{SessionConnection, SessionDialer};
 

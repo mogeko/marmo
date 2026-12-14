@@ -21,13 +21,13 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-use crate::deadline::{Deadline, wait_for_activity};
-use crate::instance::Context;
-use crate::outbound::datagram::{BoxDatagram, DatagramError};
+use crate::inbound::sniff::{self, Policy};
 use crate::outbound::trojan::tls_error;
 use crate::routing::{Action, Metadata};
-use crate::sniff::{self, Policy};
-use crate::trojan::{FrameReader, write_frame};
+use crate::runtime::Context;
+use crate::runtime::{Deadline, wait_for_activity};
+use crate::session::{BoxDatagram, DatagramError};
+use crate::wire::trojan::{FrameReader, write_frame};
 
 /// Bounded queue between the frame reader and the outbound reply task.
 const UDP_QUEUE: usize = 16;

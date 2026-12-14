@@ -11,6 +11,9 @@ use tokio::runtime::Handle;
 use crate::config::{Inbound, MasqueradeKind, Outbound as ConfigOutbound, VmessSecurity};
 #[cfg(feature = "dns")]
 use crate::dns::DnsRuntime;
+use crate::inbound::Policy;
+use crate::inbound::hysteria2::Hysteria2AuthState;
+use crate::inbound::tuic::TuicCredentials;
 use crate::masquerade::{
     MAX_MASQUERADE_PROVIDERS, MasqueradeLimits, MasqueradeProvider, MasqueradeRuntime,
 };
@@ -18,15 +21,13 @@ use crate::metrics::{Metrics, MetricsSink};
 use crate::process::{ProcessResolver, ProcessRuntime};
 use crate::routing::Router;
 use crate::ruleset::{DomainSet, IpSet, RuleSets};
-use crate::shadowsocks::credentials;
-use crate::sniff::Policy;
-use crate::supervisor::Supervisor;
+use crate::runtime::Supervisor;
 
 use super::bind::masquerade_mode;
-use super::context::{
-    Hysteria2AuthState, InboundConfig, InboundSpec, InboundTlsConfig, OutboundConfig, OutboundSpec,
-    TuicCredentials, client_transport, hysteria2_congestion, outbound_tls_config, quic_congestion,
-    server_transport, transport_default_alpn,
+use super::wiring::{
+    InboundConfig, InboundSpec, InboundTlsConfig, OutboundConfig, OutboundSpec, client_transport,
+    hysteria2_congestion, outbound_tls_config, quic_congestion, server_transport,
+    shadowsocks_credentials, transport_default_alpn,
 };
 use super::{BuildError, Instance, InstanceBuilder};
 
@@ -208,11 +209,12 @@ impl InstanceBuilder {
                 Inbound::Shadowsocks {
                     method, password, ..
                 } => {
-                    let (method, key) = credentials(Some(method.as_str()), Some(password.expose()))
-                        .map_err(|error| BuildError::Credentials {
-                            tag: tag.to_owned(),
-                            reason: error.to_string(),
-                        })?;
+                    let (method, key) =
+                        shadowsocks_credentials(Some(method.as_str()), Some(password.expose()))
+                            .map_err(|error| BuildError::Credentials {
+                                tag: tag.to_owned(),
+                                reason: error.to_string(),
+                            })?;
                     InboundConfig::Shadowsocks { method, key }
                 }
                 Inbound::Trojan {
@@ -362,11 +364,12 @@ impl InstanceBuilder {
                     password,
                     ..
                 } => {
-                    let (method, key) = credentials(Some(method.as_str()), Some(password.expose()))
-                        .map_err(|error| BuildError::Credentials {
-                            tag: tag.to_owned(),
-                            reason: error.to_string(),
-                        })?;
+                    let (method, key) =
+                        shadowsocks_credentials(Some(method.as_str()), Some(password.expose()))
+                            .map_err(|error| BuildError::Credentials {
+                                tag: tag.to_owned(),
+                                reason: error.to_string(),
+                            })?;
                     OutboundConfig::Shadowsocks {
                         server: server.clone(),
                         method,
@@ -430,13 +433,15 @@ impl InstanceBuilder {
                     mux,
                     ..
                 } => {
-                    let (ws, h2, h3, xmux) =
-                        client_transport(transport.as_ref(), tls.as_ref(), server, tag)?;
-                    let default_alpn =
-                        transport_default_alpn(ws.as_ref(), h2.as_ref(), h3.as_ref());
-                    let required_alpn = if h3.is_some() {
+                    let client = client_transport(transport.as_ref(), tls.as_ref(), server, tag)?;
+                    let default_alpn = transport_default_alpn(
+                        client.ws.as_ref(),
+                        client.h2.as_ref(),
+                        client.h3.as_ref(),
+                    );
+                    let required_alpn = if client.h3.is_some() {
                         Some("h3")
-                    } else if h2.is_some() {
+                    } else if client.h2.is_some() {
                         Some("h2")
                     } else {
                         None
@@ -452,10 +457,12 @@ impl InstanceBuilder {
                         uuid: Arc::new(uuid.clone()),
                         tls,
                         mux: *mux,
-                        ws,
-                        h2,
-                        h3,
-                        xmux,
+                        ws: client.ws,
+                        h2: client.h2,
+                        h3: client.h3,
+                        h2_pool: client.h2_pool,
+                        h3_pool: client.h3_pool,
+                        h3_keep_alive: client.h3_keep_alive,
                     }
                 }
                 ConfigOutbound::Vmess {
@@ -467,13 +474,15 @@ impl InstanceBuilder {
                     security,
                     ..
                 } => {
-                    let (ws, h2, h3, xmux) =
-                        client_transport(transport.as_ref(), tls.as_ref(), server, tag)?;
-                    let default_alpn =
-                        transport_default_alpn(ws.as_ref(), h2.as_ref(), h3.as_ref());
-                    let required_alpn = if h3.is_some() {
+                    let client = client_transport(transport.as_ref(), tls.as_ref(), server, tag)?;
+                    let default_alpn = transport_default_alpn(
+                        client.ws.as_ref(),
+                        client.h2.as_ref(),
+                        client.h3.as_ref(),
+                    );
+                    let required_alpn = if client.h3.is_some() {
                         Some("h3")
-                    } else if h2.is_some() {
+                    } else if client.h2.is_some() {
                         Some("h2")
                     } else {
                         None
@@ -494,10 +503,12 @@ impl InstanceBuilder {
                         security,
                         mux: *mux,
                         tls,
-                        ws,
-                        h2,
-                        h3,
-                        xmux,
+                        ws: client.ws,
+                        h2: client.h2,
+                        h3: client.h3,
+                        h2_pool: client.h2_pool,
+                        h3_pool: client.h3_pool,
+                        h3_keep_alive: client.h3_keep_alive,
                     }
                 }
                 ConfigOutbound::Selector {

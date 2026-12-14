@@ -24,14 +24,15 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{Mux, MuxMode, SecretString, UdpRelayMode};
-use crate::direct::Dialer;
-use crate::metrics::{MetricEvent, Metrics};
-use crate::mux::pool::{
+use crate::connection::pool::{
     Backpressure, ReusePolicy, Selection, SessionConnection, SessionDialer, SessionPool,
     SessionPoolConfig,
 };
-use crate::outbound::datagram::{BoxDatagram, Datagram, DatagramError};
-use crate::outbound::{Connected, Outbound};
+use crate::metrics::{MetricEvent, Metrics};
+use crate::outbound::Outbound;
+use crate::runtime::Dialer;
+use crate::session::Connected;
+use crate::session::{BoxDatagram, Datagram, DatagramError};
 
 /// Maximum UDP associations per QUIC connection.
 const MAX_ASSOCIATIONS: usize = 128;

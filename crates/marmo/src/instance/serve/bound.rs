@@ -10,12 +10,13 @@ use tokio::net::{TcpListener, UdpSocket};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
+use crate::inbound::Policy;
 use crate::metrics::{MetricEvent, Metrics, MetricsSnapshot};
-use crate::sniff::Policy;
 
-use super::super::context::{Context, InboundKind};
+use super::super::wiring::InboundKind;
 use super::super::{BoundAddr, BoundInstance, InstanceHandle, ServeError};
 use super::dispatch::serve_inbound;
+use crate::runtime::Context;
 pub(super) struct ConnectionGuard(pub(super) Arc<Metrics>);
 
 impl Drop for ConnectionGuard {
@@ -123,7 +124,7 @@ impl BoundInstance {
             router: self.router,
             metrics: self.metrics,
             process: self.process,
-            direct: Arc::new(crate::direct::DirectOutbound::new(dialer.clone())),
+            direct: Arc::new(crate::outbound::direct::DirectOutbound::new(dialer.clone())),
             dialer,
             outbounds: self.outbounds,
             limits,

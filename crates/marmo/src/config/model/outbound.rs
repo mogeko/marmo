@@ -15,7 +15,7 @@ use super::compile::{
     conversion_error, conversion_method_text, conversion_secret_text, conversion_server,
     conversion_uuid_text,
 };
-use crate::mux::capability::MuxCapability;
+use crate::capability::MuxCapability;
 
 /// A validated outbound or selector.
 ///
@@ -211,7 +211,7 @@ impl Outbound {
                 })?,
                 congestion: raw.congestion.unwrap_or_default(),
                 bandwidth: raw.bandwidth.unwrap_or_default(),
-                mux: crate::validate::resolve_quic_mux(raw.mux, index)?,
+                mux: super::compile::resolve_quic_mux(raw.mux, index)?,
                 obfs: raw
                     .obfs
                     .as_ref()
@@ -235,7 +235,7 @@ impl Outbound {
                 congestion_control: raw.congestion_control.unwrap_or_default(),
                 udp_relay_mode: raw.udp_relay_mode.unwrap_or_default(),
                 heartbeat_s: raw.heartbeat_s.unwrap_or(10),
-                mux: crate::validate::resolve_quic_mux(raw.mux, index)?,
+                mux: super::compile::resolve_quic_mux(raw.mux, index)?,
             }),
             RawOutboundProtocol::Vless => Ok(Self::Vless {
                 tag: raw.tag.clone(),
@@ -246,7 +246,7 @@ impl Outbound {
                 )?,
                 tls: raw.tls.clone(),
                 transport: raw.transport.clone(),
-                mux: crate::validate::resolve_mux(
+                mux: super::compile::resolve_mux(
                     raw.mux,
                     raw.transport
                         .as_ref()
@@ -264,7 +264,7 @@ impl Outbound {
                 )?,
                 tls: raw.tls.clone(),
                 transport: raw.transport.clone(),
-                mux: crate::validate::resolve_mux(
+                mux: super::compile::resolve_mux(
                     raw.mux,
                     raw.transport
                         .as_ref()

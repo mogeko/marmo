@@ -14,10 +14,10 @@ use tokio::net::UdpSocket;
 use tokio::task::JoinHandle;
 use tokio::time::interval;
 
-use crate::direct::Dialer;
-use crate::instance::Context;
 use crate::routing::Metadata;
-use crate::shadowsocks::{random_bytes, unix_now};
+use crate::runtime::Context;
+use crate::runtime::Dialer;
+use crate::wire::shadowsocks::{random_bytes, unix_now};
 
 /// Fixed session-table capacity.
 const MAX_SESSIONS: usize = 128;

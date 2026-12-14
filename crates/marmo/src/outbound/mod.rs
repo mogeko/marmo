@@ -1,17 +1,17 @@
 //! Outbound adapters and the config-chosen outbound boundary.
 
 use std::io;
-use std::net::SocketAddr;
 
 use marmo_net::Endpoint;
-use marmo_transport::{BoxFuture, BoxStream};
+use marmo_transport::BoxFuture;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::outbound::datagram::BoxDatagram;
+use crate::session::{BoxDatagram, Connected};
 
 pub(crate) mod datagram;
+pub(crate) mod direct;
 pub(crate) mod h2;
 pub(crate) mod h3;
 pub(crate) mod http_connect;
@@ -22,18 +22,6 @@ pub(crate) mod trojan;
 pub(crate) mod tuic;
 pub(crate) mod vless;
 pub(crate) mod vmess;
-
-/// A TCP connection plus the local address chosen for it, when known.
-pub(crate) struct Connected {
-    pub(crate) stream: BoxStream,
-    pub(crate) bound: Option<SocketAddr>,
-}
-
-impl Connected {
-    pub(crate) fn with_bound(stream: BoxStream, bound: Option<SocketAddr>) -> Self {
-        Self { stream, bound }
-    }
-}
 
 /// One outbound chosen from config at runtime.
 ///

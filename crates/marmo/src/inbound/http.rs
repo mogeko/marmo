@@ -18,10 +18,10 @@ use marmo_transport::BoxStream;
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::deadline::Deadline;
-use crate::instance::Context;
+use crate::inbound::sniff::{self, Policy};
 use crate::routing::{Action, Metadata};
-use crate::sniff::{self, Policy};
+use crate::runtime::Context;
+use crate::runtime::Deadline;
 
 /// Handles one accepted HTTP proxy connection.
 pub(crate) async fn handle(

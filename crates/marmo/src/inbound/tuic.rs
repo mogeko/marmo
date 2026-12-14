@@ -12,6 +12,7 @@ use marmo_proto::tuic::{
     decode_authenticate, decode_command, decode_connect, decode_packet, encode_packet,
     token_matches,
 };
+use marmo_proto::vless::Uuid;
 use marmo_transport::quic::{QuicConnection, QuicRecvStream, QuicStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{OwnedSemaphorePermit, mpsc};
@@ -19,13 +20,15 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
+use crate::config::SecretString;
 use crate::config::UdpRelayMode;
-use crate::deadline::Deadline;
-use crate::instance::{Context, TuicCredentials};
+use crate::inbound::sniff::{self, Policy};
 use crate::metrics::MetricEvent;
-use crate::outbound::datagram::{BoxDatagram, DatagramError, DirectDatagram};
 use crate::routing::{Action, Metadata};
-use crate::sniff::{self, Policy};
+use crate::runtime::Context;
+use crate::runtime::Deadline;
+use crate::runtime::DirectDatagram;
+use crate::session::{BoxDatagram, DatagramError};
 
 /// Maximum UDP associations per QUIC connection.
 const MAX_ASSOCIATIONS: usize = 128;
@@ -43,6 +46,26 @@ const MAX_INCOMPLETE: usize = 64;
 const REASSEMBLY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Queued streams that may arrive before authentication.
 const MAX_PENDING_UNI: usize = 8;
+
+/// TUIC inbound credentials, keyed by UUID.
+pub(crate) struct TuicCredentials {
+    entries: HashMap<Uuid, SecretString>,
+}
+
+impl TuicCredentials {
+    pub(crate) fn new(entries: impl IntoIterator<Item = (Uuid, SecretString)>) -> Self {
+        let entries: Vec<_> = entries.into_iter().collect();
+        let mut table = HashMap::with_capacity(entries.len());
+        for (uuid, password) in entries {
+            table.insert(uuid, password);
+        }
+        Self { entries: table }
+    }
+
+    pub(crate) fn lookup(&self, uuid: &Uuid) -> Option<&SecretString> {
+        self.entries.get(uuid)
+    }
+}
 
 /// Serves one accepted TUIC QUIC connection.
 #[allow(clippy::too_many_arguments)]

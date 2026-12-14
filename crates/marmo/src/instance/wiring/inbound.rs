@@ -1,4 +1,4 @@
-//! Compiled inbound and outbound state shared by the lifecycle.
+//! Config-to-runtime inbound wiring and compiled inbound state.
 
 use std::net::SocketAddr;
 use std::sync::atomic::AtomicU64;
@@ -13,21 +13,21 @@ use marmo_proto::vmess::CmdKey;
 use marmo_transport::Layer;
 use marmo_transport::h2::H2ServerOptions;
 use marmo_transport::h3::H3ServerOptions;
-use marmo_transport::quic::{QuicCongestion, QuicServerOptions};
+use marmo_transport::quic::QuicCongestion;
 use marmo_transport::tls::TlsServer;
 use marmo_transport::ws::{WsServer, WsServerOptions};
-use zeroize::Zeroize;
 
 use super::super::error::BindError;
 use crate::config::{CongestionControl, Hysteria2Congestion, Masquerade};
+use crate::inbound::Policy;
 use crate::masquerade::MasqueradeRuntime;
 use crate::metrics::Metrics;
-use crate::shadowsocks::SaltReplay;
-use crate::sniff::Policy;
-use crate::vmess::ReplayFilter;
+use crate::wire::shadowsocks::SaltReplay;
+use crate::wire::vmess::ReplayFilter;
 
-use super::auth::{Hysteria2AuthState, TuicCredentials};
-use super::transport::build_tls_server;
+use super::tls::{InboundTlsConfig, build_tls_server};
+use crate::inbound::hysteria2::Hysteria2AuthState;
+use crate::inbound::tuic::TuicCredentials;
 pub(crate) fn quic_congestion(value: CongestionControl) -> QuicCongestion {
     match value {
         CongestionControl::Cubic => QuicCongestion::Cubic,
@@ -163,64 +163,6 @@ pub(crate) enum InboundConfig {
         h2: Option<H2ServerOptions>,
         h3: Option<H3ServerOptions>,
     },
-}
-
-pub(crate) struct InboundTlsConfig {
-    pub(crate) certificate: String,
-    pub(crate) private_key: String,
-    pub(crate) alpn: Vec<String>,
-    pub(crate) client_ca: Option<String>,
-    pub(crate) client_auth: crate::config::ClientAuth,
-    pub(crate) handshake_timeout: Duration,
-}
-
-impl InboundTlsConfig {
-    pub(crate) fn new(tls: &crate::config::InboundTls) -> Self {
-        Self {
-            certificate: tls.certificate.clone(),
-            private_key: tls.private_key.clone(),
-            alpn: tls.alpn.clone().unwrap_or_default(),
-            client_ca: tls.client_ca.clone(),
-            client_auth: tls.client_auth,
-            handshake_timeout: Duration::from_secs(u64::from(tls.handshake_timeout_s)),
-        }
-    }
-}
-
-impl InboundTlsConfig {
-    pub(crate) fn quic_options<'a>(
-        &'a self, congestion: QuicCongestion,
-        brutal_rate: Option<Arc<std::sync::atomic::AtomicU64>>,
-        obfs: Option<marmo_transport::quic::ObfsOptions<'a>>, max_streams: u32,
-    ) -> QuicServerOptions<'a> {
-        QuicServerOptions {
-            certificate: &self.certificate,
-            private_key: &self.private_key,
-            alpn: &self.alpn,
-            client_ca: self.client_ca.as_deref(),
-            client_auth: match self.client_auth {
-                crate::config::ClientAuth::None => marmo_transport::ClientAuth::None,
-                crate::config::ClientAuth::Optional => marmo_transport::ClientAuth::Optional,
-                crate::config::ClientAuth::Required => marmo_transport::ClientAuth::Required,
-            },
-            idle_timeout: None,
-            handshake_timeout: Some(self.handshake_timeout),
-            congestion: Some(congestion),
-            brutal_rate,
-            obfs,
-            max_streams,
-        }
-    }
-}
-
-impl Drop for InboundTlsConfig {
-    fn drop(&mut self) {
-        self.certificate.zeroize();
-        self.private_key.zeroize();
-        if let Some(ca) = self.client_ca.as_mut() {
-            ca.zeroize();
-        }
-    }
 }
 
 impl InboundConfig {

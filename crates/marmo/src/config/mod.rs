@@ -16,6 +16,7 @@ mod schema;
 mod secret;
 
 pub use model::{Hysteria2Auth, Hysteria2User, Inbound, Obfs, Outbound, TuicUser};
+pub(crate) use model::{resolve_mux, resolve_quic_mux};
 pub(crate) use raw::{
     RawConfig, RawInbound, RawInboundProtocol, RawObfs, RawOutbound, RawOutboundProtocol,
 };
@@ -102,8 +103,8 @@ impl Config {
 
     /// Returns the runtime limits derived from this configuration.
     #[must_use]
-    pub fn limits(&self) -> crate::limits::RuntimeLimits {
-        crate::limits::RuntimeLimits::from_config(&self.inner.limits)
+    pub fn limits(&self) -> crate::runtime::RuntimeLimits {
+        crate::runtime::RuntimeLimits::from_config(&self.inner.limits)
     }
 
     /// Process-identity lookup bounds.
