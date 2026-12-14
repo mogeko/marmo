@@ -5,10 +5,12 @@ use std::fmt;
 use marmo_net::Endpoint;
 use zeroize::Zeroize;
 
-use super::address::{decode_address, encode_address};
 use super::crypto::{aes_block_decrypt, aes_block_encrypt, derive_subkey, open, seal};
 use super::method::Method;
-use super::{MAX_PADDING, MAX_PAYLOAD, NONCE_LENGTH, SsError, TAG_LENGTH, read_u16};
+use super::{
+    MAX_PADDING, MAX_PAYLOAD, NONCE_LENGTH, SsError, TAG_LENGTH, decode_address, encode_address,
+    read_u16,
+};
 
 /// Direction of a Shadowsocks 2022 UDP packet.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

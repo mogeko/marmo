@@ -4,7 +4,10 @@
 //! implemented. The TCP request/response streams and replay caches build on
 //! these primitives in the inbound/outbound layers.
 
+use marmo_net::Endpoint;
 use thiserror::Error;
+
+use crate::address::{AddressError, socks};
 
 /// AEAD tag length.
 pub const TAG_LENGTH: usize = 16;
@@ -23,14 +26,12 @@ fn read_u16(bytes: &[u8]) -> u16 {
     u16::from_be_bytes([bytes[0], bytes[1]])
 }
 
-mod address;
 mod chunk;
 mod crypto;
 mod method;
 mod tcp;
 mod udp;
 
-pub use self::address::{decode_address, encode_address};
 pub use self::chunk::{open_chunk, seal_chunk};
 pub use self::crypto::{
     Window, derive_subkey, next_counter, nonce_from_counter, open, seal, validate_timestamp,
@@ -42,6 +43,27 @@ pub use self::tcp::{
     decode_server_variable, encode_client_request, encode_server_response,
 };
 pub use self::udp::{Direction, UdpDecoded, UdpPacket, decode_udp_packet, encode_udp_packet};
+
+/// Decodes a SOCKS-style address starting at `start`.
+pub fn decode_address(bytes: &[u8], start: usize) -> Result<(Endpoint, usize), SsError> {
+    socks::decode(bytes, start).map_err(map_address)
+}
+
+/// Encodes a SOCKS-style address into `out`.
+pub fn encode_address(endpoint: &Endpoint, out: &mut [u8]) -> Result<usize, SsError> {
+    socks::encode(endpoint, out).map_err(map_address)
+}
+
+fn map_address(error: AddressError) -> SsError {
+    match error {
+        AddressError::NoSpace => SsError::NoSpace,
+        AddressError::Truncated | AddressError::EmptyDomain | AddressError::TruncatedDomain => {
+            SsError::MalformedAddress
+        }
+        AddressError::InvalidDomain => SsError::InvalidDomain,
+        AddressError::UnsupportedAddress => SsError::UnsupportedAddress,
+    }
+}
 
 /// Why a Shadowsocks 2022 operation failed.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]

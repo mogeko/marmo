@@ -13,6 +13,8 @@ use subtle::ConstantTimeEq;
 use thiserror::Error;
 use zeroize::Zeroize;
 
+use crate::address::{AddressError, socks};
+
 /// Length of `hex(SHA-224(password))`.
 pub const PASSWORD_HASH_LEN: usize = 56;
 /// Length of the authentication line including CRLF.
@@ -22,11 +24,11 @@ pub const COMMAND_CONNECT: u8 = 1;
 /// UDP ASSOCIATE command.
 pub const COMMAND_UDP_ASSOCIATE: u8 = 3;
 /// IPv4 address type.
-pub const ATYP_IPV4: u8 = 1;
+pub const ATYP_IPV4: u8 = socks::ATYP_IPV4;
 /// Domain address type.
-pub const ATYP_DOMAIN: u8 = 3;
+pub const ATYP_DOMAIN: u8 = socks::ATYP_DOMAIN;
 /// IPv6 address type.
-pub const ATYP_IPV6: u8 = 4;
+pub const ATYP_IPV6: u8 = socks::ATYP_IPV6;
 /// Maximum domain name length.
 pub const MAX_DOMAIN_LEN: usize = 255;
 /// Maximum payload carried by one UDP frame.
@@ -309,96 +311,22 @@ pub fn udp_frame_progress(bytes: &[u8]) -> UdpFrameProgress {
 
 /// Encodes an `ATYP` address.
 pub fn encode_address(endpoint: &Endpoint, out: &mut [u8]) -> Result<usize, TrojanError> {
-    match endpoint.ip() {
-        Some(std::net::IpAddr::V4(address)) => {
-            if out.len() < 7 {
-                return Err(TrojanError::NoSpace);
-            }
-            out[0] = ATYP_IPV4;
-            out[1..5].copy_from_slice(&address.octets());
-            out[5..7].copy_from_slice(&endpoint.port().to_be_bytes());
-            Ok(7)
-        }
-        Some(std::net::IpAddr::V6(address)) => {
-            if out.len() < 19 {
-                return Err(TrojanError::NoSpace);
-            }
-            out[0] = ATYP_IPV6;
-            out[1..17].copy_from_slice(&address.octets());
-            out[17..19].copy_from_slice(&endpoint.port().to_be_bytes());
-            Ok(19)
-        }
-        None => {
-            let domain = endpoint.domain().ok_or(TrojanError::InvalidDomain)?;
-            let length = u8::try_from(domain.len()).map_err(|_| TrojanError::InvalidDomain)?;
-            if length == 0 {
-                return Err(TrojanError::InvalidDomain);
-            }
-            let needed = 1 + 1 + domain.len() + 2;
-            if out.len() < needed {
-                return Err(TrojanError::NoSpace);
-            }
-            out[0] = ATYP_DOMAIN;
-            out[1] = length;
-            out[2..2 + domain.len()].copy_from_slice(domain.as_bytes());
-            out[2 + domain.len()..needed].copy_from_slice(&endpoint.port().to_be_bytes());
-            Ok(needed)
-        }
-    }
+    socks::encode(endpoint, out).map_err(map_address)
 }
 
 /// Decodes an `ATYP` address at `start`, returning the endpoint and next offset.
 pub fn decode_address(bytes: &[u8], start: usize) -> Result<(Endpoint, usize), TrojanError> {
-    if start >= bytes.len() {
-        return Err(TrojanError::Malformed);
-    }
-    let mut offset = start;
-    let address_type = bytes[offset];
-    offset += 1;
-    match address_type {
-        ATYP_IPV4 => {
-            if offset + 6 > bytes.len() {
-                return Err(TrojanError::Malformed);
-            }
-            let address = std::net::Ipv4Addr::from([
-                bytes[offset],
-                bytes[offset + 1],
-                bytes[offset + 2],
-                bytes[offset + 3],
-            ]);
-            let port = u16::from_be_bytes([bytes[offset + 4], bytes[offset + 5]]);
-            Ok((Endpoint::from_ip(address.into(), port), offset + 6))
+    socks::decode(bytes, start).map_err(map_address)
+}
+
+fn map_address(error: AddressError) -> TrojanError {
+    match error {
+        AddressError::NoSpace => TrojanError::NoSpace,
+        AddressError::Truncated => TrojanError::Malformed,
+        AddressError::EmptyDomain | AddressError::TruncatedDomain | AddressError::InvalidDomain => {
+            TrojanError::InvalidDomain
         }
-        ATYP_IPV6 => {
-            if offset + 18 > bytes.len() {
-                return Err(TrojanError::Malformed);
-            }
-            let mut octets = [0_u8; 16];
-            octets.copy_from_slice(&bytes[offset..offset + 16]);
-            let port = u16::from_be_bytes([bytes[offset + 16], bytes[offset + 17]]);
-            Ok((
-                Endpoint::from_ip(std::net::Ipv6Addr::from(octets).into(), port),
-                offset + 18,
-            ))
-        }
-        ATYP_DOMAIN => {
-            if offset + 3 > bytes.len() {
-                return Err(TrojanError::Malformed);
-            }
-            let length = usize::from(bytes[offset]);
-            offset += 1;
-            if length == 0 || offset + length + 2 > bytes.len() {
-                return Err(TrojanError::InvalidDomain);
-            }
-            let name = std::str::from_utf8(&bytes[offset..offset + length])
-                .map_err(|_| TrojanError::InvalidDomain)?;
-            offset += length;
-            let port = u16::from_be_bytes([bytes[offset], bytes[offset + 1]]);
-            let endpoint =
-                Endpoint::from_domain(name, port).map_err(|_| TrojanError::InvalidDomain)?;
-            Ok((endpoint, offset + 2))
-        }
-        _ => Err(TrojanError::UnsupportedAddress),
+        AddressError::UnsupportedAddress => TrojanError::UnsupportedAddress,
     }
 }
 

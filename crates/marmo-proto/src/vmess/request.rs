@@ -15,7 +15,7 @@ use super::{
     INSTRUCTION_MAX, LENGTH_BLOCK_LEN, MUX_DOMAIN, MUX_PORT, OPTION_AUTHENTICATED_LENGTH,
     OPTION_MASKING, OPTION_PADDING, OPTION_STREAM, Security, TAG_LEN, VERSION, VmessError,
 };
-use crate::vless::{self, VlessError};
+use crate::address::{AddressError, xray};
 
 /// Caller-generated material for one request.
 #[derive(Clone)]
@@ -147,7 +147,7 @@ pub fn encode_request(
         38
     } else {
         instruction[38..40].copy_from_slice(&target.port().to_be_bytes());
-        let address = vless::encode_address(target, &mut instruction[40..]).map_err(map_vless)?;
+        let address = xray::encode(target, &mut instruction[40..]).map_err(map_address)?;
         40 + address
     };
     if position + padding.len() + 4 > INSTRUCTION_MAX {
@@ -316,7 +316,7 @@ fn parse_instruction(instruction: &[u8]) -> Result<Instruction, VmessError> {
         )
     } else {
         let port = u16::from_be_bytes([instruction[38], instruction[39]]);
-        match vless::decode_address(instruction, 40, port) {
+        match xray::decode(instruction, 40, port) {
             Ok(Some(value)) => value,
             _ => return Err(VmessError::InvalidHeader),
         }
@@ -355,9 +355,9 @@ pub fn is_mux_target(endpoint: &Endpoint) -> bool {
     endpoint.domain() == Some(MUX_DOMAIN)
 }
 
-fn map_vless(error: VlessError) -> VmessError {
+fn map_address(error: AddressError) -> VmessError {
     match error {
-        VlessError::NoSpace => VmessError::NoSpace,
+        AddressError::NoSpace => VmessError::NoSpace,
         _ => VmessError::InvalidHeader,
     }
 }
