@@ -37,8 +37,9 @@ selection.
 - `marmo-proto` and `marmo` are `#![forbid(unsafe_code)]`.
   `marmo-transport` denies unsafe by default; an unsafe block needs a written
   justification and a safety comment.
-- No feature flag selects a backend or transport implementation. The `dns`
-  feature is a capability gate for the optional DNS subsystem (ADR-0030).
+- No feature selects a backend or alternative implementation. Capability
+  features (`tls`, `ws`, `http2`, `quic`, `http3`, `dns`) gate optional
+  subsystems; transports are on by default and DNS is opt-in (ADR-0057).
 
 ## Style
 
@@ -97,5 +98,9 @@ on Linux. The license allowlist check and `cargo audit` run in the
 - No allocation or panic on the packet path.
 - Input validation uses errors; invariants use assertions.
 - Endianness and casts explicit; secrets zeroized and constant-time compared.
+- Imports follow the concept direction in ADR-0056 and the §6.1 table;
+  cross-concept code goes through the facade, not a sibling implementation.
+- Public functions take at most four parameters unless a parameter object is
+  used; internal adapters take at most six.
 - Cancellation leaves no half-authenticated session reachable.
 - `cargo fmt`, `cargo test`, and `cargo clippy -D warnings` are clean.
