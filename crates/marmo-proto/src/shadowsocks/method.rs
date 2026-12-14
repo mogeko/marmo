@@ -61,6 +61,7 @@ impl fmt::Display for Method {
 
 /// A decoded PSK.
 pub struct Key {
+    method: Method,
     bytes: [u8; 32],
     len: u8,
 }
@@ -77,9 +78,30 @@ impl Key {
         bytes[..decoded.len()].copy_from_slice(&decoded);
         decoded.zeroize();
         Ok(Self {
+            method,
             bytes,
             len: method.key_len() as u8,
         })
+    }
+
+    /// Builds a key from raw key bytes.
+    pub fn from_bytes(method: Method, bytes: &[u8]) -> Result<Self, SsError> {
+        if bytes.len() != method.key_len() {
+            return Err(SsError::InvalidKey);
+        }
+        let mut key = [0_u8; 32];
+        key[..bytes.len()].copy_from_slice(bytes);
+        Ok(Self {
+            method,
+            bytes: key,
+            len: method.key_len() as u8,
+        })
+    }
+
+    /// Returns the method this key was parsed for.
+    #[must_use]
+    pub fn method(&self) -> Method {
+        self.method
     }
 
     /// Returns the key bytes.

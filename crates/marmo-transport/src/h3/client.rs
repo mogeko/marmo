@@ -36,11 +36,11 @@ struct LocalPacketPoster {
 
 impl xhttp::PacketPoster for LocalPacketPoster {
     fn post<'a>(
-        &'a self, session_path: &'a str, sequence: u64, data: &'a [u8],
+        &'a self, post: xhttp::PacketPost<'a>,
     ) -> crate::stream::BoxFuture<'a, std::io::Result<()>> {
         Box::pin(async move {
             self.connection
-                .send_packet_post(session_path, sequence, data)
+                .send_packet_post(post)
                 .await
                 .map_err(std::io::Error::other)
         })
@@ -192,7 +192,11 @@ impl H3ClientConnection {
                     break;
                 }
                 if poster
-                    .post(&path, sequence, &buffer[..length])
+                    .post(xhttp::PacketPost {
+                        session_path: &path,
+                        sequence,
+                        data: &buffer[..length],
+                    })
                     .await
                     .is_err()
                 {
@@ -205,9 +209,12 @@ impl H3ClientConnection {
     }
 
     /// Sends one packet-up POST on this connection.
-    pub async fn send_packet_post(
-        &self, session_path: &str, sequence: u64, data: &[u8],
-    ) -> Result<(), H3Error> {
+    pub async fn send_packet_post(&self, post: xhttp::PacketPost<'_>) -> Result<(), H3Error> {
+        let xhttp::PacketPost {
+            session_path,
+            sequence,
+            data,
+        } = post;
         let path = format!("{session_path}/{sequence}");
         let padding = xhttp::padding()?;
         let options = &self.inner.options;

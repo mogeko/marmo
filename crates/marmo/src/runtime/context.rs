@@ -4,7 +4,7 @@ use std::io;
 use std::sync::Arc;
 
 use marmo_net::Endpoint;
-use marmo_transport::relay::{RelayCounters, RelayError, RelayOptions, relay_with_counters};
+use marmo_transport::relay::{RelayCounters, RelayError, RelayOptions};
 use marmo_transport::stream::BoxStream;
 use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
@@ -86,12 +86,9 @@ impl Context {
         let counters = Arc::new(RelayCounters::default());
         let result = tokio::select! {
             _ = token.cancelled() => None,
-            result = relay_with_counters(
-                client,
-                remote,
-                options,
-                Arc::clone(&counters),
-            ) => Some(result),
+            result = options
+                .counters(Arc::clone(&counters))
+                .run(client, remote) => Some(result),
         };
         let stats = counters.snapshot();
         if stats.client_to_remote != 0 || stats.remote_to_client != 0 {

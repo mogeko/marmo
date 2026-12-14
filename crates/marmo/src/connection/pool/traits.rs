@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use marmo_net::Endpoint;
 use marmo_transport::stream::{BoxFuture, BoxStream};
-use marmo_transport::xhttp::PacketPoster;
+use marmo_transport::xhttp::{PacketPost, PacketPoster};
 
 use super::error::unsupported;
 use crate::session::BoxDatagram;
@@ -51,10 +51,8 @@ pub(crate) trait SessionConnection: Send + Sync + 'static {
     }
 
     /// Sends one packet-up POST on this carrier.
-    fn send_packet_post<'a>(
-        &'a self, session_path: &'a str, sequence: u64, data: &'a [u8],
-    ) -> BoxFuture<'a, io::Result<()>> {
-        let _ = (session_path, sequence, data);
+    fn send_packet_post<'a>(&'a self, post: PacketPost<'a>) -> BoxFuture<'a, io::Result<()>> {
+        let _ = post;
         Box::pin(async { Err(unsupported("packet upload is not supported")) })
     }
 

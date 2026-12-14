@@ -32,31 +32,39 @@ pub enum SniffError {
     NeedMore,
 }
 
+/// Which protocol sniffers are enabled.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SniffPolicy {
+    /// Enable TLS `ClientHello` SNI sniffing.
+    pub tls: bool,
+    /// Enable HTTP/1 `Host` sniffing.
+    pub http: bool,
+    /// Enable HTTP/2 `:authority` sniffing.
+    pub http2: bool,
+}
+
 /// Detects the protocol and returns its domain, if any.
 ///
-/// `tls`, `http`, and `http2` select the enabled sniffers. A malformed or
-/// unrecognised prefix returns `Ok(None)`; only an incomplete prefix returns
-/// [`SniffError::NeedMore`].
-pub fn detect(
-    input: &[u8], tls: bool, http: bool, http2: bool,
-) -> Result<Option<String>, SniffError> {
+/// A malformed or unrecognised prefix returns `Ok(None)`; only an incomplete
+/// prefix returns [`SniffError::NeedMore`].
+pub fn detect(input: &[u8], policy: SniffPolicy) -> Result<Option<String>, SniffError> {
     if input.is_empty() {
         return Err(SniffError::NeedMore);
     }
     if input[0] == 0x16 {
-        if !tls {
+        if !policy.tls {
             return Ok(None);
         }
         return tls_server_name(input);
     }
-    if http2 {
+    if policy.http2 {
         match http2_prefix(input) {
             Prefix::NeedMore => return Err(SniffError::NeedMore),
             Prefix::Matched => return http2_authority(input),
             Prefix::Mismatched => {}
         }
     }
-    if http && http_candidate(input) {
+    if policy.http && http_candidate(input) {
         return http_host(input);
     }
     Ok(None)

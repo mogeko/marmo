@@ -3,7 +3,7 @@
 mod credentials;
 mod inbound;
 mod outbound;
-mod tls;
+pub(crate) mod tls;
 mod transport;
 
 pub(crate) use self::credentials::shadowsocks_credentials;

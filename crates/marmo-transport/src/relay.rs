@@ -28,6 +28,30 @@ pub struct RelayOptions {
     pub downlink_grace: Duration,
 }
 
+impl RelayOptions {
+    /// Attaches caller-owned counters that remain readable after cancellation.
+    #[must_use]
+    pub fn counters(self, counters: Arc<RelayCounters>) -> RelayWithCounters {
+        RelayWithCounters {
+            options: self,
+            counters,
+        }
+    }
+}
+
+/// A relay configured with caller-owned counters.
+pub struct RelayWithCounters {
+    options: RelayOptions,
+    counters: Arc<RelayCounters>,
+}
+
+impl RelayWithCounters {
+    /// Copies bytes in both directions, updating the attached counters.
+    pub async fn run(self, client: BoxStream, remote: BoxStream) -> Result<RelayStats, RelayError> {
+        relay_impl(client, remote, self.options, self.counters).await
+    }
+}
+
 impl Default for RelayOptions {
     fn default() -> Self {
         Self {
@@ -112,15 +136,11 @@ pub async fn relay(
     client: BoxStream, remote: BoxStream, options: RelayOptions,
 ) -> Result<RelayStats, RelayError> {
     let counters = Arc::new(RelayCounters::default());
-    relay_with_counters(client, remote, options, Arc::clone(&counters)).await?;
+    relay_impl(client, remote, options, Arc::clone(&counters)).await?;
     Ok(counters.snapshot())
 }
 
-/// Like [`relay`], but updates caller-owned counters as bytes move.
-///
-/// The counters remain readable after the future is dropped, so an idle,
-/// half-close, or shutdown path still reports the bytes it copied.
-pub async fn relay_with_counters(
+async fn relay_impl(
     client: BoxStream, remote: BoxStream, options: RelayOptions, counters: Arc<RelayCounters>,
 ) -> Result<RelayStats, RelayError> {
     let (client_read, client_write) = split(client);
@@ -327,12 +347,11 @@ mod tests {
         let (mut client, client_relay) = duplex_pair(64);
         let (remote_relay, mut remote) = duplex_pair(64);
         let counters = Arc::new(RelayCounters::default());
-        let task = tokio::spawn(relay_with_counters(
-            Box::new(client_relay),
-            Box::new(remote_relay),
-            RelayOptions::default(),
-            Arc::clone(&counters),
-        ));
+        let task = tokio::spawn(
+            RelayOptions::default()
+                .counters(Arc::clone(&counters))
+                .run(Box::new(client_relay), Box::new(remote_relay)),
+        );
 
         client.write_all(b"abc").await.expect("write");
         let mut buffer = [0_u8; 3];

@@ -24,10 +24,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::Masquerade;
 use crate::config::{Hysteria2Auth, SecretString};
+use crate::inbound::InboundEnv;
 use crate::instance::MasqueradeMode;
 use crate::metrics::MetricEvent;
 use crate::routing::{Action, Metadata};
-use crate::runtime::Context;
 use crate::runtime::Deadline;
 use crate::runtime::DirectDatagram;
 use crate::session::{BoxDatagram, DatagramError};
@@ -87,12 +87,13 @@ impl Hysteria2AuthState {
 }
 
 /// Serves one authenticated Hysteria2 QUIC connection.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve_connection(
-    connection: QuicConnection, context: Arc<Context>, inbound: Arc<str>,
-    auth: Arc<Hysteria2AuthState>, udp: bool, masquerade: MasqueradeMode,
-    brutal_rate: Arc<AtomicU64>, token: CancellationToken,
+    connection: QuicConnection, env: InboundEnv, auth: Arc<Hysteria2AuthState>, udp: bool,
+    masquerade: MasqueradeMode, brutal_rate: Arc<AtomicU64>,
 ) {
+    let context = Arc::clone(&env.context);
+    let _inbound = Arc::clone(&env.inbound);
+    let token = env.token.clone();
     let authenticated = Arc::new(AtomicBool::new(false));
     let h3_limits = masquerade.h3_limits(context.limits.handshake_timeout);
     let peer = connection.remote_address();
@@ -168,18 +169,17 @@ pub(crate) async fn serve_connection(
                 };
                 context.metrics.record(MetricEvent::Hysteria2StreamAccepted);
                 let guard = Hysteria2StreamGuard(Arc::clone(&context.metrics));
-                let context = Arc::clone(&context);
-                let inbound = Arc::clone(&inbound);
-                let source = source.clone();
-                let stream_token = token.child_token();
-                let deadline = Deadline::after(
+                let mut task_env = env.clone();
+                task_env.source = source.clone();
+                task_env.token = token.child_token();
+                task_env.deadline = Deadline::after(
                     context.limits.handshake_timeout,
                     Arc::clone(&context.metrics),
                 );
                 let _ = tasks.spawn(async move {
                     let _permit = permit;
                     let _guard = guard;
-                    handle_tcp(stream, context, inbound, source, deadline, stream_token).await;
+                    handle_tcp(stream, task_env).await;
                 });
             }
             datagram = connection.read_datagram() => {
@@ -187,14 +187,7 @@ pub(crate) async fn serve_connection(
                 if !udp {
                     continue;
                 }
-                state.handle_datagram(
-                    &connection,
-                    &context,
-                    &inbound,
-                    &source,
-                    &token,
-                    datagram,
-                ).await;
+                state.handle_datagram(&connection, &env, datagram).await;
             }
         }
     }
@@ -237,24 +230,21 @@ fn masquerade_reply(masquerade: Option<&Masquerade>) -> H3Reply {
     H3Reply::from_bytes(response, masquerade.content.as_bytes().to_vec())
 }
 
-async fn handle_tcp(
-    mut stream: QuicStream, context: Arc<Context>, inbound: Arc<str>, source: Endpoint,
-    deadline: Deadline, token: CancellationToken,
-) {
-    let target = match deadline.run(read_tcp_request(&mut stream)).await {
+async fn handle_tcp(mut stream: QuicStream, env: InboundEnv) {
+    let target = match env.deadline.run(read_tcp_request(&mut stream)).await {
         Ok(Ok(target)) => target,
         Ok(Err(_)) | Err(_) => return,
     };
     let metadata = Metadata {
         network: Network::Tcp,
-        source,
+        source: env.source.clone(),
         destination: target.clone(),
         domain: target.domain(),
-        inbound: Some(&inbound),
+        inbound: Some(&env.inbound),
         process: None,
     };
-    let action = context.route(metadata).await;
-    let connected = match context.connect(action, &target).await {
+    let action = env.context.route(metadata).await;
+    let connected = match env.context.connect(action, &target).await {
         Ok(connected) => connected,
         Err(error) => {
             let response =
@@ -267,8 +257,8 @@ async fn handle_tcp(
     if stream.write_all(&response).await.is_err() {
         return;
     }
-    context
-        .relay_streams(Box::new(stream), connected.stream, &token)
+    env.context
+        .relay_streams(Box::new(stream), connected.stream, &env.token)
         .await;
 }
 
@@ -285,19 +275,16 @@ struct ConnectionState {
 
 impl ConnectionState {
     async fn handle_datagram(
-        self: &Arc<Self>, connection: &QuicConnection, context: &Arc<Context>, inbound: &Arc<str>,
-        source: &Endpoint, token: &CancellationToken, bytes: Bytes,
+        self: &Arc<Self>, connection: &QuicConnection, env: &InboundEnv, bytes: Bytes,
     ) {
         let Ok(Some(message)) = decode_udp_message(&bytes) else {
             return;
         };
-        self.handle_message(connection, context, inbound, source, token, message)
-            .await;
+        self.handle_message(connection, env, message).await;
     }
 
     async fn handle_message(
-        self: &Arc<Self>, connection: &QuicConnection, context: &Arc<Context>, inbound: &Arc<str>,
-        source: &Endpoint, token: &CancellationToken, message: UdpMessage,
+        self: &Arc<Self>, connection: &QuicConnection, env: &InboundEnv, message: UdpMessage,
     ) {
         let session = message.session_id;
         let Some((target, payload)) = self.reassemble(message) else {
@@ -317,24 +304,24 @@ impl ConnectionState {
 
         let metadata = Metadata {
             network: Network::Udp,
-            source: source.clone(),
+            source: env.source.clone(),
             destination: target.clone(),
             domain: target.domain(),
-            inbound: Some(inbound),
+            inbound: Some(&env.inbound),
             process: None,
         };
-        let action = context.route(metadata).await;
+        let action = env.context.route(metadata).await;
         if matches!(action, Action::Reject(_)) {
             return;
         }
         let ipv4 = target.ip().map(|ip| ip.is_ipv4()).unwrap_or(true);
         let datagram: Option<BoxDatagram> = if matches!(action, Action::Direct) {
-            DirectDatagram::new_any_source(context.dialer.clone(), ipv4)
+            DirectDatagram::new_any_source(env.context.dialer.clone(), ipv4)
                 .await
                 .ok()
                 .map(|datagram| Box::new(datagram) as BoxDatagram)
         } else {
-            context
+            env.context
                 .udp_outbound(action, ipv4, &target)
                 .await
                 .unwrap_or_default()
@@ -342,7 +329,7 @@ impl ConnectionState {
         let Some(datagram) = datagram else {
             return;
         };
-        let Some(permit) = context.supervisor.try_acquire_session() else {
+        let Some(permit) = env.context.supervisor.try_acquire_session() else {
             return;
         };
         let (sender, receiver) = mpsc::channel(ASSOCIATION_QUEUE);
@@ -362,11 +349,11 @@ impl ConnectionState {
                 },
             );
         }
-        context
+        env.context
             .metrics
             .record(MetricEvent::Hysteria2AssociationOpened);
         let connection = connection.clone();
-        let token = token.child_token();
+        let token = env.token.child_token();
         let state = Arc::clone(self);
         drop(tokio::spawn(async move {
             serve_association(connection, session, datagram, receiver, token).await;

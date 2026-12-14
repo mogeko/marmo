@@ -2,10 +2,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::inbound::sniff::{self, Policy};
+use crate::inbound::InboundEnv;
+use crate::inbound::sniff;
 use crate::routing::Metadata;
-use crate::runtime::Context;
-use crate::runtime::Deadline;
 use crate::wire::shadowsocks::{SaltReplay, SsStream, unix_now};
 use marmo_net::{Endpoint, Network};
 use marmo_proto::shadowsocks::{Key, Method};
@@ -13,19 +12,17 @@ use marmo_transport::stream::BoxStream;
 use tokio::net::TcpStream;
 
 /// Handles one accepted Shadowsocks 2022 connection.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle(
-    client: TcpStream, context: Arc<Context>, inbound: Arc<str>, method: Method, key: Arc<Key>,
-    replay: Arc<Mutex<SaltReplay>>, sniffing: Option<Policy>, deadline: Deadline,
+    client: TcpStream, env: InboundEnv, method: Method, key: Arc<Key>,
+    replay: Arc<Mutex<SaltReplay>>,
 ) {
-    let token = context.supervisor.token();
     let source = match client.peer_addr() {
         Ok(address) => Endpoint::from(address),
         Err(_) => return,
     };
     let accepted = tokio::select! {
-        _ = token.cancelled() => return,
-        result = deadline.run(SsStream::accept(client, method, key)) => result,
+        _ = env.token.cancelled() => return,
+        result = env.deadline.run(SsStream::accept(client, method, key)) => result,
     };
     let Ok(Ok((stream, target))) = accepted else {
         return;
@@ -42,10 +39,10 @@ pub(crate) async fn handle(
 
     let mut domain = target.domain().map(str::to_owned);
     let mut stream: BoxStream = Box::new(stream);
-    if let (Some(policy), None) = (sniffing, domain.as_deref()) {
+    if let (Some(policy), None) = (env.sniffing, domain.as_deref()) {
         let sniffed = tokio::select! {
-            _ = token.cancelled() => return,
-            result = deadline.run(sniff::sniff_stream(stream, Vec::new(), policy)) => result,
+            _ = env.token.cancelled() => return,
+            result = env.deadline.run(sniff::sniff_stream(stream, Vec::new(), policy)) => result,
         };
         let Ok(sniffed) = sniffed else {
             return;
@@ -59,19 +56,19 @@ pub(crate) async fn handle(
         source,
         destination: target.clone(),
         domain: domain.as_deref(),
-        inbound: Some(&inbound),
+        inbound: Some(&env.inbound),
         process: None,
     };
-    let action = context.route(metadata).await;
+    let action = env.context.route(metadata).await;
     let connected = tokio::select! {
-        _ = token.cancelled() => return,
-        result = deadline.run(context.connect(action, &target)) => result,
+        _ = env.token.cancelled() => return,
+        result = env.deadline.run(env.context.connect(action, &target)) => result,
     };
     let Ok(Ok(connected)) = connected else {
         return;
     };
 
-    context
-        .relay_streams(stream, connected.stream, &token)
+    env.context
+        .relay_streams(stream, connected.stream, &env.token)
         .await;
 }

@@ -21,11 +21,12 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-use crate::inbound::sniff::{self, Policy};
+use crate::inbound::InboundEnv;
+use crate::inbound::sniff;
 use crate::outbound::trojan::tls_error;
 use crate::routing::{Action, Metadata};
 use crate::runtime::Context;
-use crate::runtime::{Deadline, wait_for_activity};
+use crate::runtime::wait_for_activity;
 use crate::session::{BoxDatagram, DatagramError};
 use crate::wire::trojan::{FrameReader, write_frame};
 
@@ -33,28 +34,25 @@ use crate::wire::trojan::{FrameReader, write_frame};
 const UDP_QUEUE: usize = 16;
 
 /// Handles one accepted Trojan connection.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle(
-    client: TcpStream, context: Arc<Context>, inbound: Arc<str>, tls: Arc<TlsServer>,
-    password: Arc<PasswordHash>, fallback: Option<Endpoint>, sniffing: Option<Policy>,
-    deadline: Deadline,
+    client: TcpStream, mut env: InboundEnv, tls: Arc<TlsServer>, password: Arc<PasswordHash>,
+    fallback: Option<Endpoint>,
 ) {
-    let token = context.supervisor.token();
-    let source = client.peer_addr().ok().map(Endpoint::from);
-    let prepared = tokio::select! {
-        _ = token.cancelled() => return,
-        result = deadline.run(prepare(client, &tls, &password)) => result,
+    let Some(source) = client.peer_addr().ok().map(Endpoint::from) else {
+        return;
     };
-    let (Ok(Ok(prepared)), Some(source)) = (prepared, source) else {
+    env.source = source;
+    let prepared = tokio::select! {
+        _ = env.token.cancelled() => return,
+        result = env.deadline.run(prepare(client, &tls, &password)) => result,
+    };
+    let Ok(Ok(prepared)) = prepared else {
         return;
     };
 
     match prepared {
         Prepared::Fallback { stream, prefix } => {
-            fallback_relay(
-                stream, prefix, fallback, &context, &inbound, source, token, deadline,
-            )
-            .await;
+            fallback_relay(stream, prefix, fallback, env).await;
         }
         Prepared::Request {
             stream,
@@ -62,15 +60,8 @@ pub(crate) async fn handle(
             target,
             leftover,
         } => match command {
-            COMMAND_CONNECT => {
-                connect_relay(
-                    stream, &context, &inbound, source, target, leftover, token, deadline, sniffing,
-                )
-                .await;
-            }
-            COMMAND_UDP_ASSOCIATE => {
-                handle_udp(stream, context, inbound, source, leftover, token).await;
-            }
+            COMMAND_CONNECT => connect_relay(stream, env, target, leftover).await,
+            COMMAND_UDP_ASSOCIATE => handle_udp(stream, env, leftover).await,
             _ => {}
         },
     }
@@ -155,16 +146,14 @@ async fn prepare(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn connect_relay(
-    mut stream: BoxStream, context: &Context, inbound: &str, source: Endpoint, target: Endpoint,
-    mut leftover: Vec<u8>, token: CancellationToken, deadline: Deadline, sniffing: Option<Policy>,
+    mut stream: BoxStream, env: InboundEnv, target: Endpoint, mut leftover: Vec<u8>,
 ) {
     let mut domain = target.domain().map(str::to_owned);
-    if let (Some(policy), None) = (sniffing, domain.as_deref()) {
+    if let (Some(policy), None) = (env.sniffing, domain.as_deref()) {
         let sniffed = tokio::select! {
-            _ = token.cancelled() => return,
-            result = deadline.run(sniff::sniff_stream(stream, leftover, policy)) => result,
+            _ = env.token.cancelled() => return,
+            result = env.deadline.run(sniff::sniff_stream(stream, leftover, policy)) => result,
         };
         let Ok(sniffed) = sniffed else {
             return;
@@ -174,12 +163,20 @@ async fn connect_relay(
         leftover = Vec::new();
     }
 
-    let Some(action) = route(context, inbound, source, &target, domain.as_deref()).await else {
+    let Some(action) = route(
+        &env.context,
+        &env.inbound,
+        env.source.clone(),
+        &target,
+        domain.as_deref(),
+    )
+    .await
+    else {
         return;
     };
     let connected = tokio::select! {
-        _ = token.cancelled() => return,
-        result = deadline.run(context.connect(action, &target)) => result,
+        _ = env.token.cancelled() => return,
+        result = env.deadline.run(env.context.connect(action, &target)) => result,
     };
     let Ok(Ok(connected)) = connected else {
         return;
@@ -188,14 +185,11 @@ async fn connect_relay(
     if !leftover.is_empty() && remote.write_all(&leftover).await.is_err() {
         return;
     }
-    relay_streams(stream, remote, context, token).await;
+    env.context.relay_streams(stream, remote, &env.token).await;
 }
 
-async fn handle_udp(
-    stream: BoxStream, context: Arc<Context>, inbound: Arc<str>, source: Endpoint,
-    leftover: Vec<u8>, token: CancellationToken,
-) {
-    let ipv4 = source.ip().is_none_or(|ip| ip.is_ipv4());
+async fn handle_udp(stream: BoxStream, env: InboundEnv, leftover: Vec<u8>) {
+    let ipv4 = env.source.ip().is_none_or(|ip| ip.is_ipv4());
     let (mut reader, writer) = tokio::io::split(stream);
     let Ok(mut frames) = FrameReader::new(&leftover) else {
         return;
@@ -205,16 +199,16 @@ async fn handle_udp(
     let mut reply = tokio::spawn(reply_loop(
         writer,
         receiver,
-        Arc::clone(&context),
+        Arc::clone(&env.context),
         ipv4,
-        token.clone(),
+        env.token.clone(),
         Arc::clone(&activity),
     ));
 
     loop {
         let next = tokio::select! {
-            _ = token.cancelled() => break,
-            idle = wait_for_activity(context.limits.idle_timeout, &activity) => {
+            _ = env.token.cancelled() => break,
+            idle = wait_for_activity(env.context.limits.idle_timeout, &activity) => {
                 if idle {
                     break;
                 }
@@ -229,9 +223,9 @@ async fn handle_udp(
             continue;
         }
         let Some(action) = route(
-            &context,
-            &inbound,
-            source.clone(),
+            &env.context,
+            &env.inbound,
+            env.source.clone(),
             &destination,
             destination.domain(),
         )
@@ -239,9 +233,6 @@ async fn handle_udp(
         else {
             continue;
         };
-        // A slow client must not block this loop while the bounded reply
-        // queue is full; dropping one datagram is preferable to pinning the
-        // connection permit indefinitely.
         match sender.try_send((action, destination, payload)) {
             Ok(()) => {}
             Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => continue,
@@ -249,10 +240,11 @@ async fn handle_udp(
         }
     }
     drop(sender);
-    let drain = context
+    let drain = env
+        .context
         .limits
         .idle_timeout
-        .unwrap_or(context.limits.handshake_timeout);
+        .unwrap_or(env.context.limits.handshake_timeout);
     if tokio::time::timeout(drain, &mut reply).await.is_err() {
         reply.abort();
         let _ = reply.await;
@@ -314,20 +306,26 @@ async fn reply_loop(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn fallback_relay(
-    stream: BoxStream, prefix: Vec<u8>, fallback: Option<Endpoint>, context: &Context,
-    inbound: &str, source: Endpoint, token: CancellationToken, deadline: Deadline,
+    stream: BoxStream, prefix: Vec<u8>, fallback: Option<Endpoint>, env: InboundEnv,
 ) {
     let (Some(target), false) = (fallback, prefix.is_empty()) else {
         return;
     };
-    let Some(action) = route(context, inbound, source, &target, None).await else {
+    let Some(action) = route(
+        &env.context,
+        &env.inbound,
+        env.source.clone(),
+        &target,
+        None,
+    )
+    .await
+    else {
         return;
     };
     let connected = tokio::select! {
-        _ = token.cancelled() => return,
-        result = deadline.run(context.connect(action, &target)) => result,
+        _ = env.token.cancelled() => return,
+        result = env.deadline.run(env.context.connect(action, &target)) => result,
     };
     let Ok(Ok(connected)) = connected else {
         return;
@@ -336,7 +334,7 @@ async fn fallback_relay(
     if remote.write_all(&prefix).await.is_err() {
         return;
     }
-    relay_streams(stream, remote, context, token).await;
+    env.context.relay_streams(stream, remote, &env.token).await;
 }
 
 async fn route(
@@ -351,10 +349,4 @@ async fn route(
         process: None,
     };
     Some(context.route(metadata).await)
-}
-
-async fn relay_streams(
-    client: BoxStream, remote: BoxStream, context: &Context, token: CancellationToken,
-) {
-    context.relay_streams(client, remote, &token).await;
 }

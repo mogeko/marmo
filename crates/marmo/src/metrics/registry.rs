@@ -96,6 +96,14 @@ impl Metrics {
     }
 
     pub(crate) fn record(&self, event: MetricEvent<'_>) {
+        self.record_connection(&event);
+        self.record_protocol(&event);
+        if let Some(sink) = self.inner.sink.as_ref() {
+            sink.record(&event);
+        }
+    }
+
+    fn record_connection(&self, event: &MetricEvent<'_>) {
         match event {
             MetricEvent::ConnectionAccepted => {
                 self.inner.accepted.fetch_add(1, Ordering::Relaxed);
@@ -127,6 +135,33 @@ impl Metrics {
             MetricEvent::H3StreamRejected => {
                 self.inner.h3_rejected.fetch_add(1, Ordering::Relaxed);
             }
+            MetricEvent::XhttpConnectionOpened => {
+                self.inner
+                    .xhttp_connections_opened
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            MetricEvent::XhttpConnectionClosed => {
+                self.inner
+                    .xhttp_connections_closed
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            MetricEvent::BytesRelayed {
+                client_to_remote,
+                remote_to_client,
+            } => {
+                self.inner
+                    .client_to_remote
+                    .fetch_add(*client_to_remote, Ordering::Relaxed);
+                self.inner
+                    .remote_to_client
+                    .fetch_add(*remote_to_client, Ordering::Relaxed);
+            }
+            _ => {}
+        }
+    }
+
+    fn record_protocol(&self, event: &MetricEvent<'_>) {
+        match event {
             MetricEvent::TuicStreamAccepted => {
                 self.inner.tuic_accepted.fetch_add(1, Ordering::Relaxed);
             }
@@ -177,27 +212,6 @@ impl Metrics {
                     .hysteria2_connections_closed
                     .fetch_add(1, Ordering::Relaxed);
             }
-            MetricEvent::XhttpConnectionOpened => {
-                self.inner
-                    .xhttp_connections_opened
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-            MetricEvent::XhttpConnectionClosed => {
-                self.inner
-                    .xhttp_connections_closed
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-            MetricEvent::BytesRelayed {
-                client_to_remote,
-                remote_to_client,
-            } => {
-                self.inner
-                    .client_to_remote
-                    .fetch_add(client_to_remote, Ordering::Relaxed);
-                self.inner
-                    .remote_to_client
-                    .fetch_add(remote_to_client, Ordering::Relaxed);
-            }
             MetricEvent::HandshakeTimeout => {
                 self.inner
                     .timeouts_handshake
@@ -221,9 +235,7 @@ impl Metrics {
             MetricEvent::DnsFailure => {
                 self.inner.dns_failures.fetch_add(1, Ordering::Relaxed);
             }
-        }
-        if let Some(sink) = self.inner.sink.as_ref() {
-            sink.record(&event);
+            _ => {}
         }
     }
 

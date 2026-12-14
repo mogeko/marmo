@@ -8,12 +8,14 @@ use marmo_net::Endpoint;
 use marmo_transport::h3::{H3Client, H3ClientConnection, H3ClientOptions};
 use marmo_transport::quic::{QuicClientEndpoint, QuicCongestion};
 use marmo_transport::stream::BoxFuture;
+use marmo_transport::xhttp::PacketPost;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::connection::pool::{SessionConnection, SessionDialer, SessionPool, SessionPoolConfig};
 use crate::instance::OutboundTlsConfig;
+use crate::instance::QuicSettings;
 use crate::metrics::{MetricEvent, Metrics};
 use crate::runtime::Dialer;
 
@@ -74,12 +76,10 @@ impl SessionConnection for H3Connection {
         })
     }
 
-    fn send_packet_post<'a>(
-        &'a self, session_path: &'a str, sequence: u64, data: &'a [u8],
-    ) -> BoxFuture<'a, io::Result<()>> {
+    fn send_packet_post<'a>(&'a self, post: PacketPost<'a>) -> BoxFuture<'a, io::Result<()>> {
         Box::pin(async move {
             self.inner
-                .send_packet_post(session_path, sequence, data)
+                .send_packet_post(post)
                 .await
                 .map_err(|error| io::Error::other(error.to_string()))
         })
@@ -155,12 +155,25 @@ impl H3Transport {
             metrics,
         } = config;
         let limit = config.max_connections + config.max_migrations;
-        let quic = tls.quic_options(None, QuicCongestion::Cubic, None, keep_alive, None, 128);
+        let quic = tls.quic_options(QuicSettings::client(
+            None,
+            QuicCongestion::Cubic,
+            None,
+            keep_alive,
+            None,
+            128,
+        ));
         let endpoint =
             QuicClientEndpoint::bind_with_limit(SocketAddr::from(([0, 0, 0, 0], 0)), quic, limit)
                 .or_else(|_| {
-                    let quic =
-                        tls.quic_options(None, QuicCongestion::Cubic, None, keep_alive, None, 128);
+                    let quic = tls.quic_options(QuicSettings::client(
+                        None,
+                        QuicCongestion::Cubic,
+                        None,
+                        keep_alive,
+                        None,
+                        128,
+                    ));
                     QuicClientEndpoint::bind_with_limit(
                         SocketAddr::from(([0_u16; 8], 0)),
                         quic,

@@ -4,12 +4,54 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use marmo_net::Endpoint;
-use marmo_transport::quic::{QuicClientOptions, QuicCongestion, QuicServerOptions};
+use marmo_transport::quic::{ObfsOptions, QuicClientOptions, QuicCongestion, QuicServerOptions};
 use marmo_transport::tls::{TlsClient, TlsClientOptions, TlsServer, TlsServerOptions};
 use zeroize::Zeroize;
 
 use super::super::error::{BindError, BuildError};
 use crate::metrics::{MetricEvent, Metrics};
+
+/// Shared QUIC transport settings for a client or server endpoint.
+#[derive(Clone)]
+pub(crate) struct QuicSettings<'a> {
+    pub(crate) idle_timeout: Option<Duration>,
+    pub(crate) congestion: QuicCongestion,
+    pub(crate) brutal_rate: Option<Arc<std::sync::atomic::AtomicU64>>,
+    pub(crate) keep_alive: Option<Duration>,
+    pub(crate) obfs: Option<ObfsOptions<'a>>,
+    pub(crate) max_streams: u32,
+}
+
+impl<'a> QuicSettings<'a> {
+    pub(crate) fn server(
+        congestion: QuicCongestion, brutal_rate: Option<Arc<std::sync::atomic::AtomicU64>>,
+        obfs: Option<ObfsOptions<'a>>, max_streams: u32,
+    ) -> Self {
+        Self {
+            idle_timeout: None,
+            congestion,
+            brutal_rate,
+            keep_alive: None,
+            obfs,
+            max_streams,
+        }
+    }
+
+    pub(crate) fn client(
+        idle_timeout: Option<Duration>, congestion: QuicCongestion,
+        brutal_rate: Option<Arc<std::sync::atomic::AtomicU64>>, keep_alive: Option<Duration>,
+        obfs: Option<ObfsOptions<'a>>, max_streams: u32,
+    ) -> Self {
+        Self {
+            idle_timeout,
+            congestion,
+            brutal_rate,
+            keep_alive,
+            obfs,
+            max_streams,
+        }
+    }
+}
 
 pub(crate) struct InboundTlsConfig {
     pub(crate) certificate: String,
@@ -34,11 +76,7 @@ impl InboundTlsConfig {
 }
 
 impl InboundTlsConfig {
-    pub(crate) fn quic_options<'a>(
-        &'a self, congestion: QuicCongestion,
-        brutal_rate: Option<Arc<std::sync::atomic::AtomicU64>>,
-        obfs: Option<marmo_transport::quic::ObfsOptions<'a>>, max_streams: u32,
-    ) -> QuicServerOptions<'a> {
+    pub(crate) fn quic_options<'a>(&'a self, settings: QuicSettings<'a>) -> QuicServerOptions<'a> {
         QuicServerOptions {
             certificate: &self.certificate,
             private_key: &self.private_key,
@@ -49,12 +87,12 @@ impl InboundTlsConfig {
                 crate::config::ClientAuth::Optional => marmo_transport::tls::ClientAuth::Optional,
                 crate::config::ClientAuth::Required => marmo_transport::tls::ClientAuth::Required,
             },
-            idle_timeout: None,
+            idle_timeout: settings.idle_timeout,
             handshake_timeout: Some(self.handshake_timeout),
-            congestion: Some(congestion),
-            brutal_rate,
-            obfs,
-            max_streams,
+            congestion: Some(settings.congestion),
+            brutal_rate: settings.brutal_rate,
+            obfs: settings.obfs,
+            max_streams: settings.max_streams,
         }
     }
 }
@@ -111,24 +149,20 @@ pub(crate) struct OutboundTlsConfig {
 }
 
 impl OutboundTlsConfig {
-    pub(crate) fn quic_options<'a>(
-        &'a self, idle_timeout: Option<Duration>, congestion: QuicCongestion,
-        brutal_rate: Option<Arc<std::sync::atomic::AtomicU64>>, keep_alive: Option<Duration>,
-        obfs: Option<marmo_transport::quic::ObfsOptions<'a>>, max_streams: u32,
-    ) -> QuicClientOptions<'a> {
+    pub(crate) fn quic_options<'a>(&'a self, settings: QuicSettings<'a>) -> QuicClientOptions<'a> {
         QuicClientOptions {
             server_name: &self.server_name,
             alpn: &self.alpn,
             insecure: self.insecure,
             client_certificate: self.client_certificate.as_deref(),
             client_private_key: self.client_private_key.as_deref(),
-            idle_timeout,
-            keep_alive,
+            idle_timeout: settings.idle_timeout,
+            keep_alive: settings.keep_alive,
             handshake_timeout: Some(self.handshake_timeout),
-            congestion: Some(congestion),
-            brutal_rate,
-            obfs,
-            max_streams,
+            congestion: Some(settings.congestion),
+            brutal_rate: settings.brutal_rate,
+            obfs: settings.obfs,
+            max_streams: settings.max_streams,
         }
     }
 }

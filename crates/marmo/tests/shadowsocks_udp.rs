@@ -8,9 +8,7 @@ use std::net::Ipv4Addr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use marmo::net::{Endpoint, Network};
-use marmo_proto::shadowsocks::{
-    Direction, Key, Method, UdpPacket, decode_udp_packet, encode_udp_packet,
-};
+use marmo_proto::shadowsocks::{Direction, Key, Method, UdpPacket, decode_udp_packet};
 use tokio::net::UdpSocket;
 use tokio::time::timeout;
 
@@ -146,7 +144,7 @@ async fn rejects_a_stale_udp_packet() {
         padding_len: 0,
         timestamp: unix_now().saturating_sub(31),
     };
-    let length = encode_udp_packet(method, key.as_bytes(), &stale, &mut encoded).expect("encode");
+    let length = stale.encode(&key, &mut encoded).expect("encode");
     let socket = UdpSocket::bind(("127.0.0.1", 0)).await.expect("bind");
     socket.send_to(&encoded[..length], udp).await.expect("send");
 
@@ -164,7 +162,7 @@ async fn rejects_a_stale_udp_packet() {
         packet_id: 2,
         ..stale
     };
-    let length = encode_udp_packet(method, key.as_bytes(), &fresh, &mut encoded).expect("encode");
+    let length = fresh.encode(&key, &mut encoded).expect("encode");
     socket.send_to(&encoded[..length], udp).await.expect("send");
     let (length, _) = timeout(Duration::from_secs(2), socket.recv_from(&mut buffer))
         .await

@@ -35,6 +35,7 @@ mod wiring;
 pub use crate::runtime::RuntimeLimits;
 pub use error::{BindError, BuildError, ServeError};
 use serve::BoundInbound;
+pub(crate) use wiring::tls::QuicSettings;
 pub(crate) use wiring::{InboundSpec, MasqueradeMode, OutboundSpec, OutboundTlsConfig};
 
 /// A built instance; no sockets are open yet.

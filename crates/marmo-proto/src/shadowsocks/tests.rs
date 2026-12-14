@@ -97,7 +97,9 @@ fn udp_packets_round_trip() {
         timestamp: 100,
     };
     let mut encoded = [0_u8; 256];
-    let length = encode_udp_packet(method, &key, &packet, &mut encoded).expect("encode");
+    let length = packet
+        .encode(&Key::from_bytes(method, &key).expect("key"), &mut encoded)
+        .expect("encode");
     let mut plaintext = [0_u8; 256];
     let decoded = decode_udp_packet(
         method,
@@ -123,7 +125,9 @@ fn udp_packets_round_trip() {
         padding_len: 0,
         timestamp: 101,
     };
-    let length = encode_udp_packet(method, &key, &server, &mut encoded).expect("encode server");
+    let length = server
+        .encode(&Key::from_bytes(method, &key).expect("key"), &mut encoded)
+        .expect("encode server");
     let decoded = decode_udp_packet(
         method,
         &key,
@@ -155,7 +159,7 @@ fn udp_rejects_a_server_session_equal_to_the_client_session() {
     };
     let mut encoded = [0_u8; 256];
     assert_eq!(
-        encode_udp_packet(method, &key, &packet, &mut encoded),
+        packet.encode(&Key::from_bytes(method, &key).expect("key"), &mut encoded),
         Err(SsError::ProtocolViolation)
     );
 }
@@ -176,7 +180,9 @@ fn udp_packets_reject_tampering() {
         timestamp: 1,
     };
     let mut encoded = [0_u8; 256];
-    let length = encode_udp_packet(method, &key, &packet, &mut encoded).expect("encode");
+    let length = packet
+        .encode(&Key::from_bytes(method, &key).expect("key"), &mut encoded)
+        .expect("encode");
     encoded[length - 1] ^= 1;
     let mut plaintext = [0_u8; 256];
     assert_eq!(
@@ -260,17 +266,19 @@ fn tcp_requests_round_trip() {
         let salt = vec![9_u8; method.salt_len()];
         let target = Endpoint::from_domain("example.com", 443).expect("domain");
         let mut encoded = [0_u8; 1024];
-        let length = encode_client_request(
-            method,
-            &psk,
-            &salt,
-            &target,
-            1_000,
-            b"pad",
-            b"hello",
-            &mut encoded,
-        )
-        .expect("encode");
+        let length = Key::from_bytes(method, &psk)
+            .expect("key")
+            .encode_client_request(
+                ClientRequestParams {
+                    salt: &salt,
+                    target: &target,
+                    timestamp: 1_000,
+                    padding: b"pad",
+                    initial_payload: b"hello",
+                },
+                &mut encoded,
+            )
+            .expect("encode");
         let mut plaintext = [0_u8; 1024];
         let request =
             decode_client_request(method, &psk, &encoded[..length], &mut plaintext, 1_000)
@@ -296,17 +304,19 @@ fn tcp_request_headers_decode_in_two_steps() {
     let salt = [7_u8; 32];
     let target = Endpoint::from_domain("two-step.example", 80).expect("domain");
     let mut encoded = [0_u8; 1024];
-    let length = encode_client_request(
-        method,
-        &psk,
-        &salt,
-        &target,
-        1_000,
-        b"pad",
-        b"payload",
-        &mut encoded,
-    )
-    .expect("encode");
+    let length = Key::from_bytes(method, &psk)
+        .expect("key")
+        .encode_client_request(
+            ClientRequestParams {
+                salt: &salt,
+                target: &target,
+                timestamp: 1_000,
+                padding: b"pad",
+                initial_payload: b"payload",
+            },
+            &mut encoded,
+        )
+        .expect("encode");
 
     let fixed_len = salt.len() + 11 + TAG_LENGTH;
     let fixed = decode_client_fixed(method, &psk, &encoded[..fixed_len], 1_000).expect("fixed");
@@ -322,16 +332,18 @@ fn tcp_request_headers_decode_in_two_steps() {
 
     let response_salt = [3_u8; 32];
     let mut response = [0_u8; 512];
-    let response_len = encode_server_response(
-        method,
-        &psk,
-        &salt,
-        &response_salt,
-        1_000,
-        b"first",
-        &mut response,
-    )
-    .expect("encode response");
+    let response_len = Key::from_bytes(method, &psk)
+        .expect("key")
+        .encode_server_response(
+            ServerResponseParams {
+                request_salt: &salt,
+                salt: &response_salt,
+                timestamp: 1_000,
+                first_payload: b"first",
+            },
+            &mut response,
+        )
+        .expect("encode response");
     let response_fixed_len = salt.len() + 11 + 32 + TAG_LENGTH;
     let fixed = decode_server_fixed(method, &psk, &salt, &response[..response_fixed_len], 1_000)
         .expect("response fixed");
@@ -354,9 +366,19 @@ fn tcp_requests_reject_stale_timestamps() {
     let salt = [8_u8; 16];
     let target = Endpoint::from_ip(IpAddr::V4(Ipv4Addr::LOCALHOST), 80);
     let mut encoded = [0_u8; 512];
-    let length =
-        encode_client_request(method, &psk, &salt, &target, 1_000, b"x", b"", &mut encoded)
-            .expect("encode");
+    let length = Key::from_bytes(method, &psk)
+        .expect("key")
+        .encode_client_request(
+            ClientRequestParams {
+                salt: &salt,
+                target: &target,
+                timestamp: 1_000,
+                padding: b"x",
+                initial_payload: b"",
+            },
+            &mut encoded,
+        )
+        .expect("encode");
     let mut plaintext = [0_u8; 512];
     assert_eq!(
         decode_client_request(method, &psk, &encoded[..length], &mut plaintext, 1_031,),
@@ -371,16 +393,18 @@ fn tcp_responses_round_trip() {
     let request_salt = [1_u8; 16];
     let salt = [2_u8; 16];
     let mut encoded = [0_u8; 512];
-    let length = encode_server_response(
-        method,
-        &psk,
-        &request_salt,
-        &salt,
-        1_000,
-        b"first",
-        &mut encoded,
-    )
-    .expect("encode");
+    let length = Key::from_bytes(method, &psk)
+        .expect("key")
+        .encode_server_response(
+            ServerResponseParams {
+                request_salt: &request_salt,
+                salt: &salt,
+                timestamp: 1_000,
+                first_payload: b"first",
+            },
+            &mut encoded,
+        )
+        .expect("encode");
     let mut plaintext = [0_u8; 512];
     let response = decode_server_response(
         method,
@@ -415,7 +439,17 @@ fn tcp_response_salt_must_differ_from_the_request_salt() {
     let salt = [4_u8; 16];
     let mut encoded = [0_u8; 512];
     assert_eq!(
-        encode_server_response(method, &psk, &salt, &salt, 1_000, b"first", &mut encoded),
+        Key::from_bytes(method, &psk)
+            .expect("key")
+            .encode_server_response(
+                ServerResponseParams {
+                    request_salt: &salt,
+                    salt: &salt,
+                    timestamp: 1_000,
+                    first_payload: b"first"
+                },
+                &mut encoded
+            ),
         Err(SsError::ProtocolViolation)
     );
 }

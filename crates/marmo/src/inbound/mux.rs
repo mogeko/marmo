@@ -18,6 +18,7 @@ use tokio::task::{AbortHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use crate::connection::{Frame, MuxReader, MuxWriter};
+use crate::inbound::InboundEnv;
 use crate::routing::{Action, Metadata};
 use crate::runtime::Context;
 use crate::runtime::{Deadline, wait_for_activity};
@@ -48,10 +49,14 @@ struct Session {
 /// Serves Mux.Cool frames until the physical stream closes or fails.
 ///
 /// `prefix` is bytes already read from `stream` after the protocol header.
-pub(crate) async fn serve(
-    stream: BoxStream, prefix: &[u8], context: Arc<Context>, inbound: Arc<str>, source: Endpoint,
-    token: CancellationToken,
-) {
+pub(crate) async fn serve(stream: BoxStream, prefix: &[u8], env: InboundEnv) {
+    let InboundEnv {
+        context,
+        inbound,
+        source,
+        token,
+        ..
+    } = env;
     let (reader, writer) = tokio::io::split(stream);
     let Ok(frames) = MuxReader::new(reader, prefix) else {
         return;

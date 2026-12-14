@@ -6,8 +6,9 @@ mod session;
 
 pub use self::options::{
     CONTENT_TYPE, MAX_BUFFERED_BYTES, MAX_BUFFERED_POSTS, MAX_PADDING, MAX_PATH, MAX_POST_BYTES,
-    MAX_REQUEST_PADDING, MAX_SESSION_ID, MAX_SESSIONS, MIN_PADDING, PADDING_KEY, PacketPoster,
-    RESPONSE_CONTENT_TYPE, SESSION_TTL, XhttpError, XhttpMode, XhttpOptions, XhttpSessionRole,
+    MAX_REQUEST_PADDING, MAX_SESSION_ID, MAX_SESSIONS, MIN_PADDING, PADDING_KEY, PacketPost,
+    PacketPoster, RESPONSE_CONTENT_TYPE, SESSION_TTL, XhttpError, XhttpMode, XhttpOptions,
+    XhttpSessionRole,
 };
 pub use self::session::{XhttpAutoTable, XhttpPacketTable, XhttpSessionTable};
 

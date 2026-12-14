@@ -184,11 +184,11 @@ struct LocalPacketPoster {
 
 impl xhttp::PacketPoster for LocalPacketPoster {
     fn post<'a>(
-        &'a self, session_path: &'a str, sequence: u64, data: &'a [u8],
+        &'a self, post: xhttp::PacketPost<'a>,
     ) -> crate::stream::BoxFuture<'a, std::io::Result<()>> {
         Box::pin(async move {
             self.connection
-                .send_packet_post(&self.xhttp, &self.scheme, session_path, sequence, data)
+                .send_packet_post(&self.xhttp, &self.scheme, post)
                 .await
                 .map_err(std::io::Error::other)
         })
@@ -502,7 +502,11 @@ impl H2ClientConnection {
                     break;
                 }
                 if poster
-                    .post(&path, sequence, &buffer[..length])
+                    .post(xhttp::PacketPost {
+                        session_path: &path,
+                        sequence,
+                        data: &buffer[..length],
+                    })
                     .await
                     .is_err()
                 {
@@ -516,8 +520,13 @@ impl H2ClientConnection {
 
     /// Sends one packet-up POST on this connection.
     pub async fn send_packet_post(
-        &self, xhttp: &XhttpOptions, scheme: &str, session_path: &str, sequence: u64, data: &[u8],
+        &self, xhttp: &XhttpOptions, scheme: &str, post: xhttp::PacketPost<'_>,
     ) -> Result<(), H2Error> {
+        let xhttp::PacketPost {
+            session_path,
+            sequence,
+            data,
+        } = post;
         let path = format!("{session_path}/{sequence}");
         let padding = xhttp::padding()?;
         let host = &self.inner.options.host;
@@ -567,9 +576,7 @@ impl H2ClientConnection {
     }
 
     /// Sends one packet-up POST using this connection's XHTTP options.
-    pub async fn send_packet(
-        &self, session_path: &str, sequence: u64, data: &[u8],
-    ) -> Result<(), H2Error> {
+    pub async fn send_packet(&self, post: xhttp::PacketPost<'_>) -> Result<(), H2Error> {
         let options = &self.inner.options;
         validate_options(options)?;
         let scheme = if options.tls { "https" } else { "http" };
@@ -581,8 +588,7 @@ impl H2ClientConnection {
                 ));
             }
         };
-        self.send_packet_post(xhttp, scheme, session_path, sequence, data)
-            .await
+        self.send_packet_post(xhttp, scheme, post).await
     }
 
     /// Whether the connection driver has finished.

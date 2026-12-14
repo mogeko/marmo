@@ -15,7 +15,8 @@ use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-use crate::inbound::sniff::{self, Policy};
+use crate::inbound::sniff;
+use crate::inbound::{InboundEnv, Policy};
 use crate::routing::{Action, Metadata};
 use crate::runtime::Context;
 use crate::runtime::Deadline;
@@ -28,11 +29,12 @@ const UDP_BUFFER: usize = 65_535;
 const UDP_REPLY_BUFFER: usize = 65_535 + 262;
 
 /// Handles one accepted SOCKS5 connection.
-pub(crate) async fn handle(
-    mut client: TcpStream, context: Arc<Context>, inbound: Arc<str>, sniffing: Option<Policy>,
-    deadline: Deadline,
-) {
-    let token = context.supervisor.token();
+pub(crate) async fn handle(mut client: TcpStream, env: InboundEnv) {
+    let context = Arc::clone(&env.context);
+    let inbound = Arc::clone(&env.inbound);
+    let token = env.token.clone();
+    let deadline = env.deadline.clone();
+    let sniffing = env.sniffing;
     let handshake = tokio::select! {
         _ = token.cancelled() => return,
         result = deadline.run(handshake(&mut client)) => result,
@@ -62,7 +64,7 @@ pub(crate) async fn handle(
             context.relay_streams(client, remote, &token).await;
         }
         Command::UdpAssociate => {
-            udp_associate(client, context, inbound, token).await;
+            udp_associate(client, env).await;
         }
         Command::Bind => {}
     }
@@ -244,28 +246,36 @@ enum UdpEvent {
     Upstream(Result<(usize, Endpoint), DatagramError>),
 }
 
-async fn udp_event(
-    token: &CancellationToken, client: &mut TcpStream, client_socket: &UdpSocket,
-    upstream: &mut Option<BoxDatagram>, client_buffer: &mut [u8], upstream_buffer: &mut [u8],
-    control_buffer: &mut [u8],
-) -> UdpEvent {
-    let awaiting = async {
-        match upstream {
-            Some(connection) => connection.recv_from(upstream_buffer).await,
-            None => std::future::pending().await,
+struct UdpIo<'a> {
+    client: &'a mut TcpStream,
+    socket: &'a UdpSocket,
+    upstream: &'a mut Option<BoxDatagram>,
+    client_buffer: &'a mut [u8],
+    upstream_buffer: &'a mut [u8],
+    control_buffer: &'a mut [u8],
+}
+
+impl UdpIo<'_> {
+    async fn event(&mut self, token: &CancellationToken) -> UdpEvent {
+        let awaiting = async {
+            match self.upstream.as_mut() {
+                Some(connection) => connection.recv_from(self.upstream_buffer).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            _ = token.cancelled() => UdpEvent::Cancel,
+            result = self.client.read(self.control_buffer) => UdpEvent::Control(result),
+            result = self.socket.recv_from(self.client_buffer) => UdpEvent::Client(result),
+            result = awaiting => UdpEvent::Upstream(result),
         }
-    };
-    tokio::select! {
-        _ = token.cancelled() => UdpEvent::Cancel,
-        result = client.read(control_buffer) => UdpEvent::Control(result),
-        result = client_socket.recv_from(client_buffer) => UdpEvent::Client(result),
-        result = awaiting => UdpEvent::Upstream(result),
     }
 }
 
-async fn udp_associate(
-    mut client: TcpStream, context: Arc<Context>, inbound: Arc<str>, token: CancellationToken,
-) {
+async fn udp_associate(mut client: TcpStream, env: InboundEnv) {
+    let context = env.context;
+    let inbound = env.inbound;
+    let token = env.token;
     let Ok(tcp_local) = client.local_addr() else {
         return;
     };
@@ -301,35 +311,21 @@ async fn udp_associate(
     let mut control_buffer = [0_u8; 64];
 
     loop {
+        let mut io = UdpIo {
+            client: &mut client,
+            socket: &client_socket,
+            upstream: &mut upstream,
+            client_buffer: &mut client_buffer,
+            upstream_buffer: &mut upstream_buffer,
+            control_buffer: &mut control_buffer,
+        };
         let event = if let Some(idle) = context.limits.idle_timeout {
-            match timeout(
-                idle,
-                udp_event(
-                    &token,
-                    &mut client,
-                    &client_socket,
-                    &mut upstream,
-                    &mut client_buffer,
-                    &mut upstream_buffer,
-                    &mut control_buffer,
-                ),
-            )
-            .await
-            {
+            match timeout(idle, io.event(&token)).await {
                 Ok(event) => event,
                 Err(_) => break,
             }
         } else {
-            udp_event(
-                &token,
-                &mut client,
-                &client_socket,
-                &mut upstream,
-                &mut client_buffer,
-                &mut upstream_buffer,
-                &mut control_buffer,
-            )
-            .await
+            io.event(&token).await
         };
 
         match event {

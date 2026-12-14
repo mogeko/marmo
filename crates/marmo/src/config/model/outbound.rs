@@ -142,6 +142,15 @@ pub enum Outbound {
     },
 }
 
+struct RawCommon<'a> {
+    tag: &'a str,
+    server: &'a Endpoint,
+    uuid: &'a Uuid,
+    tls: &'a Option<Tls>,
+    transport: &'a Option<StreamTransport>,
+    mux: Mux,
+}
+
 impl Outbound {
     /// Unique tag.
     #[must_use]
@@ -356,7 +365,14 @@ impl Outbound {
                 tls,
                 transport,
                 mux,
-            } => Self::vless_raw(tag, server, uuid, tls, transport, *mux),
+            } => Self::vless_raw(RawCommon {
+                tag,
+                server,
+                uuid,
+                tls,
+                transport,
+                mux: *mux,
+            }),
             Self::Vmess {
                 tag,
                 server,
@@ -365,7 +381,17 @@ impl Outbound {
                 transport,
                 mux,
                 security,
-            } => Self::vmess_raw(tag, server, uuid, tls, transport, *mux, *security),
+            } => Self::vmess_raw(
+                RawCommon {
+                    tag,
+                    server,
+                    uuid,
+                    tls,
+                    transport,
+                    mux: *mux,
+                },
+                *security,
+            ),
         }
     }
 
@@ -379,10 +405,15 @@ impl Outbound {
         raw
     }
 
-    fn vless_raw(
-        tag: &str, server: &Endpoint, uuid: &Uuid, tls: &Option<Tls>,
-        transport: &Option<StreamTransport>, mux: Mux,
-    ) -> RawOutbound {
+    fn vless_raw(common: RawCommon<'_>) -> RawOutbound {
+        let RawCommon {
+            tag,
+            server,
+            uuid,
+            tls,
+            transport,
+            mux,
+        } = common;
         let mut raw = Self::server_raw(tag, RawOutboundProtocol::Vless, server);
         raw.uuid = Some(uuid.to_string());
         raw.tls = tls.clone();
@@ -391,10 +422,15 @@ impl Outbound {
         raw
     }
 
-    fn vmess_raw(
-        tag: &str, server: &Endpoint, uuid: &Uuid, tls: &Option<Tls>,
-        transport: &Option<StreamTransport>, mux: Mux, security: VmessSecurity,
-    ) -> RawOutbound {
+    fn vmess_raw(common: RawCommon<'_>, security: VmessSecurity) -> RawOutbound {
+        let RawCommon {
+            tag,
+            server,
+            uuid,
+            tls,
+            transport,
+            mux,
+        } = common;
         let mut raw = Self::server_raw(tag, RawOutboundProtocol::Vmess, server);
         raw.uuid = Some(uuid.to_string());
         raw.tls = tls.clone();

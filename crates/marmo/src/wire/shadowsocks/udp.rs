@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use marmo_net::Endpoint;
 use marmo_proto::shadowsocks::{
-    Direction, Key, Method, SsError, UdpPacket, Window, decode_udp_packet, encode_udp_packet,
-    next_counter, validate_timestamp,
+    Direction, Key, Method, SsError, UdpPacket, Window, decode_udp_packet, next_counter,
+    validate_timestamp,
 };
 use tokio::net::UdpSocket;
 
@@ -77,13 +77,9 @@ impl SsUdpClient {
             padding_len: 0,
             timestamp: unix_now(),
         };
-        let length = encode_udp_packet(
-            self.method,
-            self.key.as_bytes(),
-            &packet,
-            &mut self.send_scratch,
-        )
-        .map_err(ss_error)?;
+        let length = packet
+            .encode(self.key.as_ref(), &mut self.send_scratch)
+            .map_err(ss_error)?;
         self.socket.send(&self.send_scratch[..length]).await?;
         Ok(())
     }

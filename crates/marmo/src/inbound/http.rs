@@ -8,7 +8,6 @@
 //! supported (ADR-0034).
 
 use std::io;
-use std::sync::Arc;
 
 use marmo_net::{Endpoint, Network};
 use marmo_proto::http::{
@@ -18,32 +17,31 @@ use marmo_transport::stream::BoxStream;
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::inbound::sniff::{self, Policy};
+use crate::inbound::InboundEnv;
+use crate::inbound::sniff;
 use crate::routing::{Action, Metadata};
 use crate::runtime::Context;
-use crate::runtime::Deadline;
 
 /// Handles one accepted HTTP proxy connection.
-pub(crate) async fn handle(
-    client: TcpStream, context: Arc<Context>, inbound: Arc<str>, sniffing: Option<Policy>,
-    deadline: Deadline,
-) {
-    let token = context.supervisor.token();
+pub(crate) async fn handle(client: TcpStream, env: InboundEnv) {
     let handshake = tokio::select! {
-        _ = token.cancelled() => return,
-        result = deadline.run(prepare(client, &context, &inbound, sniffing, &deadline)) => result,
+        _ = env.token.cancelled() => return,
+        result = env.deadline.run(prepare(client, &env)) => result,
     };
     let Ok(Ok(Some((client, remote)))) = handshake else {
         return;
     };
 
-    context.relay_streams(client, remote, &token).await;
+    env.context.relay_streams(client, remote, &env.token).await;
 }
 
 async fn prepare(
-    mut client: TcpStream, context: &Context, inbound: &str, sniffing: Option<Policy>,
-    deadline: &Deadline,
+    mut client: TcpStream, env: &InboundEnv,
 ) -> io::Result<Option<(BoxStream, BoxStream)>> {
+    let context = &env.context;
+    let inbound = &env.inbound;
+    let _sniffing = env.sniffing;
+    let _deadline = &env.deadline;
     let (buffer, head_len) = match read_head(&mut client).await {
         Ok(Some(head)) => head,
         Ok(None) => return Ok(None),
@@ -75,29 +73,23 @@ async fn prepare(
     // a second request head; do not parse them again.
     let body_prefix = buffer[head_len..].to_vec();
     if request.method.eq_ignore_ascii_case("CONNECT") {
-        return connect_tunnel(
-            client,
-            context,
-            inbound,
-            request.target,
-            body_prefix,
-            sniffing,
-            deadline,
-        )
-        .await;
+        return connect_tunnel(client, env, request.target, body_prefix).await;
     }
     forward(client, context, inbound, &request, body_prefix).await
 }
 
 async fn connect_tunnel(
-    mut client: TcpStream, context: &Context, inbound: &str, target_text: &str,
-    body_prefix: Vec<u8>, sniffing: Option<Policy>, deadline: &Deadline,
+    mut client: TcpStream, env: &InboundEnv, target_text: &str, body_prefix: Vec<u8>,
 ) -> io::Result<Option<(BoxStream, BoxStream)>> {
+    let context = &env.context;
+    let inbound = &env.inbound;
+    let sniffing = env.sniffing;
+    let deadline = &env.deadline;
     let Ok(destination) = Endpoint::parse(target_text) else {
         let _ = respond(&mut client, "400 Bad Request").await;
         return Ok(None);
     };
-    let source: Endpoint = client.peer_addr()?.into();
+    let source = env.source.clone();
     let mut domain = destination.domain().map(str::to_owned);
     let mut stream: BoxStream = Box::new(client);
     // Bytes that followed the CONNECT head; they belong to the tunnel.

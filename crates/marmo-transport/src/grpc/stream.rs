@@ -120,171 +120,186 @@ impl GrpcStream {
     }
 }
 
+enum ReadStep {
+    Continue,
+    Done,
+}
+
+impl GrpcStream {
+    fn poll_data(
+        &mut self, cx: &mut TaskContext<'_>, buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<ReadStep>> {
+        if self.data_remaining == 0 {
+            if self.message_remaining != 0 {
+                if self.mode == HunkMode::Multi {
+                    self.state = ReadState::Tag;
+                    return Poll::Ready(Ok(ReadStep::Continue));
+                }
+                return Poll::Ready(Err(GrpcError::Protocol(
+                    "trailing bytes after the hunk data field".into(),
+                )
+                .io()));
+            }
+            self.state = ReadState::Header;
+            self.header_filled = 0;
+            return Poll::Ready(Ok(ReadStep::Continue));
+        }
+        let limit = self
+            .data_remaining
+            .min(self.message_remaining)
+            .min(buf.remaining());
+        if limit == 0 {
+            return Poll::Ready(Err(GrpcError::Truncated.io()));
+        }
+        buf.initialize_unfilled_to(limit);
+        let (result, read) = {
+            let mut limited = buf.take(limit);
+            let result = Pin::new(&mut self.inner).poll_read(cx, &mut limited);
+            (result, limited.filled().len())
+        };
+        match result {
+            Poll::Ready(Ok(())) => {
+                if read == 0 {
+                    return Poll::Ready(Err(GrpcError::Truncated.io()));
+                }
+                buf.advance(read);
+                self.data_remaining -= read;
+                self.message_remaining -= read;
+                Poll::Ready(Ok(ReadStep::Done))
+            }
+            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    fn poll_header(&mut self, cx: &mut TaskContext<'_>) -> Poll<io::Result<ReadStep>> {
+        if self.header_filled < HEADER_LEN {
+            let start = self.header_filled;
+            let mut header = ReadBuf::new(&mut self.header[start..]);
+            match Pin::new(&mut self.inner).poll_read(cx, &mut header) {
+                Poll::Ready(Ok(())) => {
+                    let read = header.filled().len();
+                    if read == 0 {
+                        if start == 0 {
+                            self.read_done = true;
+                            return Poll::Ready(Ok(ReadStep::Done));
+                        }
+                        return Poll::Ready(Err(GrpcError::Truncated.io()));
+                    }
+                    self.header_filled += read;
+                    return Poll::Ready(Ok(ReadStep::Continue));
+                }
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+        let compressed = self.header[0];
+        let length = u32::from_be_bytes([
+            self.header[1],
+            self.header[2],
+            self.header[3],
+            self.header[4],
+        ]) as usize;
+        self.header_filled = 0;
+        if compressed != 0 {
+            return Poll::Ready(Err(GrpcError::Compressed.io()));
+        }
+        if length > MAX_MESSAGE_SIZE {
+            return Poll::Ready(Err(
+                GrpcError::MessageTooLarge(length, MAX_MESSAGE_SIZE).io()
+            ));
+        }
+        self.message_remaining = length;
+        self.hunks = 0;
+        self.state = if length == 0 {
+            ReadState::Header
+        } else {
+            ReadState::Tag
+        };
+        Poll::Ready(Ok(ReadStep::Continue))
+    }
+
+    fn poll_tag(&mut self, cx: &mut TaskContext<'_>) -> Poll<io::Result<ReadStep>> {
+        if self.message_remaining == 0 {
+            return Poll::Ready(Err(GrpcError::Protocol("empty hunk message".into()).io()));
+        }
+        let tag = match self.read_exact_one(cx) {
+            Poll::Ready(Ok(tag)) => tag,
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Pending => return Poll::Pending,
+        };
+        let limit = match self.mode {
+            HunkMode::Gun => 1,
+            HunkMode::Multi => MAX_HUNKS_PER_MESSAGE,
+        };
+        self.hunks += 1;
+        if self.hunks > limit {
+            return Poll::Ready(Err(GrpcError::TooManyHunks(self.hunks, limit).io()));
+        }
+        self.message_remaining -= 1;
+        if tag != HUNK_TAG {
+            return Poll::Ready(Err(
+                GrpcError::Protocol("unsupported hunk field".into()).io()
+            ));
+        }
+        self.state = ReadState::Length;
+        self.length = 0;
+        self.length_bytes = 0;
+        Poll::Ready(Ok(ReadStep::Continue))
+    }
+
+    fn poll_length(&mut self, cx: &mut TaskContext<'_>) -> Poll<io::Result<ReadStep>> {
+        if self.message_remaining == 0 {
+            return Poll::Ready(Err(GrpcError::Truncated.io()));
+        }
+        let byte = match self.read_exact_one(cx) {
+            Poll::Ready(Ok(byte)) => byte,
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Pending => return Poll::Pending,
+        };
+        self.message_remaining -= 1;
+        if self.length_bytes == MAX_VARINT_BYTES {
+            return Poll::Ready(Err(GrpcError::Protocol(
+                "hunk length varint is too long".into(),
+            )
+            .io()));
+        }
+        self.length |= usize::from(byte & 0x7f) << (7 * self.length_bytes);
+        self.length_bytes += 1;
+        if byte & 0x80 == 0 {
+            if self.length > self.message_remaining {
+                return Poll::Ready(Err(GrpcError::Protocol(
+                    "hunk data exceeds the message".into(),
+                )
+                .io()));
+            }
+            self.data_remaining = self.length;
+            self.state = ReadState::Data;
+        }
+        Poll::Ready(Ok(ReadStep::Continue))
+    }
+}
+
 impl AsyncRead for GrpcStream {
     fn poll_read(
         self: Pin<&mut Self>, cx: &mut TaskContext<'_>, buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let me = self.get_mut();
-        if me.read_done {
-            return Poll::Ready(Ok(()));
-        }
-        if buf.remaining() == 0 {
+        if me.read_done || buf.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
         loop {
-            match me.state {
-                ReadState::Data => {
-                    if me.data_remaining == 0 {
-                        if me.message_remaining != 0 {
-                            if me.mode == HunkMode::Multi {
-                                me.state = ReadState::Tag;
-                                continue;
-                            }
-                            return Poll::Ready(Err(GrpcError::Protocol(
-                                "trailing bytes after the hunk data field".into(),
-                            )
-                            .io()));
-                        }
-                        me.state = ReadState::Header;
-                        me.header_filled = 0;
-                        continue;
-                    }
-                    let limit = me
-                        .data_remaining
-                        .min(me.message_remaining)
-                        .min(buf.remaining());
-                    if limit == 0 {
-                        return Poll::Ready(Err(GrpcError::Truncated.io()));
-                    }
-                    buf.initialize_unfilled_to(limit);
-                    let (result, read) = {
-                        let mut limited = buf.take(limit);
-                        let result = Pin::new(&mut me.inner).poll_read(cx, &mut limited);
-                        (result, limited.filled().len())
-                    };
-                    match result {
-                        Poll::Ready(Ok(())) => {
-                            if read == 0 {
-                                return Poll::Ready(Err(GrpcError::Truncated.io()));
-                            }
-                            buf.advance(read);
-                            me.data_remaining -= read;
-                            me.message_remaining -= read;
-                            return Poll::Ready(Ok(()));
-                        }
-                        Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-                        Poll::Pending => return Poll::Pending,
-                    }
-                }
-                ReadState::Header => {
-                    if me.header_filled < HEADER_LEN {
-                        let start = me.header_filled;
-                        let mut header = ReadBuf::new(&mut me.header[start..]);
-                        match Pin::new(&mut me.inner).poll_read(cx, &mut header) {
-                            Poll::Ready(Ok(())) => {
-                                let read = header.filled().len();
-                                if read == 0 {
-                                    if start == 0 {
-                                        me.read_done = true;
-                                        return Poll::Ready(Ok(()));
-                                    }
-                                    return Poll::Ready(Err(GrpcError::Truncated.io()));
-                                }
-                                me.header_filled += read;
-                                continue;
-                            }
-                            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-                            Poll::Pending => return Poll::Pending,
-                        }
-                    }
-                    let compressed = me.header[0];
-                    let length = u32::from_be_bytes([
-                        me.header[1],
-                        me.header[2],
-                        me.header[3],
-                        me.header[4],
-                    ]) as usize;
-                    me.header_filled = 0;
-                    if compressed != 0 {
-                        return Poll::Ready(Err(GrpcError::Compressed.io()));
-                    }
-                    if length > MAX_MESSAGE_SIZE {
-                        return Poll::Ready(Err(GrpcError::MessageTooLarge(
-                            length,
-                            MAX_MESSAGE_SIZE,
-                        )
-                        .io()));
-                    }
-                    me.message_remaining = length;
-                    me.hunks = 0;
-                    me.state = if length == 0 {
-                        ReadState::Header
-                    } else {
-                        ReadState::Tag
-                    };
-                    continue;
-                }
-                ReadState::Tag => {
-                    if me.message_remaining == 0 {
-                        return Poll::Ready(Err(
-                            GrpcError::Protocol("empty hunk message".into()).io()
-                        ));
-                    }
-                    let tag = match me.read_exact_one(cx) {
-                        Poll::Ready(Ok(tag)) => tag,
-                        Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-                        Poll::Pending => return Poll::Pending,
-                    };
-                    let limit = match me.mode {
-                        HunkMode::Gun => 1,
-                        HunkMode::Multi => MAX_HUNKS_PER_MESSAGE,
-                    };
-                    me.hunks += 1;
-                    if me.hunks > limit {
-                        return Poll::Ready(Err(GrpcError::TooManyHunks(me.hunks, limit).io()));
-                    }
-                    me.message_remaining -= 1;
-                    if tag != HUNK_TAG {
-                        return Poll::Ready(Err(GrpcError::Protocol(
-                            "unsupported hunk field".into(),
-                        )
-                        .io()));
-                    }
-                    me.state = ReadState::Length;
-                    me.length = 0;
-                    me.length_bytes = 0;
-                    continue;
-                }
-                ReadState::Length => {
-                    if me.message_remaining == 0 {
-                        return Poll::Ready(Err(GrpcError::Truncated.io()));
-                    }
-                    let byte = match me.read_exact_one(cx) {
-                        Poll::Ready(Ok(byte)) => byte,
-                        Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-                        Poll::Pending => return Poll::Pending,
-                    };
-                    me.message_remaining -= 1;
-                    if me.length_bytes == MAX_VARINT_BYTES {
-                        return Poll::Ready(Err(GrpcError::Protocol(
-                            "hunk length varint is too long".into(),
-                        )
-                        .io()));
-                    }
-                    me.length |= usize::from(byte & 0x7f) << (7 * me.length_bytes);
-                    me.length_bytes += 1;
-                    if byte & 0x80 == 0 {
-                        if me.length > me.message_remaining {
-                            return Poll::Ready(Err(GrpcError::Protocol(
-                                "hunk data exceeds the message".into(),
-                            )
-                            .io()));
-                        }
-                        me.data_remaining = me.length;
-                        me.state = ReadState::Data;
-                    }
-                    continue;
-                }
+            let step = match me.state {
+                ReadState::Data => me.poll_data(cx, buf),
+                ReadState::Header => me.poll_header(cx),
+                ReadState::Tag => me.poll_tag(cx),
+                ReadState::Length => me.poll_length(cx),
+            };
+            match step {
+                Poll::Ready(Ok(ReadStep::Continue)) => continue,
+                Poll::Ready(Ok(ReadStep::Done)) => return Poll::Ready(Ok(())),
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => return Poll::Pending,
             }
         }
     }

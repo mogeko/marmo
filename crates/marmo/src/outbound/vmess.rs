@@ -25,6 +25,7 @@ use crate::connection::cool::{
 use crate::connection::pool::{SessionDialer, SessionPoolConfig};
 use crate::instance::OutboundTlsConfig;
 use crate::metrics::Metrics;
+use crate::outbound::DialRequest;
 use crate::outbound::h2::{H2Connection, H2Dialer, H2Pool};
 use crate::outbound::h3::{H3Transport, H3TransportConfig};
 use crate::runtime::Dialer;
@@ -219,13 +220,13 @@ impl VmessOutbound {
     }
 
     async fn open_base(&self) -> io::Result<(BoxStream, Option<std::net::SocketAddr>)> {
-        dial_base(
-            &self.dialer,
-            &self.server,
-            &self.layers,
-            self.h2_pool()?,
-            self.h3_runtime()?,
-        )
+        dial_base(DialRequest {
+            dialer: &self.dialer,
+            server: &self.server,
+            layers: &self.layers,
+            h2_pool: self.h2_pool()?,
+            h3_runtime: self.h3_runtime()?,
+        })
         .await
     }
 }
@@ -248,8 +249,14 @@ impl MuxDialer for VmessDialer {
             } else {
                 None
             };
-            let (mut stream, _) =
-                dial_base(&self.dialer, &self.server, &self.layers, h2_pool, None).await?;
+            let (mut stream, _) = dial_base(DialRequest {
+                dialer: &self.dialer,
+                server: &self.server,
+                layers: &self.layers,
+                h2_pool,
+                h3_runtime: None,
+            })
+            .await?;
             let target = Endpoint::from_domain(MUX_DOMAIN, MUX_PORT)
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "mux target"))?;
             let request = write_request(
@@ -322,16 +329,15 @@ fn not_started() -> io::Error {
 }
 
 async fn dial_base(
-    dialer: &Dialer, server: &Endpoint, layers: &[Arc<dyn Layer>], h2_pool: Option<&Arc<H2Pool>>,
-    h3_runtime: Option<&Arc<H3Transport>>,
+    request: DialRequest<'_>,
 ) -> io::Result<(BoxStream, Option<std::net::SocketAddr>)> {
-    if let Some(runtime) = h3_runtime {
+    if let Some(runtime) = request.h3_runtime {
         return Ok((runtime.open().await?, None));
     }
-    if let Some(pool) = h2_pool {
+    if let Some(pool) = request.h2_pool {
         return Ok((pool.open_stream(None).await?, None));
     }
-    open_stream(dialer, server, layers).await
+    open_stream(request.dialer, request.server, request.layers).await
 }
 
 async fn open_stream(
