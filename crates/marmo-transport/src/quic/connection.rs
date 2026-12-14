@@ -151,6 +151,7 @@ impl QuicConnection {
             .map_err(|error| QuicError::Exporter(format!("{error:?}")))
     }
 
+    #[cfg(feature = "http3")]
     pub(crate) fn raw(&self) -> Connection {
         self.inner.connection.clone()
     }

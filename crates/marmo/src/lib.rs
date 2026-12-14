@@ -1,6 +1,6 @@
 //! Public facade for marmo.
 //!
-//! `Config` is the strict version 2 schema and `Instance` is the composition
+//! `Config` is the strict version 3 schema and `Instance` is the composition
 //! root: build, bind, serve, and shut down. R4 adds the `Outbound` and `Layer`
 //! boundaries, selectors and health probes, metrics, and inline TLS
 //! credentials.
@@ -25,6 +25,28 @@
 //!     Ok(())
 //! }
 //! ```
+//!
+//! # Cargo features
+//!
+//! Capabilities are additive features; no feature selects a backend or changes
+//! the behavior of another (ADR-0057). The default is
+//! `["tls", "ws", "http2", "quic", "http3"]`; `dns` is opt-in and `full`
+//! enables all transports plus `dns`.
+//!
+//! | Feature | Enables | Implies |
+//! | --- | --- | --- |
+//! | `tls` | TLS-terminating inbounds/outbounds, TLS layer | — |
+//! | `ws` | WebSocket transport | — |
+//! | `http2` | HTTP/2 transport, gRPC, XHTTP over H2, H2 pool | — |
+//! | `quic` | TUIC, QUIC carrier | `tls` |
+//! | `http3` | Hysteria2, H3 transport, XHTTP over H3 | `quic` |
+//! | `dns` | bounded resolver, DoH/DoT | — |
+//! | `full` | all of the above including `dns` | all |
+//!
+//! The configuration model stays compiled in every build. A document that
+//! requires a disabled capability is rejected at validation with a path-aware
+//! error naming the feature, for example
+//! ``inbounds[0].tls: TLS support is not compiled in; enable the `tls` feature``.
 #![forbid(unsafe_code)]
 
 mod capability;

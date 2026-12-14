@@ -15,13 +15,10 @@ use crate::session::{Datagram, DatagramError};
 const MAX_DIRECT_TARGETS: usize = 128;
 /// Datagrams examined before a direct receive attempt reports `NoReply`.
 const RECEIVE_ATTEMPTS: usize = 32;
-/// Largest payload carried by a protocol datagram implementation.
-const MAX_DATAGRAM_SIZE: usize = 65_535;
 /// Largest payload an IPv4/IPv6 UDP socket can carry.
 const MAX_UDP_PAYLOAD: usize = 65_507;
 
-const _: () = assert!(MAX_DATAGRAM_SIZE <= 65_535);
-const _: () = assert!(MAX_UDP_PAYLOAD <= MAX_DATAGRAM_SIZE);
+const _: () = assert!(MAX_UDP_PAYLOAD <= 65_535);
 
 /// A direct datagram socket with a bounded set of allowed reply sources.
 pub(crate) struct DirectDatagram {
@@ -42,6 +39,7 @@ impl DirectDatagram {
     ///
     /// Only an authenticated TUIC inbound association may use this mode; the
     /// destination set still bounds outgoing fan-out.
+    #[cfg_attr(not(any(feature = "quic", feature = "http3", test)), allow(dead_code))]
     pub(crate) async fn new_any_source(dialer: Dialer, ipv4: bool) -> io::Result<Self> {
         Self::bind(dialer, ipv4, true).await
     }

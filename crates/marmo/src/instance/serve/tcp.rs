@@ -11,8 +11,10 @@ use tokio::task::JoinSet;
 use tokio::time::{interval, timeout};
 use tokio_util::sync::CancellationToken;
 
+#[cfg(feature = "tls")]
+use crate::inbound::trojan;
 use crate::inbound::{
-    InboundEnv, Policy, http, shadowsocks, shadowsocks_udp, socks5, trojan, vless, vmess,
+    InboundEnv, Policy, http, shadowsocks, shadowsocks_udp, socks5, vless, vmess,
 };
 use crate::metrics::MetricEvent;
 use crate::runtime::{Context, Deadline};
@@ -173,33 +175,44 @@ async fn dispatch_connection(kind: InboundKind, stream: TcpStream, env: InboundE
             key,
             replay,
         } => shadowsocks::handle(stream, env, method, key, replay).await,
+        #[cfg(feature = "tls")]
         InboundKind::Trojan {
             password,
             tls,
             fallback,
         } => trojan::handle(stream, env, tls, password, fallback).await,
-        InboundKind::Tuic { .. } | InboundKind::Hysteria2 { .. } => {}
+        #[cfg(feature = "quic")]
+        InboundKind::Tuic { .. } => {}
+        #[cfg(feature = "http3")]
+        InboundKind::Hysteria2 { .. } => {}
         InboundKind::Vless {
-            uuid, layers, h2, ..
+            uuid,
+            layers,
+            #[cfg(feature = "http2")]
+            h2,
+            ..
         } => {
+            #[cfg(feature = "http2")]
             if let Some(options) = h2 {
                 vless::serve_h2(stream, env, uuid, layers, options).await;
-            } else {
-                vless::handle(stream, env, uuid, layers).await;
+                return;
             }
+            vless::handle(stream, env, uuid, layers).await;
         }
         InboundKind::Vmess {
             cmd_key,
             replay,
             layers,
+            #[cfg(feature = "http2")]
             h2,
             ..
         } => {
+            #[cfg(feature = "http2")]
             if let Some(options) = h2 {
                 vmess::serve_h2(stream, env, cmd_key, replay, layers, options).await;
-            } else {
-                vmess::handle(stream, env, cmd_key, replay, layers).await;
+                return;
             }
+            vmess::handle(stream, env, cmd_key, replay, layers).await;
         }
     }
 }

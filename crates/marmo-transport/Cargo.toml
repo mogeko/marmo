@@ -9,25 +9,39 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[features]
+default = ["full"]
+tls = [
+    "dep:rustls",
+    "dep:rustls-pki-types",
+    "dep:rustls-platform-verifier",
+    "dep:tokio-rustls",
+]
+ws = ["dep:ws-net"]
+http2 = ["dep:h2"]
+quic = ["tls", "dep:blake2", "dep:quinn", "dep:quinn-proto", "dep:socket2", "dep:zeroize"]
+http3 = ["quic", "dep:h3", "dep:h3-quinn"]
+full = ["tls", "ws", "http2", "quic", "http3"]
+
 [dependencies]
-blake2.workspace = true
+blake2 = { workspace = true, optional = true }
 bytes.workspace = true
 getrandom.workspace = true
-h2.workspace = true
-h3.workspace = true
-h3-quinn.workspace = true
+h2 = { workspace = true, optional = true }
+h3 = { workspace = true, optional = true }
+h3-quinn = { workspace = true, optional = true }
 http.workspace = true
-quinn.workspace = true
-quinn-proto.workspace = true
-rustls.workspace = true
-rustls-pki-types.workspace = true
-rustls-platform-verifier.workspace = true
-socket2.workspace = true
+quinn = { workspace = true, optional = true }
+quinn-proto = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+rustls-pki-types = { workspace = true, optional = true }
+rustls-platform-verifier = { workspace = true, optional = true }
+socket2 = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio.workspace = true
-ws-net.workspace = true
-tokio-rustls.workspace = true
-zeroize.workspace = true
+ws-net = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true

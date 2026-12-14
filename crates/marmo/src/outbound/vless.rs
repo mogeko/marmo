@@ -9,7 +9,9 @@ use marmo_proto::mux::{NETWORK_UDP, STATUS_END, STATUS_KEEP, STATUS_KEEPALIVE, S
 use marmo_proto::vless::{
     COMMAND_TCP, COMMAND_UDP, REQUEST_HEADER_MAX, encode_mux_request, encode_request,
 };
+#[cfg(feature = "http2")]
 use marmo_transport::h2::H2ClientOptions;
+#[cfg(feature = "http3")]
 use marmo_transport::h3::H3ClientOptions;
 use marmo_transport::stream::{BoxFuture, BoxStream, Layer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
@@ -22,12 +24,19 @@ use crate::config::{Mux, MuxMode, MuxUdp};
 use crate::connection::cool::{
     MuxCoolPool, MuxCoolSessionDialer, MuxDialer, pool_config as mux_pool_config,
 };
-use crate::connection::pool::{SessionDialer, SessionPoolConfig};
+#[cfg(feature = "http2")]
+use crate::connection::pool::SessionDialer;
+#[cfg(any(feature = "http2", feature = "http3"))]
+use crate::connection::pool::SessionPoolConfig;
 use crate::connection::{MuxReader, MuxWriter};
-use crate::instance::OutboundTlsConfig;
+#[cfg(feature = "http3")]
+use crate::instance::OutboundTlsConfig as H3OutboundTlsConfig;
+#[cfg(any(feature = "http2", feature = "http3"))]
 use crate::metrics::Metrics;
 use crate::outbound::DialRequest;
+#[cfg(feature = "http2")]
 use crate::outbound::h2::{H2Connection, H2Dialer, H2Pool};
+#[cfg(feature = "http3")]
 use crate::outbound::h3::{H3Transport, H3TransportConfig};
 use crate::runtime::Dialer;
 use crate::wire::vless::{ClientStream, UotReader, read_response_header, write_udp_frame};
@@ -38,14 +47,23 @@ pub(crate) struct VlessOutbound {
     pub(crate) uuid: Arc<Uuid>,
     pub(crate) mux: Mux,
     pub(crate) layers: Vec<Arc<dyn Layer>>,
+    #[cfg(feature = "http2")]
     pub(crate) h2: Option<H2ClientOptions>,
+    #[cfg(feature = "http3")]
     pub(crate) h3: Option<H3ClientOptions>,
+    #[cfg(feature = "http2")]
     pub(crate) h2_pool_config: SessionPoolConfig,
+    #[cfg(feature = "http3")]
     pub(crate) h3_pool_config: SessionPoolConfig,
+    #[cfg(feature = "http3")]
     pub(crate) h3_keep_alive: Option<std::time::Duration>,
+    #[cfg(any(feature = "http2", feature = "http3"))]
     pub(crate) metrics: Arc<Metrics>,
-    pub(crate) h3_tls: Option<Arc<OutboundTlsConfig>>,
+    #[cfg(feature = "http3")]
+    pub(crate) h3_tls: Option<Arc<H3OutboundTlsConfig>>,
+    #[cfg(feature = "http3")]
     pub(crate) h3_runtime: OnceLock<Arc<H3Transport>>,
+    #[cfg(feature = "http2")]
     pub(crate) h2_pool: OnceLock<Arc<H2Pool>>,
     pub(crate) pool: OnceLock<Arc<MuxCoolPool>>,
     pub(crate) dialer: Dialer,
@@ -95,35 +113,20 @@ impl crate::outbound::Outbound for VlessOutbound {
                 };
                 return Ok(Some(datagram));
             }
-            let h2_pool = self.h2_pool()?;
-            let h3_runtime = self.h3_runtime()?;
+            let request = DialRequest {
+                dialer: &self.dialer,
+                server: &self.server,
+                layers: &self.layers,
+                #[cfg(feature = "http2")]
+                h2_pool: self.h2_pool()?,
+                #[cfg(feature = "http3")]
+                h3_runtime: self.h3_runtime()?,
+            };
             if self.mux.udp == MuxUdp::Xudp {
-                let client = connect_xudp(
-                    DialRequest {
-                        dialer: &self.dialer,
-                        server: &self.server,
-                        layers: &self.layers,
-                        h2_pool,
-                        h3_runtime,
-                    },
-                    &self.uuid,
-                    target,
-                )
-                .await?;
+                let client = connect_xudp(request, &self.uuid, target).await?;
                 Ok(Some(Box::new(client) as crate::session::BoxDatagram))
             } else {
-                let client = connect_udp(
-                    DialRequest {
-                        dialer: &self.dialer,
-                        server: &self.server,
-                        layers: &self.layers,
-                        h2_pool,
-                        h3_runtime,
-                    },
-                    &self.uuid,
-                    target,
-                )
-                .await?;
+                let client = connect_udp(request, &self.uuid, target).await?;
                 Ok(Some(Box::new(client) as crate::session::BoxDatagram))
             }
         })
@@ -131,6 +134,7 @@ impl crate::outbound::Outbound for VlessOutbound {
 
     fn start(&self, runtime: &Handle, token: &CancellationToken) -> Vec<JoinHandle<()>> {
         let mut tasks = Vec::new();
+        #[cfg(feature = "http3")]
         if let Some(options) = self.h3.as_ref()
             && self.h3_runtime.get().is_none()
         {
@@ -156,6 +160,7 @@ impl crate::outbound::Outbound for VlessOutbound {
                 return tasks;
             }
         }
+        #[cfg(feature = "http2")]
         if let Some(options) = self.h2.as_ref()
             && self.h2_pool.get().is_none()
         {
@@ -175,7 +180,9 @@ impl crate::outbound::Outbound for VlessOutbound {
                 server: self.server.clone(),
                 uuid: Arc::clone(&self.uuid),
                 layers: self.layers.clone(),
+                #[cfg(feature = "http2")]
                 h2: self.h2.is_some(),
+                #[cfg(feature = "http2")]
                 h2_pool: self.h2_pool.get().cloned(),
                 dialer: self.dialer.clone(),
             });
@@ -189,6 +196,7 @@ impl crate::outbound::Outbound for VlessOutbound {
 }
 
 impl VlessOutbound {
+    #[cfg(feature = "http2")]
     fn h2_pool(&self) -> io::Result<Option<&Arc<H2Pool>>> {
         if self.h2.is_none() {
             return Ok(None);
@@ -201,6 +209,7 @@ impl VlessOutbound {
         })
     }
 
+    #[cfg(feature = "http3")]
     fn h3_runtime(&self) -> io::Result<Option<&Arc<H3Transport>>> {
         if self.h3.is_none() {
             return Ok(None);
@@ -214,14 +223,19 @@ impl VlessOutbound {
     }
 
     async fn open_base(&self) -> io::Result<(BoxStream, Option<std::net::SocketAddr>)> {
-        dial_base(DialRequest {
+        dial_base(self.dial_request()?).await
+    }
+
+    fn dial_request(&self) -> io::Result<DialRequest<'_>> {
+        Ok(DialRequest {
             dialer: &self.dialer,
             server: &self.server,
             layers: &self.layers,
+            #[cfg(feature = "http2")]
             h2_pool: self.h2_pool()?,
+            #[cfg(feature = "http3")]
             h3_runtime: self.h3_runtime()?,
         })
-        .await
     }
 }
 
@@ -229,7 +243,9 @@ struct VlessDialer {
     server: Endpoint,
     uuid: Arc<Uuid>,
     layers: Vec<Arc<dyn Layer>>,
+    #[cfg(feature = "http2")]
     h2: bool,
+    #[cfg(feature = "http2")]
     h2_pool: Option<Arc<H2Pool>>,
     dialer: Dialer,
 }
@@ -237,19 +253,21 @@ struct VlessDialer {
 impl MuxDialer for VlessDialer {
     fn dial(&self) -> BoxFuture<'_, io::Result<BoxStream>> {
         Box::pin(async move {
-            let h2_pool = if self.h2 {
-                Some(self.h2_pool.as_ref().ok_or_else(not_started)?)
-            } else {
-                None
-            };
-            let (mut stream, _) = dial_base(DialRequest {
+            #[cfg_attr(not(feature = "http2"), allow(unused_mut))]
+            let mut request = DialRequest {
                 dialer: &self.dialer,
                 server: &self.server,
                 layers: &self.layers,
-                h2_pool,
+                #[cfg(feature = "http2")]
+                h2_pool: None,
+                #[cfg(feature = "http3")]
                 h3_runtime: None,
-            })
-            .await?;
+            };
+            #[cfg(feature = "http2")]
+            if self.h2 {
+                request.h2_pool = Some(self.h2_pool.as_ref().ok_or_else(not_started)?);
+            }
+            let (mut stream, _) = dial_base(request).await?;
             let mut header = Zeroizing::new([0_u8; 1 + 16 + 1 + 1]);
             let length = encode_mux_request(&self.uuid, &mut header[..])
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
@@ -448,6 +466,7 @@ pub(crate) async fn connect_xudp(
     })
 }
 
+#[cfg(feature = "http2")]
 fn not_started() -> io::Error {
     io::Error::new(
         io::ErrorKind::NotConnected,
@@ -458,9 +477,11 @@ fn not_started() -> io::Error {
 async fn dial_base(
     request: DialRequest<'_>,
 ) -> io::Result<(BoxStream, Option<std::net::SocketAddr>)> {
+    #[cfg(feature = "http3")]
     if let Some(runtime) = request.h3_runtime {
         return Ok((runtime.open().await?, None));
     }
+    #[cfg(feature = "http2")]
     if let Some(pool) = request.h2_pool {
         return Ok((pool.open_stream(None).await?, None));
     }
@@ -531,7 +552,9 @@ mod tests {
                     dialer: &Dialer::default(),
                     server: &server,
                     layers: &[],
+                    #[cfg(feature = "http2")]
                     h2_pool: None,
+                    #[cfg(feature = "http3")]
                     h3_runtime: None,
                 },
                 &uuid,

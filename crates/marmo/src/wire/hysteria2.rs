@@ -1,4 +1,5 @@
 //! Hysteria2 stream helpers shared by the inbound and outbound.
+#![cfg_attr(not(feature = "http3"), allow(dead_code))]
 
 use std::io;
 

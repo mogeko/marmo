@@ -241,7 +241,7 @@ declarations, and re-exports only; they do not define behavior.
 | `marmo-proto` | `id`, `address` | shared UUID and address dialects |
 | `marmo-proto` | one module per codec | wire codecs; no I/O and no tokio |
 | `marmo-transport` | `stream`, `relay` | erased stream/layer contract and bidirectional relay |
-| `marmo-transport` | `tls`, `ws`, `h2`, `h3`, `grpc`, `quic`, `xhttp` | upstream adapters |
+| `marmo-transport` | `tls`, `ws`, `h2`, `h3`, `grpc`, `quic`, `xhttp` | upstream adapters; optional capabilities (ADR-0057) |
 | `marmo-net` | `cidr`, `endpoint`, `network` | protocol-agnostic values |
 
 Dependency direction is downward and is reviewed, not scripted:
@@ -844,16 +844,16 @@ uses the same inbound stream budget and outbound HTTP/2 pool as VLESS
 | --- | --- | --- |
 | Runtime, TCP/UDP, timers, sync | `tokio` | only supported runtime |
 | Cancellation, task tracking | `tokio-util` | `CancellationToken`, `TaskTracker` |
-| TLS 1.3 client/server, ALPN, mTLS | `rustls`, `tokio-rustls` | TLS 1.3 only; platform verifier |
-| HTTP/2 | `h2` | framing, HPACK, flow control, 1xx, trailers |
-| gRPC framing | `h2` | in-tree gRPC messages with `Hunk`/`MultiHunk` payloads and trailers; no `tonic` (ADR-0038, ADR-0053) |
-| WebSocket | `ws-net` | RFC 6455, permessage-deflate, subprotocols |
+| TLS 1.3 client/server, ALPN, mTLS (`tls` feature) | `rustls`, `tokio-rustls` | TLS 1.3 only; platform verifier |
+| HTTP/2 (`http2` feature) | `h2` | framing, HPACK, flow control, 1xx, trailers |
+| gRPC framing (`http2` feature) | `h2` | in-tree gRPC messages with `Hunk`/`MultiHunk` payloads and trailers; no `tonic` (ADR-0038, ADR-0053) |
+| WebSocket (`ws` feature) | `ws-net` | RFC 6455, permessage-deflate, subprotocols |
 | HTTP/1.1 | `httparse` (+ `hyper` only if needed) | the inbound is minimal; no general server |
 | IDN | `idna` | RFC 3492/UTS-46 canonical form for domains and rules |
 | VMess crypto | `md-5`, `shake`, `hmac`, `chacha20poly1305` | CmdKey, SHAKE128 masks, HMAC KDF, ChaCha body |
-| QUIC | `quinn` | root endpoint, streams, datagrams; CUBIC/NewReno/BBR/Brutal approximation; default features off (ADR-0035, ADR-0036, ADR-0037) |
-| QUIC controller internals | `quinn-proto` | `RttEstimator` and controller trait for Brutal; default features off |
-| HTTP/3 auth and XHTTP H3 | `h3`, `h3-quinn` | Hysteria2 request/response and XHTTP stream-one duplex (ADR-0037, ADR-0040) |
+| QUIC (`quic` feature) | `quinn` | root endpoint, streams, datagrams; CUBIC/NewReno/BBR/Brutal approximation; default features off (ADR-0035, ADR-0036, ADR-0037) |
+| QUIC controller internals (`quic` feature) | `quinn-proto` | `RttEstimator` and controller trait for Brutal; default features off |
+| HTTP/3 auth and XHTTP H3 (`http3` feature) | `h3`, `h3-quinn` | Hysteria2 request/response and XHTTP stream-one duplex (ADR-0037, ADR-0040) |
 | DNS (`dns` feature) | `hickory-resolver` | UDP, TCP, DoT, DoH, TTL cache |
 | Config | `serde`, `serde_json`, `serde_path_to_error` | strict parsing, path-aware errors |
 | Errors | `thiserror` | typed errors; `anyhow` only in examples/tests |
@@ -867,15 +867,52 @@ uses the same inbound stream budget and outbound HTTP/2 pool as VLESS
 | Domain/IP sets and process identity | embedder-provided | `DomainSet`/`IpSet` and `ProcessResolver`; no library file or OS access |
 | Hysteria2 masquerade file/proxy content | embedder-provided | `MasqueradeProvider`; no library filesystem or upstream HTTP access (ADR-0052) |
 
+### Capability features (ADR-0057)
+
+Capabilities are additive Cargo features. A feature enables a capability and
+its dependencies or omits them; no feature selects between two implementations
+or changes the behavior of another.
+
+| Feature | `marmo-transport` | `marmo` | Implies |
+| --- | --- | --- | --- |
+| `tls` | yes | yes | — |
+| `ws` | yes | yes | — |
+| `http2` | yes | yes | — |
+| `quic` | yes | yes | `tls` |
+| `http3` | yes | yes | `quic` |
+| `dns` | — | yes | — |
+| `full` | yes | yes | all |
+
+`marmo-transport` defaults to `full`. `marmo` defaults to
+`["tls", "ws", "http2", "quic", "http3"]`; `dns` is opt-in, and `full` includes
+`dns`. Each transport feature on `marmo` forwards to the same-name feature on
+`marmo-transport`. Disabling features is an explicit `default-features = false`
+or feature selection. The JSON schema stays revision 3, and the configuration
+model stays compiled in every build so disabled capabilities are reported by
+validation rather than as missing fields or unknown protocol variants.
+
+`config::compile::capability` is the single gate. It rejects a document that
+requires a disabled capability with the existing path-aware
+`ConfigError::Validate`, whose message names the feature:
+
+```text
+inbounds[0].tls: TLS support is not compiled in; enable the `tls` feature
+```
+
+Validation keeps the existing order: version, limits, process, DNS, inbounds,
+outbounds, route. Runtime adapters and their dependencies are gated with
+`#[cfg]`; there is no runtime fallback when a capability is disabled.
+
 Rules:
 
 - **No forked TLS, HTTP/2, HTTP/3, WebSocket, or QUIC.** When a needed
   capability is missing upstream, pin a newer version; do not fork a transport
   into this repository.
-- **The `dns` feature is a capability gate.** It is off by default and enables
-  the DNS subsystem and `hickory-resolver`; it does not select a backend or a
-  transport implementation. There is no runtime fallback when it is disabled:
-  a `dns` configuration block is a validation error.
+- **Capability features are gates, not backends.** `tls`, `ws`, `http2`,
+  `quic`, `http3`, and `dns` include or omit a capability and its dependencies;
+  they do not select a backend or transport implementation. There is no runtime
+  fallback when a capability is disabled: configuration that requires it is a
+  validation error naming the feature.
 - **One crypto provider.** `aws-lc-rs` (the `rustls` default) is pinned; it
   requires a C toolchain and assembly. `ring` is not a second supported
   backend. ADR-0018 records the accepted build prerequisite.
@@ -1148,7 +1185,9 @@ crate-private. `tower` compatibility is not promised.
   fixed bounds are not configurable.
 - A top-level `dns` object is optional. It is accepted only when the `dns`
   Cargo feature is enabled; without it the same document fails validation with
-  a clear feature error. Upstream addresses are literal IP endpoints, and the
+  a clear feature error naming `dns`. Transport and protocol fields follow the
+  same capability gate (`config::compile::capability`) for `tls`, `ws`, `http2`,
+  `quic`, and `http3`. Upstream addresses are literal IP endpoints, and the
   TLS trust store is the platform store or an inline `dns.tls.ca` PEM.
 - The library performs no filesystem I/O for credentials: `build()` and
   `bind()` never read files, and `spawn_blocking` is not needed on this path.
@@ -1249,9 +1288,12 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
   harnesses live in `crates/marmo/tests/interop/`; binaries and their
   configs are not committed. No GPL code is linked, ported, or distributed.
 - CI matrix: Linux x86_64, macOS arm64, Windows x86_64; `cargo fmt --check`,
-  `clippy -D warnings`, `cargo test`, `cargo audit`, and the license allowlist
-  check.
-  A Linux docs job builds every feature with `RUSTDOCFLAGS="-D warnings"` so
+  `clippy -D warnings`, default/minimal/all-feature `cargo test`, `cargo
+  audit`, and the license allowlist check. Linux also runs single-feature
+  `cargo check -p marmo --all-targets --no-default-features --features <f>`
+  for `dns`, `tls`, `ws`, `http2`, `quic`, and `http3`, plus minimal clippy.
+  The MSRV job runs the minimal and all-feature tests. A Linux docs job builds
+  all features and a minimal docs build with `RUSTDOCFLAGS="-D warnings"` so
   broken intra-doc links and other rustdoc warnings fail CI.
 - Benchmarks (`criterion`) and `miri`/`loom` runs are not part of the current
   tree; adding them is future work and would not be part of the default job.

@@ -1,6 +1,8 @@
 use super::*;
+#[cfg(all(feature = "tls", feature = "ws"))]
 use marmo_net::Network;
 
+#[cfg(all(feature = "tls", feature = "ws"))]
 const FULL: &str = r#"
     {
       "version": 3,
@@ -58,6 +60,7 @@ const FULL: &str = r#"
     }
     "#;
 
+#[cfg(feature = "quic")]
 #[test]
 fn parses_tuic_inbound_and_outbound() {
     let text = r#"{
@@ -116,6 +119,7 @@ fn parses_tuic_inbound_and_outbound() {
     assert_eq!(*heartbeat_s, 5);
 }
 
+#[cfg(feature = "quic")]
 #[test]
 fn parses_tuic_multi_user_inbound() {
     let text = r#"{
@@ -150,6 +154,7 @@ fn parses_tuic_multi_user_inbound() {
     assert_eq!(users[1].password.expose(), "two");
 }
 
+#[cfg(feature = "http3")]
 #[test]
 fn parses_hysteria2_multi_user_inbound() {
     let text = r#"{
@@ -182,6 +187,7 @@ fn parses_hysteria2_multi_user_inbound() {
     assert_eq!(users[1].password.expose(), "a:b");
 }
 
+#[cfg(feature = "http3")]
 #[test]
 fn parses_hysteria2_inbound_and_outbound() {
     let text = r#"{
@@ -256,6 +262,7 @@ fn parses_hysteria2_inbound_and_outbound() {
     ));
 }
 
+#[cfg(all(feature = "tls", feature = "http2"))]
 #[test]
 fn resolves_auto_mux() {
     let tcp = Config::from_json(
@@ -294,6 +301,7 @@ fn resolves_auto_mux() {
     assert_eq!(mux.udp, MuxUdp::Xudp);
 }
 
+#[cfg(feature = "quic")]
 #[test]
 fn resolves_tuic_mux() {
     let pooled = Config::from_json(
@@ -320,6 +328,7 @@ fn resolves_tuic_mux() {
     assert_eq!(mux.mode, MuxMode::Off);
 }
 
+#[cfg(feature = "http3")]
 #[test]
 fn resolves_hysteria2_mux() {
     let pooled = Config::from_json(
@@ -407,6 +416,7 @@ fn rejects_dns_when_feature_is_disabled() {
     }
 }
 
+#[cfg(all(feature = "tls", feature = "ws"))]
 #[test]
 fn parses_full_config() {
     let config = Config::from_json(FULL).expect("parse");
@@ -466,6 +476,7 @@ fn redacts_tls_private_key_in_debug() {
     assert!(text.contains("<redacted>"));
 }
 
+#[cfg(feature = "tls")]
 #[test]
 fn redacts_config_credentials_in_debug() {
     let text = r#"{
@@ -560,6 +571,7 @@ fn from_str_matches_from_json() {
     assert_eq!(config.version(), 3);
 }
 
+#[cfg(all(feature = "tls", feature = "ws"))]
 #[test]
 fn parses_json_and_typed_accessors_agree() {
     let config = Config::from_json(FULL).expect("parse");
@@ -596,6 +608,7 @@ fn xmux_ranges_round_trip() {
     assert_eq!(XmuxRange::range(3, 1), XmuxRange::range(1, 3));
 }
 
+#[cfg(all(feature = "tls", feature = "http2"))]
 #[test]
 fn parses_xmux_transport_into_typed_outbound() {
     let config = Config::from_json(
@@ -635,6 +648,7 @@ fn parses_xmux_transport_into_typed_outbound() {
     assert_eq!(xmux.h_keep_alive_period, Some(30));
 }
 
+#[cfg(all(feature = "tls", feature = "http2"))]
 #[test]
 fn parses_grpc_multi_mode_into_typed_outbound() {
     let config = Config::from_json(
@@ -693,6 +707,7 @@ fn resolves_xmux_defaults_and_bounds() {
     assert_eq!(explicit.h3_keep_alive(), None);
 }
 
+#[cfg(all(feature = "tls", feature = "http2"))]
 #[test]
 fn builder_preserves_xmux_transport() {
     let transport = StreamTransport {
@@ -734,4 +749,28 @@ fn builder_preserves_xmux_transport() {
         transport.xmux.and_then(|xmux| xmux.max_connections),
         Some(XmuxRange::exact(2))
     );
+}
+
+#[cfg(not(feature = "tls"))]
+#[test]
+fn builder_rejects_disabled_tls_capability() {
+    let mut tls = Tls::default();
+    tls.sni = Some("example.com".into());
+    let error = Config::builder()
+        .outbound(Outbound::Trojan {
+            tag: "tj".into(),
+            server: "example.com:443".parse().expect("server"),
+            password: SecretString::new("secret"),
+            tls,
+        })
+        .build()
+        .expect_err("disabled tls");
+    match error {
+        ConfigError::Validate { path, message } => {
+            assert_eq!(path, "outbounds[0].tls");
+            assert!(message.contains("TLS support is not compiled in"));
+            assert!(message.contains("enable the `tls` feature"));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
 }

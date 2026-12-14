@@ -27,6 +27,7 @@ use super::model::auth::Obfs;
 use super::model::{Inbound, Outbound};
 use super::secret::SecretString;
 
+mod capability;
 mod dns;
 mod inbound;
 mod outbound;
@@ -52,22 +53,19 @@ pub(crate) fn config(raw: &RawConfig) -> Result<ConfigInner, ConfigError> {
     }
     validate_limits(&raw.limits)?;
     validate_process(&raw.process)?;
-    if raw.dns.is_some() && !cfg!(feature = "dns") {
-        return Err(fail(
-            "dns",
-            "dns support is not compiled in; enable the `dns` feature",
-        ));
-    }
+    capability::check_dns(raw.dns.as_ref())?;
     if let Some(dns) = raw.dns.as_ref() {
         validate_dns(dns)?;
     }
     let mut inbounds = Vec::with_capacity(raw.inbounds.len());
     for (index, inbound) in raw.inbounds.iter().enumerate() {
+        capability::check_inbound(inbound, index)?;
         validate_inbound(inbound, index, &raw.inbounds[..index])?;
         inbounds.push(Inbound::from_raw(inbound, index)?);
     }
     let mut outbounds = Vec::with_capacity(raw.outbounds.len());
     for (index, outbound) in raw.outbounds.iter().enumerate() {
+        capability::check_outbound(outbound, index)?;
         validate_outbound(outbound, index, &raw.outbounds)?;
         outbounds.push(Outbound::from_raw(outbound, index)?);
     }
@@ -136,6 +134,7 @@ impl Obfs {
 pub(crate) fn validate_typed(inner: &mut ConfigInner) -> Result<(), ConfigError> {
     validate_limits(&inner.limits)?;
     validate_process(&inner.process)?;
+    capability::check_dns(inner.dns.as_ref())?;
     if let Some(dns) = inner.dns.as_ref() {
         validate_dns(dns)?;
     }

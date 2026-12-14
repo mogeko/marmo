@@ -41,6 +41,31 @@ proxy protocols, rule-based routing, and latency-aware outbound selection.
   explicit fallback, and an injectable `DnsResolver` override.
 - Strict JSON configuration, schema version 3. TLS credentials are inline PEM.
 
+### Capability features
+
+Transport capabilities are additive Cargo features; no feature selects a
+backend or changes the behavior of another (ADR-0057). `marmo` defaults to
+`["tls", "ws", "http2", "quic", "http3"]`; `dns` remains opt-in. `full`
+enables every transport plus `dns`.
+
+| Feature | Enables | Implies |
+| --- | --- | --- |
+| `tls` | TLS-terminating inbounds/outbounds, TLS layer | — |
+| `ws` | WebSocket transport | — |
+| `http2` | HTTP/2 transport, gRPC, XHTTP over H2, H2 pool | — |
+| `quic` | TUIC, QUIC carrier | `tls` |
+| `http3` | Hysteria2, H3 transport, XHTTP over H3 | `quic` |
+| `dns` | bounded resolver, DoH/DoT | — |
+| `full` | all of the above | all |
+
+`marmo-transport` exposes the same transport features and defaults to `full`.
+With `default-features = false`, SOCKS5, HTTP, Shadowsocks, plain TCP
+VLESS/VMess, routing, and metrics still build without TLS, HTTP/2, HTTP/3,
+QUIC, or WebSocket dependencies. The configuration model stays compiled:
+a document that requires a disabled capability is rejected at validation with
+a path-aware error naming the feature, for example
+``inbounds[0].tls: TLS support is not compiled in; enable the `tls` feature``.
+
 ## Workspace
 
 | Crate             | Purpose                                                                  |
@@ -98,17 +123,21 @@ DNS is opt-in with the `dns` feature. A minimal DoH configuration:
 }
 ```
 
-Build with `cargo test -p marmo --features dns` or enable the feature in the
-embedding crate. Without a `dns` block, direct dials keep the system resolver.
+Build with `cargo test -p marmo --features dns` or `--features full` (or enable
+the feature in the embedding crate). Without a `dns` block, direct dials keep
+the system resolver.
 
 ## Development
 
-MSRV is Rust 1.88. The workspace uses edition 2024. The `dns` feature is off by
-default; run the feature suite with `--all-features`.
+MSRV is Rust 1.88. The workspace uses edition 2024. Transports are enabled by
+default and `dns` is opt-in; run the minimal suite with `--no-default-features`
+and the full feature suite with `--all-features`.
 
 ```sh
 cargo test --workspace --locked
+cargo test --workspace --locked --no-default-features
 cargo test --workspace --locked --all-features
+cargo check -p marmo --all-targets --locked --no-default-features --features dns
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --all-features -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked
@@ -116,8 +145,10 @@ cargo +nightly fuzz build
 ```
 
 Protocol tests are in `crates/*/tests/`, unit tests beside the code, and fuzz
-targets in [`fuzz/`](fuzz/). CI runs Linux, macOS, and Windows, the MSRV and
-docs jobs, the dependency audit, and a bounded fuzz smoke.
+targets in [`fuzz/`](fuzz/). CI runs Linux, macOS, and Windows across the
+default, minimal, and all-feature suites, plus single-feature compile checks,
+minimal clippy/docs on Linux, the MSRV jobs, the dependency audit, and a
+bounded fuzz smoke.
 
 See [docs/architecture.md](docs/architecture.md) for the design,
 [docs/roadmap.md](docs/roadmap.md) for the dependency-ordered phases, and

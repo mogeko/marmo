@@ -416,6 +416,7 @@ pub(super) fn validate_hysteria2_inbound(
 pub(super) fn validate_typed_inbounds(inbounds: &[Inbound]) -> Result<(), ConfigError> {
     let mut tags = HashSet::with_capacity(inbounds.len());
     for (index, inbound) in inbounds.iter().enumerate() {
+        super::capability::check_typed_inbound(inbound, index)?;
         let tag = inbound.tag();
         if tag.is_empty() {
             return Err(fail(format!("inbounds[{index}].tag"), "must not be empty"));

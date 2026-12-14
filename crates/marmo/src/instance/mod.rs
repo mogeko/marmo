@@ -35,8 +35,13 @@ mod wiring;
 pub use crate::runtime::RuntimeLimits;
 pub use error::{BindError, BuildError, ServeError};
 use serve::BoundInbound;
-pub(crate) use wiring::tls::QuicSettings;
-pub(crate) use wiring::{InboundSpec, MasqueradeMode, OutboundSpec, OutboundTlsConfig};
+#[cfg(feature = "http3")]
+pub(crate) use wiring::MasqueradeMode;
+#[cfg(feature = "quic")]
+pub(crate) use wiring::OutboundTlsConfig;
+#[cfg(feature = "quic")]
+pub(crate) use wiring::QuicSettings;
+pub(crate) use wiring::{InboundSpec, OutboundSpec};
 
 /// A built instance; no sockets are open yet.
 pub struct Instance {

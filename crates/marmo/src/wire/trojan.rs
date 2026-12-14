@@ -1,4 +1,5 @@
 //! Trojan UDP frame streaming shared by inbound and outbound paths.
+#![cfg_attr(not(feature = "tls"), allow(dead_code))]
 
 use std::io;
 
