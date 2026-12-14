@@ -1,7 +1,7 @@
 # Architecture
 
 Status: **Current Rust architecture.** Accepted decisions are ADR-0017 through
-ADR-0045. The library is the only implementation in this repository; there is
+ADR-0057. The library is the only implementation in this repository; there is
 no CLI, daemon, GUI, or application layer.
 
 ## 1. Purpose
@@ -217,6 +217,54 @@ plane lives in `marmo` because it composes transport carriers, protocol
 carriers, the cancellation tree, and admission; it is not a fifth published
 crate.
 
+### 6.1 Module concepts (ADR-0056)
+
+The layer table names runtime responsibilities; the code tree names the
+concepts. A concept is a directory with a thin facade (`mod.rs`/`lib.rs`) and
+implementation files underneath. Facades contain documentation, `mod`
+declarations, and re-exports only; they do not define behavior.
+
+| Crate | Concept | Responsibility |
+| --- | --- | --- |
+| `marmo` | `config` | strict document, schema, typed model, one-pass compilation |
+| `marmo` | `routing` | metadata, action, compiled rules, route selection |
+| `marmo` | `provider` | injected domain/IP sets, process resolver, masquerade, DNS resolver |
+| `marmo` | `session` | logical-session boundary: `Connected`, `Datagram`, `BoxDatagram` |
+| `marmo` | `runtime` | context, supervisor, deadlines, limits, base dialer, process cache |
+| `marmo` | `wire` | async sequencing of `marmo-proto` codecs over streams |
+| `marmo` | `connection` | carrier contract, session pool, Mux.Cool I/O (formerly `mux`) |
+| `marmo` | `inbound` | accept loops, protocol handshakes, sniffing, stream acceptors |
+| `marmo` | `outbound` | direct dialer, protocol dialers, selectors, carrier adapters |
+| `marmo` | `instance` | lifecycle, build/bind/serve, config-to-runtime wiring |
+| `marmo` | `dns` | feature-gated resolver |
+| `marmo` | `metrics` | counters, events, snapshots, sink |
+| `marmo-proto` | `id`, `address` | shared UUID and address dialects |
+| `marmo-proto` | one module per codec | wire codecs; no I/O and no tokio |
+| `marmo-transport` | `stream`, `relay` | erased stream/layer contract and bidirectional relay |
+| `marmo-transport` | `tls`, `ws`, `h2`, `h3`, `grpc`, `quic`, `xhttp` | upstream adapters |
+| `marmo-net` | `cidr`, `endpoint`, `network` | protocol-agnostic values |
+
+Dependency direction is downward and is reviewed, not scripted:
+
+- `config` may use `marmo-net`, protocol identifiers, and pure transport
+  option types. It must not import `connection`, `inbound`, `outbound`, or
+  `instance`.
+- `connection` uses `runtime`, `session`, and `metrics`; it must not import
+  `outbound` or `inbound`.
+- `wire` uses the base dialer, `session`, and `metrics`; it must not import
+  `outbound` or `inbound`.
+- `inbound` and `outbound` use `runtime`, `session`, `wire`, `connection`,
+  `provider`, and `metrics`; `instance` wires all of them.
+- `marmo-proto` and `marmo-net` perform no I/O and do not depend on tokio,
+  `marmo-transport`, or `marmo`.
+- `marmo-transport` depends on upstream crates only; it has no proxy or
+  routing knowledge.
+
+Cross-concept code imports through the concept facade, not a sibling
+implementation file. The public API is the concept path
+(`marmo::config`, `marmo::provider`, `marmo_proto::id`,
+`marmo_transport::stream`, ...); the crate root is not a second flat surface.
+
 ## 7. Component overview
 
 ```
@@ -267,11 +315,16 @@ crate.
 | `marmo` | yes | public facade, `Instance`, config, routing, inbounds, outbounds, metrics |
 | `marmo-proto` | yes | HTTP/1, SOCKS5, SS2022, Trojan, VLESS, VMess, Mux.Cool codecs; no I/O, no tokio |
 | `marmo-net` | yes | `Endpoint`, CIDR, `Network` |
-| `marmo-transport` | yes | stream traits, TLS/WS layers, HTTP/2 and QUIC connection adapters, relay |
+| `marmo-transport` | yes | stream/relay contract, TLS/WS layers, HTTP/2, HTTP/3, QUIC, gRPC, XHTTP adapters |
 
 Four crates. `inbound`, `outbound`, `routing`, and `config` stay inside
 `marmo` because `Instance` wires all of them and splitting would only add
-re-export churn. All crates version together at `0.x` until the API is stable.
+re-export churn. Public paths follow the concept tree in §6.1: `marmo::config`,
+`marmo::instance`, `marmo::routing`, `marmo::provider`, `marmo::metrics`,
+`marmo::protocol`, `marmo::net`, `marmo::dns`; `marmo_proto::id` and
+`marmo_proto::address`; `marmo_transport::stream` and
+`marmo_transport::relay`. All crates version together at `0.x` until the API
+is stable.
 
 ### 8.2 Streams and datagrams
 

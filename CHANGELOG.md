@@ -5,6 +5,12 @@ API stability; APIs and behavior may change between minor releases.
 
 ## Unreleased
 
+- Start the structural refactor under ADR-0056 and ADR-0057: module concept
+  paths and thin facades, a hard public-API cut with no compatibility shims,
+  one-pass configuration compilation, and capability features for optional
+  transports. This entry will be expanded when the public paths and features
+  land.
+
 - Add XHTTP packet-up POST migration (ADR-0055, P3-19): a packet-up session
   keeps its download GET on the original connection and moves POSTs to a
   bounded migration connection when `hMaxRequestTimes` or `hMaxReusableSecs`
