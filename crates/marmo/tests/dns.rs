@@ -3,8 +3,6 @@
 //! Every upstream is a local UDP, DoT, or DoH server; no public resolver is
 //! contacted.
 
-#![cfg(feature = "dns")]
-
 mod support;
 
 use support::*;
