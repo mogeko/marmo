@@ -39,7 +39,7 @@ pub enum H2Error {
     Status(u16),
     /// The request did not match the configured method, path, or type.
     ///
-    /// [`H2ServerConnection::accept_stream`] returns this for one rejected
+    /// [`crate::h2::H2ServerConnection::accept_stream`] returns this for one rejected
     /// stream; the connection remains usable.
     #[error("invalid HTTP/2 request")]
     Protocol,
