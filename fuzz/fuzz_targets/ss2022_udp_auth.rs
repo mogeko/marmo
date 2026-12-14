@@ -41,7 +41,7 @@ fuzz_target!(|data: &[u8]| {
         timestamp: NOW,
     };
     let mut dummy_wire = [0_u8; 256];
-    let Ok(dummy_len) = dummy.encode(&Key::from_bytes(method, &PSK).expect("key"), &mut dummy_wire) else {
+    let Ok(dummy_len) = dummy.encode(&Key::from_bytes(method, &PSK[..method.key_len()]).expect("key"), &mut dummy_wire) else {
         return;
     };
 
