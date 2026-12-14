@@ -19,7 +19,7 @@ use crate::mux::capability::MuxCapability;
 
 /// A validated outbound or selector.
 ///
-/// Construct one through [`super::ConfigBuilder::outbound`].
+/// Construct one through [`crate::config::ConfigBuilder::outbound`].
 #[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Outbound {

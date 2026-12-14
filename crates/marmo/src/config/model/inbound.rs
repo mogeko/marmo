@@ -20,7 +20,7 @@ use super::compile::{
 ///
 /// The protocol variant carries exactly the fields that protocol uses; endpoint
 /// and UUID parsing has already happened. Construct one through
-/// [`super::ConfigBuilder::inbound`].
+/// [`crate::config::ConfigBuilder::inbound`].
 #[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Inbound {
