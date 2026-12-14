@@ -15,9 +15,9 @@ use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use crate::deadline::Deadline;
-use crate::instance::Context;
 use crate::metrics::{MetricEvent, Metrics};
+use crate::runtime::Context;
+use crate::runtime::Deadline;
 
 /// One protocol handler for an accepted HTTP/2 stream.
 pub(crate) type StreamHandler = dyn Fn(BoxStream, Endpoint, Deadline, CancellationToken) -> BoxFuture<'static, ()>

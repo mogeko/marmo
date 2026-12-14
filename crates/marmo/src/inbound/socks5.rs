@@ -15,11 +15,11 @@ use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-use crate::deadline::Deadline;
-use crate::instance::Context;
-use crate::outbound::datagram::{BoxDatagram, DatagramError};
+use crate::inbound::sniff::{self, Policy};
 use crate::routing::{Action, Metadata};
-use crate::sniff::{self, Policy};
+use crate::runtime::Context;
+use crate::runtime::Deadline;
+use crate::session::{BoxDatagram, DatagramError};
 
 const ATYP_IPV4: u8 = 0x01;
 const ATYP_DOMAIN: u8 = 0x03;

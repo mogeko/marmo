@@ -11,7 +11,7 @@ use marmo_proto::shadowsocks::{
 };
 use tokio::net::UdpSocket;
 
-use crate::direct::Dialer;
+use crate::runtime::Dialer;
 
 use super::{random_bytes, unix_now};
 

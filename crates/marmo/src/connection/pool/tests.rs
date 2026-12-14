@@ -10,7 +10,7 @@ use tokio::time::{Duration, timeout};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::config::XmuxRange;
+use crate::connection::pool::SampleRange;
 
 struct MockConnection;
 
@@ -243,7 +243,7 @@ async fn retires_a_connection_after_the_reuse_limit() {
         dials: AtomicUsize::new(0),
     });
     let mut cfg = config(2, 4);
-    cfg.reuse.max_reuse_times = Some(XmuxRange::exact(2));
+    cfg.reuse.max_reuse_times = Some(SampleRange::exact(2));
     let pool = pool(CancellationToken::new(), Arc::clone(&dialer), cfg);
 
     let first = pool.open_stream(None).await.expect("first stream");
@@ -300,7 +300,7 @@ async fn retires_a_connection_at_the_request_budget() {
         requests: Mutex::new(Vec::new()),
     });
     let mut cfg = config(2, 4);
-    cfg.reuse.max_requests = Some(XmuxRange::exact(2));
+    cfg.reuse.max_requests = Some(SampleRange::exact(2));
     let pool = SessionPool::new(
         Handle::current(),
         CancellationToken::new(),
@@ -409,7 +409,7 @@ fn packet_config(connections: usize, migrations: usize, requests: u32) -> Sessio
         backpressure: Backpressure::Wait,
         selection: Selection::RoundRobin,
         reuse: ReusePolicy {
-            max_requests: Some(XmuxRange::exact(requests)),
+            max_requests: Some(SampleRange::exact(requests)),
             ..ReusePolicy::default()
         },
     }
@@ -450,7 +450,7 @@ async fn packet_session_migrates_posts_after_the_age_limit() {
     let dialer = Arc::new(PacketDialer::new());
     let mut config = packet_config(1, 1, 0);
     config.reuse.max_requests = None;
-    config.reuse.max_reusable = Some(XmuxRange::exact(1));
+    config.reuse.max_reusable = Some(SampleRange::exact(1));
     let pool = packet_pool(Arc::clone(&dialer), config).await;
     let _stream = pool.open_stream(None).await.expect("packet stream");
     let poster = dialer
@@ -489,7 +489,7 @@ async fn retires_an_idle_connection_at_the_age_limit() {
         dials: AtomicUsize::new(0),
     });
     let mut cfg = config(2, 4);
-    cfg.reuse.max_reusable = Some(XmuxRange::exact(1));
+    cfg.reuse.max_reusable = Some(SampleRange::exact(1));
     let pool = pool(CancellationToken::new(), Arc::clone(&dialer), cfg);
 
     let first = pool.open_stream(None).await.expect("first stream");

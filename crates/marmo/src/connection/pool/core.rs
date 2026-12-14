@@ -20,7 +20,7 @@ use super::packet::PacketSession;
 use super::slot::Slot;
 use super::stream::PooledStream;
 use super::traits::{SessionConnection, SessionDialer};
-use crate::outbound::datagram::BoxDatagram;
+use crate::session::BoxDatagram;
 
 pub(crate) struct SessionPool<C> {
     runtime: Handle,

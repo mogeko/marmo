@@ -1,4 +1,4 @@
-//! Compiled inbound and outbound state shared by the lifecycle.
+//! Runtime execution context shared by listeners and outbound adapters.
 
 use std::io;
 use std::sync::Arc;
@@ -8,13 +8,14 @@ use marmo_transport::{BoxStream, RelayCounters, RelayError, RelayOptions, relay_
 use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
 
-use crate::direct::Dialer;
-use crate::limits::RuntimeLimits;
 use crate::metrics::{MetricEvent, Metrics};
-use crate::outbound::{self, Outbound, datagram::BoxDatagram};
+use crate::outbound::Outbound;
 use crate::process::{ProcessRequest, ProcessRuntime};
 use crate::routing::{Action, Metadata, Router};
-use crate::supervisor::Supervisor;
+use crate::runtime::Dialer;
+use crate::runtime::RuntimeLimits;
+use crate::runtime::Supervisor;
+use crate::session::{BoxDatagram, Connected};
 
 pub(crate) struct Context {
     pub(crate) runtime: Handle,
@@ -55,9 +56,7 @@ impl Context {
         }
     }
 
-    pub(crate) async fn connect(
-        &self, action: Action, target: &Endpoint,
-    ) -> io::Result<outbound::Connected> {
+    pub(crate) async fn connect(&self, action: Action, target: &Endpoint) -> io::Result<Connected> {
         match action {
             Action::Direct => self.direct.connect(target).await,
             Action::Route(id) => match self.outbounds.get(id.index() as usize) {

@@ -8,12 +8,12 @@ use marmo_transport::quic::QuicCongestion;
 use tokio::net::{TcpListener, UdpSocket};
 
 use crate::config::MasqueradeKind;
-use crate::direct::Dialer;
 use crate::masquerade::MasqueradeRuntime;
 use crate::outbound::Outbound;
+use crate::runtime::Dialer;
 
-use super::context::{InboundKind, MasqueradeMode, OutboundSpec};
 use super::serve::{BoundInbound, BoundListener};
+use super::wiring::{InboundKind, MasqueradeMode, OutboundSpec};
 use super::{BindError, BoundInstance, BuildError, Instance};
 
 pub(super) fn masquerade_mode(

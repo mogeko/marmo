@@ -17,8 +17,8 @@ use super::super::pool::SessionConnection;
 use super::config::{MAX_SESSIONS, MEMORY_PERMITS, QUEUE_FRAMES, QUEUE_WRITES, TCP_PIPE};
 use super::datagram::MuxDatagram;
 use super::driver::{driver, remove_session, tcp_session, writer_loop};
-use crate::mux::invalid;
-use crate::outbound::datagram::BoxDatagram;
+use crate::connection::invalid;
+use crate::session::BoxDatagram;
 use marmo_proto::mux::{NETWORK_TCP, NETWORK_UDP};
 
 pub(super) enum WriteCommand {

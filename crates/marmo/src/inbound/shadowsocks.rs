@@ -2,11 +2,11 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::deadline::Deadline;
-use crate::instance::Context;
+use crate::inbound::sniff::{self, Policy};
 use crate::routing::Metadata;
-use crate::shadowsocks::{SaltReplay, SsStream, unix_now};
-use crate::sniff::{self, Policy};
+use crate::runtime::Context;
+use crate::runtime::Deadline;
+use crate::wire::shadowsocks::{SaltReplay, SsStream, unix_now};
 use marmo_net::{Endpoint, Network};
 use marmo_proto::shadowsocks::{Key, Method};
 use marmo_transport::BoxStream;

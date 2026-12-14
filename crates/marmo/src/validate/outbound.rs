@@ -2,7 +2,8 @@
 
 use super::transport::{is_h3_alpn, validate_alpn, validate_transport_shape};
 use super::*;
-use crate::mux::capability::MuxCapability;
+use crate::capability::MuxCapability;
+use crate::config::{resolve_mux, resolve_quic_mux};
 
 pub(super) fn validate_outbounds(outbounds: &[RawOutbound]) -> Result<(), ConfigError> {
     for (index, outbound) in outbounds.iter().enumerate() {
@@ -490,141 +491,6 @@ pub(super) fn validate_vmess(outbound: &RawOutbound, index: usize) -> Result<(),
         index,
     )?;
     Ok(())
-}
-
-/// Resolves the `mux` object for a QUIC-only protocol.
-pub(crate) fn resolve_quic_mux(raw: Option<Mux>, index: usize) -> Result<Mux, ConfigError> {
-    let path = format!("outbounds[{index}].mux");
-    let Some(raw) = raw else {
-        return Ok(Mux {
-            mode: MuxMode::Off,
-            udp: MuxUdp::Auto,
-        });
-    };
-    if raw.udp != MuxUdp::Auto {
-        return Err(fail(
-            format!("{path}.udp"),
-            "udp carriage is protocol-specific for this outbound",
-        ));
-    }
-    let mode = match raw.mode {
-        MuxMode::Off => MuxMode::Off,
-        MuxMode::Auto | MuxMode::Transport => MuxMode::Transport,
-        MuxMode::Protocol => {
-            return Err(fail(
-                format!("{path}.mode"),
-                "protocol mux is not supported by this protocol",
-            ));
-        }
-    };
-    Ok(Mux {
-        mode,
-        udp: MuxUdp::Auto,
-    })
-}
-
-/// Resolves the `mux` object to concrete carrier and UDP policies.
-pub(crate) fn resolve_mux(
-    raw: Option<Mux>, network: StreamNetwork, capability: MuxCapability, index: usize,
-) -> Result<Mux, ConfigError> {
-    let path = format!("outbounds[{index}].mux");
-    let Some(raw) = raw else {
-        return Ok(Mux {
-            mode: MuxMode::Off,
-            udp: MuxUdp::Stream,
-        });
-    };
-
-    let h2_carrier = matches!(network, StreamNetwork::H2 | StreamNetwork::Grpc);
-    if raw.udp == MuxUdp::Xudp {
-        if !capability.xudp {
-            return Err(fail(
-                format!("{path}.udp"),
-                "xudp is only supported by vless",
-            ));
-        }
-        if network == StreamNetwork::Xhttp {
-            return Err(fail(
-                format!("{path}.udp"),
-                "xudp is not supported over xhttp",
-            ));
-        }
-    }
-
-    let mode = match raw.mode {
-        MuxMode::Off => MuxMode::Off,
-        MuxMode::Protocol => MuxMode::Protocol,
-        MuxMode::Transport => {
-            if !h2_carrier {
-                return Err(fail(
-                    format!("{path}.mode"),
-                    "transport reuse requires h2 or grpc",
-                ));
-            }
-            MuxMode::Transport
-        }
-        MuxMode::Auto => {
-            if raw.udp == MuxUdp::Mux {
-                MuxMode::Protocol
-            } else if raw.udp == MuxUdp::Xudp {
-                if h2_carrier {
-                    MuxMode::Transport
-                } else {
-                    MuxMode::Off
-                }
-            } else if h2_carrier {
-                MuxMode::Transport
-            } else if network == StreamNetwork::Xhttp || !capability.protocol {
-                MuxMode::Off
-            } else {
-                MuxMode::Protocol
-            }
-        }
-    };
-
-    if mode == MuxMode::Protocol && !capability.protocol {
-        return Err(fail(
-            format!("{path}.mode"),
-            "protocol mux is not supported by this protocol",
-        ));
-    }
-    if mode == MuxMode::Protocol && network == StreamNetwork::Xhttp {
-        return Err(fail(
-            format!("{path}.mode"),
-            "Mux.Cool is not supported over xhttp",
-        ));
-    }
-
-    let udp = match raw.udp {
-        MuxUdp::Auto => {
-            if mode == MuxMode::Protocol {
-                MuxUdp::Mux
-            } else {
-                MuxUdp::Stream
-            }
-        }
-        MuxUdp::Stream => MuxUdp::Stream,
-        MuxUdp::Xudp => {
-            if mode == MuxMode::Protocol {
-                return Err(fail(
-                    format!("{path}.udp"),
-                    "xudp cannot be combined with protocol mux",
-                ));
-            }
-            MuxUdp::Xudp
-        }
-        MuxUdp::Mux => {
-            if mode != MuxMode::Protocol {
-                return Err(fail(
-                    format!("{path}.udp"),
-                    "udp mux requires protocol mode",
-                ));
-            }
-            MuxUdp::Mux
-        }
-    };
-
-    Ok(Mux { mode, udp })
 }
 
 fn transport_network(outbound: &RawOutbound) -> StreamNetwork {

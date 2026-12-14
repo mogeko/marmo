@@ -12,8 +12,8 @@ use marmo_transport::tls::TlsClient;
 use tokio::io::AsyncWriteExt;
 use zeroize::Zeroizing;
 
-use crate::direct::Dialer;
-use crate::trojan::{FrameReader, write_frame};
+use crate::runtime::Dialer;
+use crate::wire::trojan::{FrameReader, write_frame};
 
 /// Dials `server` over TLS and sends a CONNECT request for `target`.
 pub(crate) async fn connect(
@@ -41,7 +41,7 @@ pub(crate) struct TrojanOutbound {
 impl crate::outbound::Outbound for TrojanOutbound {
     fn connect<'a>(
         &'a self, target: &'a Endpoint,
-    ) -> marmo_transport::BoxFuture<'a, io::Result<crate::outbound::Connected>> {
+    ) -> marmo_transport::BoxFuture<'a, io::Result<crate::session::Connected>> {
         Box::pin(async move {
             let (stream, bound) = connect(
                 &self.dialer,
@@ -51,14 +51,13 @@ impl crate::outbound::Outbound for TrojanOutbound {
                 target,
             )
             .await?;
-            Ok(crate::outbound::Connected::with_bound(stream, bound))
+            Ok(crate::session::Connected::with_bound(stream, bound))
         })
     }
 
     fn connect_datagram<'a>(
         &'a self, target: &'a Endpoint, _ipv4: bool,
-    ) -> marmo_transport::BoxFuture<'a, io::Result<Option<crate::outbound::datagram::BoxDatagram>>>
-    {
+    ) -> marmo_transport::BoxFuture<'a, io::Result<Option<crate::session::BoxDatagram>>> {
         Box::pin(async move {
             let client = connect_udp(
                 &self.dialer,
@@ -68,9 +67,7 @@ impl crate::outbound::Outbound for TrojanOutbound {
                 target,
             )
             .await?;
-            Ok(Some(
-                Box::new(client) as crate::outbound::datagram::BoxDatagram
-            ))
+            Ok(Some(Box::new(client) as crate::session::BoxDatagram))
         })
     }
 }

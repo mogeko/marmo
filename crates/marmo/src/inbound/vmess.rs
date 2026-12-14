@@ -17,12 +17,12 @@ use tokio::net::TcpStream;
 use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 
-use crate::deadline::{Deadline, wait_for_activity};
-use crate::instance::Context;
-use crate::outbound::datagram::{BoxDatagram, DatagramError};
+use crate::inbound::sniff::{self, Policy};
 use crate::routing::{Action, Metadata};
-use crate::sniff::{self, Policy};
-use crate::vmess::{ChunkReader, ChunkStream, ChunkWriter, ReplayFilter, now_unix, random};
+use crate::runtime::Context;
+use crate::runtime::{Deadline, wait_for_activity};
+use crate::session::{BoxDatagram, DatagramError};
+use crate::wire::vmess::{ChunkReader, ChunkStream, ChunkWriter, ReplayFilter, now_unix, random};
 use zeroize::Zeroizing;
 
 /// Bounded queue between the chunk reader and the outbound reply task.

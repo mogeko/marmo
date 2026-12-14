@@ -7,9 +7,9 @@ use marmo_net::Endpoint;
 use marmo_proto::shadowsocks::{Key, Method};
 use tokio::net::TcpStream;
 
-use crate::direct::Dialer;
+use crate::runtime::Dialer;
 
-use crate::shadowsocks::SsStream;
+use crate::wire::shadowsocks::SsStream;
 
 /// Dials `server` and opens a Shadowsocks 2022 stream to `target`.
 pub(crate) async fn connect(
@@ -32,7 +32,7 @@ pub(crate) struct ShadowsocksOutbound {
 impl crate::outbound::Outbound for ShadowsocksOutbound {
     fn connect<'a>(
         &'a self, target: &'a Endpoint,
-    ) -> marmo_transport::BoxFuture<'a, io::Result<crate::outbound::Connected>> {
+    ) -> marmo_transport::BoxFuture<'a, io::Result<crate::session::Connected>> {
         Box::pin(async move {
             let (stream, bound) = connect(
                 &self.dialer,
@@ -42,7 +42,7 @@ impl crate::outbound::Outbound for ShadowsocksOutbound {
                 target,
             )
             .await?;
-            Ok(crate::outbound::Connected::with_bound(
+            Ok(crate::session::Connected::with_bound(
                 Box::new(stream) as marmo_transport::BoxStream,
                 bound,
             ))
@@ -51,19 +51,16 @@ impl crate::outbound::Outbound for ShadowsocksOutbound {
 
     fn connect_datagram<'a>(
         &'a self, _target: &'a Endpoint, _ipv4: bool,
-    ) -> marmo_transport::BoxFuture<'a, io::Result<Option<crate::outbound::datagram::BoxDatagram>>>
-    {
+    ) -> marmo_transport::BoxFuture<'a, io::Result<Option<crate::session::BoxDatagram>>> {
         Box::pin(async move {
-            let client = crate::shadowsocks::SsUdpClient::connect(
+            let client = crate::wire::shadowsocks::SsUdpClient::connect(
                 &self.dialer,
                 &self.server,
                 self.method,
                 Arc::clone(&self.key),
             )
             .await?;
-            Ok(Some(
-                Box::new(client) as crate::outbound::datagram::BoxDatagram
-            ))
+            Ok(Some(Box::new(client) as crate::session::BoxDatagram))
         })
     }
 }

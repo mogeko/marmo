@@ -23,15 +23,16 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{Bandwidth, Mux, MuxMode, Obfs, SecretString};
-use crate::direct::Dialer;
-use crate::hysteria2::read_tcp_response;
-use crate::metrics::{MetricEvent, Metrics};
-use crate::mux::pool::{
+use crate::connection::pool::{
     Backpressure, ReusePolicy, Selection, SessionConnection, SessionDialer, SessionPool,
     SessionPoolConfig,
 };
-use crate::outbound::datagram::{BoxDatagram, Datagram, DatagramError};
-use crate::outbound::{Connected, Outbound};
+use crate::metrics::{MetricEvent, Metrics};
+use crate::outbound::Outbound;
+use crate::runtime::Dialer;
+use crate::session::Connected;
+use crate::session::{BoxDatagram, Datagram, DatagramError};
+use crate::wire::hysteria2::read_tcp_response;
 
 const MAX_ASSOCIATIONS: usize = 128;
 const ASSOCIATION_QUEUE: usize = 16;

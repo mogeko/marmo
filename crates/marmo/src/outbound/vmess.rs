@@ -18,18 +18,18 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-use crate::config::{Mux, MuxMode, MuxUdp, XmuxPolicy};
-use crate::direct::Dialer;
-use crate::instance::OutboundTlsConfig;
-use crate::metrics::Metrics;
-use crate::mux::cool::{
+use crate::config::{Mux, MuxMode, MuxUdp};
+use crate::connection::cool::{
     MuxCoolPool, MuxCoolSessionDialer, MuxDialer, pool_config as mux_pool_config,
 };
-use crate::mux::pool::SessionDialer;
-use crate::outbound::Connected;
-use crate::outbound::h2::{H2Connection, H2Dialer, H2Pool, pool_config};
+use crate::connection::pool::{SessionDialer, SessionPoolConfig};
+use crate::instance::OutboundTlsConfig;
+use crate::metrics::Metrics;
+use crate::outbound::h2::{H2Connection, H2Dialer, H2Pool};
 use crate::outbound::h3::{H3Transport, H3TransportConfig};
-use crate::vmess::{ChunkReader, ChunkStream, ChunkWriter, now_unix, random};
+use crate::runtime::Dialer;
+use crate::session::Connected;
+use crate::wire::vmess::{ChunkReader, ChunkStream, ChunkWriter, now_unix, random};
 
 /// A VMess outbound node.
 pub(crate) struct VmessOutbound {
@@ -40,7 +40,9 @@ pub(crate) struct VmessOutbound {
     pub(crate) layers: Vec<Arc<dyn Layer>>,
     pub(crate) h2: Option<H2ClientOptions>,
     pub(crate) h3: Option<H3ClientOptions>,
-    pub(crate) xmux: Option<XmuxPolicy>,
+    pub(crate) h2_pool_config: SessionPoolConfig,
+    pub(crate) h3_pool_config: SessionPoolConfig,
+    pub(crate) h3_keep_alive: Option<std::time::Duration>,
     pub(crate) metrics: Arc<Metrics>,
     pub(crate) h3_tls: Option<Arc<OutboundTlsConfig>>,
     pub(crate) h3_runtime: OnceLock<Arc<H3Transport>>,
@@ -80,7 +82,7 @@ impl crate::outbound::Outbound for VmessOutbound {
 
     fn connect_datagram<'a>(
         &'a self, target: &'a Endpoint, _ipv4: bool,
-    ) -> BoxFuture<'a, io::Result<Option<crate::outbound::datagram::BoxDatagram>>> {
+    ) -> BoxFuture<'a, io::Result<Option<crate::session::BoxDatagram>>> {
         Box::pin(async move {
             if self.mux.udp == MuxUdp::Mux {
                 let Some(pool) = self.pool.get() else {
@@ -127,8 +129,7 @@ impl crate::outbound::Outbound for VmessOutbound {
                 reader: ChunkReader::with_response(reader, decoder, &[], request),
                 writer: ChunkWriter::new(writer, encoder),
                 target: target.clone(),
-            })
-                as crate::outbound::datagram::BoxDatagram))
+            }) as crate::session::BoxDatagram))
         })
     }
 
@@ -146,7 +147,8 @@ impl crate::outbound::Outbound for VmessOutbound {
                         options: options.clone(),
                         tls,
                         dialer: self.dialer.clone(),
-                        xmux: self.xmux,
+                        pool: self.h3_pool_config,
+                        keep_alive: self.h3_keep_alive,
                         metrics: Arc::clone(&self.metrics),
                     },
                 )
@@ -168,12 +170,7 @@ impl crate::outbound::Outbound for VmessOutbound {
                 dialer: self.dialer.clone(),
                 metrics: Arc::clone(&self.metrics),
             });
-            let pool = H2Pool::new(
-                runtime.clone(),
-                token.clone(),
-                dialer,
-                pool_config(self.xmux, options.is_packet_up()),
-            );
+            let pool = H2Pool::new(runtime.clone(), token.clone(), dialer, self.h2_pool_config);
             tasks.push(pool.supervisor());
             let _ = self.h2_pool.set(pool);
         }

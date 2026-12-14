@@ -17,11 +17,11 @@ use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, mpsc};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
-use crate::deadline::{Deadline, wait_for_activity};
-use crate::instance::Context;
-use crate::mux::{Frame, MuxReader, MuxWriter};
-use crate::outbound::datagram::DatagramError;
+use crate::connection::{Frame, MuxReader, MuxWriter};
 use crate::routing::{Action, Metadata};
+use crate::runtime::Context;
+use crate::runtime::{Deadline, wait_for_activity};
+use crate::session::DatagramError;
 
 /// Maximum sessions on one physical connection.
 const MAX_SESSIONS: usize = 128;

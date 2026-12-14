@@ -17,18 +17,18 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-use crate::config::{Mux, MuxMode, MuxUdp, XmuxPolicy};
-use crate::direct::Dialer;
-use crate::instance::OutboundTlsConfig;
-use crate::metrics::Metrics;
-use crate::mux::cool::{
+use crate::config::{Mux, MuxMode, MuxUdp};
+use crate::connection::cool::{
     MuxCoolPool, MuxCoolSessionDialer, MuxDialer, pool_config as mux_pool_config,
 };
-use crate::mux::pool::SessionDialer;
-use crate::mux::{MuxReader, MuxWriter};
-use crate::outbound::h2::{H2Connection, H2Dialer, H2Pool, pool_config};
+use crate::connection::pool::{SessionDialer, SessionPoolConfig};
+use crate::connection::{MuxReader, MuxWriter};
+use crate::instance::OutboundTlsConfig;
+use crate::metrics::Metrics;
+use crate::outbound::h2::{H2Connection, H2Dialer, H2Pool};
 use crate::outbound::h3::{H3Transport, H3TransportConfig};
-use crate::vless::{ClientStream, UotReader, read_response_header, write_udp_frame};
+use crate::runtime::Dialer;
+use crate::wire::vless::{ClientStream, UotReader, read_response_header, write_udp_frame};
 
 /// A VLESS outbound node.
 pub(crate) struct VlessOutbound {
@@ -38,7 +38,9 @@ pub(crate) struct VlessOutbound {
     pub(crate) layers: Vec<Arc<dyn Layer>>,
     pub(crate) h2: Option<H2ClientOptions>,
     pub(crate) h3: Option<H3ClientOptions>,
-    pub(crate) xmux: Option<XmuxPolicy>,
+    pub(crate) h2_pool_config: SessionPoolConfig,
+    pub(crate) h3_pool_config: SessionPoolConfig,
+    pub(crate) h3_keep_alive: Option<std::time::Duration>,
     pub(crate) metrics: Arc<Metrics>,
     pub(crate) h3_tls: Option<Arc<OutboundTlsConfig>>,
     pub(crate) h3_runtime: OnceLock<Arc<H3Transport>>,
@@ -50,7 +52,7 @@ pub(crate) struct VlessOutbound {
 impl crate::outbound::Outbound for VlessOutbound {
     fn connect<'a>(
         &'a self, target: &'a Endpoint,
-    ) -> marmo_transport::BoxFuture<'a, io::Result<crate::outbound::Connected>> {
+    ) -> marmo_transport::BoxFuture<'a, io::Result<crate::session::Connected>> {
         Box::pin(async move {
             if self.mux.mode == MuxMode::Protocol {
                 let Some(pool) = self.pool.get() else {
@@ -60,11 +62,11 @@ impl crate::outbound::Outbound for VlessOutbound {
                     ));
                 };
                 let stream = pool.open_stream(Some(target)).await?;
-                return Ok(crate::outbound::Connected::with_bound(stream, None));
+                return Ok(crate::session::Connected::with_bound(stream, None));
             }
             let (mut stream, bound) = self.open_base().await?;
             write_request(&mut stream, &self.uuid, target, COMMAND_TCP).await?;
-            Ok(crate::outbound::Connected::with_bound(
+            Ok(crate::session::Connected::with_bound(
                 Box::new(ClientStream::new(stream)),
                 bound,
             ))
@@ -73,8 +75,7 @@ impl crate::outbound::Outbound for VlessOutbound {
 
     fn connect_datagram<'a>(
         &'a self, target: &'a Endpoint, _ipv4: bool,
-    ) -> marmo_transport::BoxFuture<'a, io::Result<Option<crate::outbound::datagram::BoxDatagram>>>
-    {
+    ) -> marmo_transport::BoxFuture<'a, io::Result<Option<crate::session::BoxDatagram>>> {
         Box::pin(async move {
             if self.mux.udp == MuxUdp::Mux {
                 let Some(pool) = self.pool.get() else {
@@ -104,9 +105,7 @@ impl crate::outbound::Outbound for VlessOutbound {
                     h3_runtime,
                 )
                 .await?;
-                Ok(Some(
-                    Box::new(client) as crate::outbound::datagram::BoxDatagram
-                ))
+                Ok(Some(Box::new(client) as crate::session::BoxDatagram))
             } else {
                 let client = connect_udp(
                     &self.dialer,
@@ -118,9 +117,7 @@ impl crate::outbound::Outbound for VlessOutbound {
                     h3_runtime,
                 )
                 .await?;
-                Ok(Some(
-                    Box::new(client) as crate::outbound::datagram::BoxDatagram
-                ))
+                Ok(Some(Box::new(client) as crate::session::BoxDatagram))
             }
         })
     }
@@ -139,7 +136,8 @@ impl crate::outbound::Outbound for VlessOutbound {
                         options: options.clone(),
                         tls,
                         dialer: self.dialer.clone(),
-                        xmux: self.xmux,
+                        pool: self.h3_pool_config,
+                        keep_alive: self.h3_keep_alive,
                         metrics: Arc::clone(&self.metrics),
                     },
                 )
@@ -161,12 +159,7 @@ impl crate::outbound::Outbound for VlessOutbound {
                 dialer: self.dialer.clone(),
                 metrics: Arc::clone(&self.metrics),
             });
-            let pool = H2Pool::new(
-                runtime.clone(),
-                token.clone(),
-                dialer,
-                pool_config(self.xmux, options.is_packet_up()),
-            );
+            let pool = H2Pool::new(runtime.clone(), token.clone(), dialer, self.h2_pool_config);
             tasks.push(pool.supervisor());
             let _ = self.h2_pool.set(pool);
         }

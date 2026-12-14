@@ -9,15 +9,16 @@ use tokio::net::{TcpListener, UdpSocket};
 use tokio::task::JoinSet;
 use tokio::time::{interval, timeout};
 
-use crate::deadline::Deadline;
+use crate::inbound::Policy;
 use crate::inbound::{self, http, socks5};
 use crate::metrics::MetricEvent;
-use crate::sniff::Policy;
+use crate::runtime::Deadline;
 
 use super::super::ServeError;
-use super::super::context::{Context, InboundKind};
+use super::super::wiring::InboundKind;
 use super::bound::ConnectionGuard;
 use super::common::{reap_finished, record_task_result};
+use crate::runtime::Context;
 pub(super) async fn serve_tcp_inbound(
     tag: Arc<str>, kind: InboundKind, listener: TcpListener, mut udp: Option<UdpSocket>,
     sniffing: Option<Policy>, context: Arc<Context>,

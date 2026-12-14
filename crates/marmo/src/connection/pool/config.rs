@@ -2,8 +2,6 @@
 
 use std::time::Duration;
 
-use crate::config::XmuxRange;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Backpressure {
     /// Wait for capacity. Used by HTTP/2.
@@ -23,15 +21,51 @@ pub(crate) enum Selection {
     Random,
 }
 
+/// An inclusive range sampled when a physical connection is created.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct SampleRange {
+    from: u32,
+    to: u32,
+}
+
+impl SampleRange {
+    /// Builds a normalized range.
+    pub(crate) const fn new(from: u32, to: u32) -> Self {
+        if from <= to {
+            Self { from, to }
+        } else {
+            Self { from: to, to: from }
+        }
+    }
+
+    /// Builds an exact value.
+    #[cfg(test)]
+    pub(crate) const fn exact(value: u32) -> Self {
+        Self::new(value, value)
+    }
+
+    /// Samples one value, using an exclusive upper bound unless both are equal.
+    fn sample(self) -> u32 {
+        if self.from == self.to {
+            return self.from;
+        }
+        let span = self.to - self.from;
+        let mut bytes = [0_u8; 4];
+        getrandom::fill(&mut bytes)
+            .map(|()| self.from + u32::from_le_bytes(bytes) % span)
+            .unwrap_or(self.from)
+    }
+}
+
 /// Per-connection retirement policy.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ReusePolicy {
     /// Sessions served by one connection before retirement.
-    pub(crate) max_reuse_times: Option<XmuxRange>,
+    pub(crate) max_reuse_times: Option<SampleRange>,
     /// HTTP requests carried by one connection before retirement.
-    pub(crate) max_requests: Option<XmuxRange>,
+    pub(crate) max_requests: Option<SampleRange>,
     /// Connection age in seconds before retirement.
-    pub(crate) max_reusable: Option<XmuxRange>,
+    pub(crate) max_reusable: Option<SampleRange>,
     /// Dial a new connection until the connection target is reached.
     pub(crate) eager_fill: bool,
 }
@@ -67,16 +101,16 @@ impl SlotLimits {
         Self {
             max_uses: policy
                 .max_reuse_times
-                .map(XmuxRange::sample)
+                .map(SampleRange::sample)
                 .filter(|value| *value > 0),
             max_age: policy
                 .max_reusable
-                .map(XmuxRange::sample)
+                .map(SampleRange::sample)
                 .filter(|value| *value > 0)
                 .map(|value| Duration::from_secs(u64::from(value))),
             max_requests: policy
                 .max_requests
-                .map(XmuxRange::sample)
+                .map(SampleRange::sample)
                 .filter(|value| *value > 0),
         }
     }

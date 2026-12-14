@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use http::{HeaderName, HeaderValue, StatusCode};
 use marmo_net::{Endpoint, Network};
+use marmo_proto::hysteria2::auth_matches;
 use marmo_proto::hysteria2::{
     MAX_FRAGMENTS, MAX_UDP_PAYLOAD, TCP_STATUS_ERROR, TCP_STATUS_OK, UdpMessage,
     decode_udp_message, encode_tcp_response, encode_udp_message,
@@ -22,12 +23,15 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::Masquerade;
-use crate::deadline::Deadline;
-use crate::hysteria2::read_tcp_request;
-use crate::instance::{Context, Hysteria2AuthState, MasqueradeMode};
+use crate::config::{Hysteria2Auth, SecretString};
+use crate::instance::MasqueradeMode;
 use crate::metrics::MetricEvent;
-use crate::outbound::datagram::{BoxDatagram, DatagramError, DirectDatagram};
 use crate::routing::{Action, Metadata};
+use crate::runtime::Context;
+use crate::runtime::Deadline;
+use crate::runtime::DirectDatagram;
+use crate::session::{BoxDatagram, DatagramError};
+use crate::wire::hysteria2::read_tcp_request;
 
 const MAX_ASSOCIATIONS: usize = 128;
 const ASSOCIATION_QUEUE: usize = 16;
@@ -41,6 +45,45 @@ fn client_rate(request: &http::Request<()>) -> Option<u64> {
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|rate| *rate > 0)
+}
+
+/// Hysteria2 inbound authentication state.
+pub(crate) enum Hysteria2AuthState {
+    Password(SecretString),
+    Users(HashMap<String, SecretString>),
+}
+
+impl Hysteria2AuthState {
+    pub(crate) fn new(auth: &Hysteria2Auth) -> Self {
+        match auth {
+            Hysteria2Auth::Password(password) => Self::Password(password.clone()),
+            Hysteria2Auth::Users(users) => {
+                let mut table = HashMap::with_capacity(users.len());
+                for user in users {
+                    table.insert(user.id.to_ascii_lowercase(), user.password.clone());
+                }
+                Self::Users(table)
+            }
+        }
+    }
+
+    pub(crate) fn authenticate(&self, auth: &str) -> bool {
+        match self {
+            Self::Password(password) => auth_matches(password.expose(), auth),
+            Self::Users(users) => {
+                let Some((id, password)) = auth.split_once(':') else {
+                    return false;
+                };
+                if id.is_empty() {
+                    return false;
+                }
+                let Some(expected) = users.get(&id.to_ascii_lowercase()) else {
+                    return false;
+                };
+                auth_matches(expected.expose(), password)
+            }
+        }
+    }
 }
 
 /// Serves one authenticated Hysteria2 QUIC connection.

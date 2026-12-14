@@ -13,9 +13,9 @@ use marmo_transport::quic::QuicConnection;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use crate::deadline::Deadline;
-use crate::instance::Context;
 use crate::metrics::{MetricEvent, Metrics};
+use crate::runtime::Context;
+use crate::runtime::Deadline;
 
 /// One protocol handler for an accepted HTTP/3 stream.
 pub(crate) type StreamHandler = dyn Fn(marmo_transport::BoxStream, Endpoint, Deadline, CancellationToken) -> BoxFuture<'static, ()>

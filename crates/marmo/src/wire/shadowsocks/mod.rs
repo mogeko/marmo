@@ -534,24 +534,6 @@ impl<S> Drop for SsStream<S> {
     }
 }
 
-/// Resolves a configured method and base64 password into a key.
-pub(crate) fn credentials(
-    method: Option<&str>, password: Option<&str>,
-) -> io::Result<(Method, Arc<Key>)> {
-    let method = method.and_then(Method::parse).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "unsupported shadowsocks method",
-        )
-    })?;
-    let password = password.ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidInput, "missing shadowsocks password")
-    })?;
-    let key = Key::parse(method, password)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid shadowsocks password"))?;
-    Ok((method, Arc::new(key)))
-}
-
 pub(crate) fn random_bytes<const N: usize>() -> io::Result<[u8; N]> {
     let mut out = [0_u8; N];
     getrandom::fill(&mut out).map_err(|_| io::Error::other("random source unavailable"))?;

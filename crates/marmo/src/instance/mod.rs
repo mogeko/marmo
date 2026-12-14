@@ -16,29 +16,26 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::Config;
-use crate::direct::Dialer;
 use crate::dns::DnsRuntime;
-use crate::limits::RuntimeLimits;
 use crate::masquerade::{MasqueradeLimits, MasqueradeProvider};
 use crate::metrics::{Metrics, MetricsSink, MetricsSnapshot};
 use crate::outbound::Outbound;
 use crate::process::{ProcessResolver, ProcessRuntime};
 use crate::routing::Router;
 use crate::ruleset::{DomainSet, IpSet};
-use crate::supervisor::Supervisor;
+use crate::runtime::Dialer;
+use crate::runtime::RuntimeLimits;
+use crate::runtime::Supervisor;
 
 mod bind;
 mod build;
-mod context;
 mod error;
 mod serve;
+mod wiring;
 
-pub(crate) use context::{
-    Context, Hysteria2AuthState, InboundSpec, MasqueradeMode, OutboundSpec, OutboundTlsConfig,
-    TuicCredentials,
-};
 pub use error::{BindError, BuildError, ServeError};
 use serve::BoundInbound;
+pub(crate) use wiring::{InboundSpec, MasqueradeMode, OutboundSpec, OutboundTlsConfig};
 
 /// A built instance; no sockets are open yet.
 pub struct Instance {

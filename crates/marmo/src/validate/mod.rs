@@ -15,9 +15,9 @@ use std::net::SocketAddr;
 
 use crate::config::{
     ClientAuth, ConfigError, Dns as ConfigDns, DnsProtocol, DnsServer, Limits as ConfigLimits,
-    MAX_HYSTERIA2_USERS, MAX_TUIC_USERS, Mux, MuxMode, MuxUdp, Process as ConfigProcess, RawConfig,
-    RawInbound, RawInboundProtocol, RawObfs, RawOutbound, RawOutboundProtocol, Route, Rule,
-    Sniffing, StreamNetwork, StreamTransport, Tls, XhttpMode, Xmux, XmuxRange,
+    MAX_HYSTERIA2_USERS, MAX_TUIC_USERS, Process as ConfigProcess, RawConfig, RawInbound,
+    RawInboundProtocol, RawObfs, RawOutbound, RawOutboundProtocol, Route, Rule, Sniffing,
+    StreamNetwork, StreamTransport, Tls, XhttpMode, Xmux, XmuxRange,
 };
 use marmo_proto::vless::Uuid;
 
@@ -30,7 +30,6 @@ mod transport;
 use dns::validate_dns;
 use inbound::validate_inbounds;
 use outbound::validate_outbounds;
-pub(crate) use outbound::{resolve_mux, resolve_quic_mux};
 use route::validate_route;
 
 impl RawConfig {
