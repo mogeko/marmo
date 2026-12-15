@@ -139,7 +139,7 @@ async fn dispatch(
             }
         }
         STATUS_END => {
-            remove_session(sessions, count, id);
+            end_session(sessions, count, id);
         }
         STATUS_KEEPALIVE => {}
         _ => {
@@ -164,6 +164,18 @@ pub(super) fn remove_session(sessions: &Sessions, count: &AtomicUsize, id: u16) 
         if let SessionEntry::Tcp { abort, .. } = entry {
             abort.abort();
         }
+    }
+}
+
+/// Removes a session whose remote side sent END; dropping the downlink sender
+/// lets the TCP task drain buffered frames before it exits.
+pub(super) fn end_session(sessions: &Sessions, count: &AtomicUsize, id: u16) {
+    let removed = sessions
+        .lock()
+        .ok()
+        .and_then(|mut sessions| sessions.remove(&id));
+    if removed.is_some() {
+        count.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -237,5 +249,5 @@ pub(super) async fn tcp_session(
         }
     }
     let _ = writer.try_send(WriteCommand::End { id });
-    remove_session(&sessions, &count, id);
+    end_session(&sessions, &count, id);
 }

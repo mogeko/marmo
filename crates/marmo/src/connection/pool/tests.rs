@@ -6,6 +6,7 @@ use marmo_net::Endpoint;
 use marmo_transport::stream::{BoxFuture, BoxStream};
 use marmo_transport::xhttp::{PacketPost, PacketPoster};
 use tokio::runtime::Handle;
+use tokio::sync::Notify;
 use tokio::time::{Duration, timeout};
 use tokio_util::sync::CancellationToken;
 
@@ -695,4 +696,60 @@ async fn packet_session_falls_back_on_an_exhausted_migration_slot() {
     }
     assert_eq!(dialer.dials.load(Ordering::Relaxed), 2);
     assert_eq!(&*dialer.posts.lock().unwrap(), &[(1, 0), (2, 1), (2, 2)]);
+}
+
+struct GatedDialer {
+    release: Arc<Notify>,
+    counters: Arc<LifecycleCounters>,
+}
+
+impl SessionDialer<LifecycleConnection> for GatedDialer {
+    fn dial(&self) -> BoxFuture<'_, io::Result<LifecycleConnection>> {
+        let release = Arc::clone(&self.release);
+        let counters = Arc::clone(&self.counters);
+        Box::pin(async move {
+            release.notified().await;
+            Ok(LifecycleConnection { counters })
+        })
+    }
+}
+
+#[tokio::test]
+async fn shutdown_reaps_a_slot_that_finishes_dialing_after_cancel() {
+    let counters = Arc::new(LifecycleCounters::default());
+    let release = Arc::new(Notify::new());
+    let token = CancellationToken::new();
+    let dialer = Arc::new(GatedDialer {
+        release: Arc::clone(&release),
+        counters: Arc::clone(&counters),
+    });
+    let mut cfg = config(1, 1);
+    cfg.shutdown_grace = Duration::from_secs(1);
+    let pool = SessionPool::new(
+        Handle::current(),
+        token.clone(),
+        dialer as Arc<dyn SessionDialer<LifecycleConnection>>,
+        cfg,
+    );
+    let supervisor = pool.supervisor();
+    let opening = tokio::spawn({
+        let pool = Arc::clone(&pool);
+        async move { pool.open_stream(None).await.map(|_| ()) }
+    });
+    tokio::task::yield_now().await;
+    token.cancel();
+    tokio::task::yield_now().await;
+    release.notify_one();
+    let result = timeout(Duration::from_secs(2), opening)
+        .await
+        .expect("open timeout")
+        .expect("open join");
+    assert!(result.is_err(), "cancelled dial must not return a stream");
+    timeout(Duration::from_secs(2), supervisor)
+        .await
+        .expect("supervisor timeout")
+        .expect("supervisor join");
+    assert_eq!(counters.close.load(Ordering::SeqCst), 1);
+    assert_eq!(counters.wait_closed.load(Ordering::SeqCst), 1);
+    assert_eq!(counters.abort.load(Ordering::SeqCst), 0);
 }

@@ -173,6 +173,11 @@ impl MuxCoolConnection {
         ));
         let abort = task.abort_handle();
         self.insert(id, SessionEntry::Tcp { down, abort });
+        let guard = SessionOpenGuard {
+            connection: self,
+            id,
+            armed: true,
+        };
         if self
             .writer
             .send(WriteCommand::New {
@@ -183,12 +188,12 @@ impl MuxCoolConnection {
             .await
             .is_err()
         {
-            self.remove(id);
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "mux connection closed",
             ));
         }
+        guard.disarm();
         Ok(Box::new(client))
     }
 

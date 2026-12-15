@@ -21,6 +21,11 @@ API stability; APIs and behavior may change between minor releases.
   - Fix the packet-up migration slot selection/prune race, remove the three
     early-EOF retry loops and the H2/H3 test keep-alive barriers, and add
     deterministic lease/retire/drain/shutdown tests.
+  - Harden shutdown and Mux.Cool cancellation: the pool retires slots
+    dynamically during shutdown so late-dialing slots cannot escape cleanup;
+    a cancelled Mux.Cool TCP open removes its pre-inserted session and task;
+    a remote Mux.Cool END drains buffered downlink frames instead of aborting
+    the session task.
 
 - Hard public API cutover (ADR-0056, Phase 3): remove the crate-root re-export
   surface. Public paths are now `marmo::{config, instance, routing, provider,

@@ -45,7 +45,17 @@ struct H2Stream {
 
 impl Drop for H2Stream {
     fn drop(&mut self) {
-        let keepalive = std::mem::replace(&mut self.keepalive, KeepAlive::None);
+        let keepalive = match std::mem::replace(&mut self.keepalive, KeepAlive::None) {
+            KeepAlive::Server { connection, stop } => {
+                if let Some(stop) = stop {
+                    let _ = stop.send(());
+                } else {
+                    connection.abort();
+                }
+                KeepAlive::None
+            }
+            keepalive => keepalive,
+        };
         if self.closed
             && !self.read_done
             && let (Some(recv), Some(runtime)) = (self.recv.take(), self.runtime.take())
@@ -63,17 +73,6 @@ impl Drop for H2Stream {
                 drop(recv);
                 drop(keepalive);
             });
-            return;
-        }
-        match keepalive {
-            KeepAlive::None | KeepAlive::Client { .. } | KeepAlive::Tracked { .. } => {}
-            KeepAlive::Server { connection, stop } => {
-                if let Some(stop) = stop {
-                    let _ = stop.send(());
-                } else {
-                    connection.abort();
-                }
-            }
         }
     }
 }

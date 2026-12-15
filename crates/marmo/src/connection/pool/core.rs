@@ -237,11 +237,16 @@ impl<C: SessionConnection> SessionPool<C> {
             && self.active_connection_count() < self.config.max_connections
     }
 
-    async fn dial_slot(&self, permit: OwnedSemaphorePermit) -> io::Result<Arc<Slot<C>>> {
+    async fn dial_slot(self: &Arc<Self>, permit: OwnedSemaphorePermit) -> io::Result<Arc<Slot<C>>> {
         let guard = CapacityGuard::new(permit, self.capacity.clone());
         let connection = self.dialer.dial().await?;
         let permit = guard.take();
-        Ok(self.push_slot(connection, permit, false))
+        let slot = self.push_slot(connection, permit, false);
+        if self.token.is_cancelled() {
+            self.remove(&slot);
+            return Err(shutdown());
+        }
+        Ok(slot)
     }
 
     fn push_slot(
@@ -363,6 +368,10 @@ impl<C: SessionConnection> SessionPool<C> {
         let connection = self.dialer.dial().await.ok()?;
         let permit = guard.take();
         let slot = self.push_slot(connection, permit, true);
+        if self.token.is_cancelled() {
+            self.remove(&slot);
+            return None;
+        }
         let lease = self.try_lease(&slot, true)?;
         Some((slot, lease))
     }
@@ -549,61 +558,60 @@ impl<C: SessionConnection> SessionPool<C> {
         notify_capacity(&self.capacity);
     }
 
-    async fn shutdown(self: &Arc<Self>) {
-        let slots = {
-            let slots = self
-                .slots
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for slot in slots.iter() {
-                if slot.retire() {
-                    slot.connection.retire();
-                }
-            }
-            slots.clone()
-        };
-        let mut capacity = self.capacity.subscribe();
-        let drain = async {
-            loop {
-                if slots.iter().all(|slot| slot.idle()) {
-                    break;
-                }
-                if capacity.changed().await.is_err() {
-                    break;
-                }
-            }
-        };
-        let drained = tokio::select! {
-            () = drain => true,
-            () = tokio::time::sleep(self.config.shutdown_grace) => false,
-        };
-        if drained {
-            for slot in &slots {
-                self.start_drain_if_idle(slot);
-            }
-        } else {
-            for slot in &slots {
-                if slot.begin_drain() {
-                    let pool = Arc::clone(self);
-                    let slot = Arc::clone(slot);
-                    self.runtime.spawn(async move {
-                        slot.connection.abort();
-                        slot.connection.wait_closed().await;
-                        pool.finish_slot(slot);
-                    });
-                } else if slot.state() == SlotState::Draining {
-                    slot.connection.abort();
-                }
+    fn retire_all(self: &Arc<Self>) -> Vec<Arc<Slot<C>>> {
+        let slots = self
+            .slots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for slot in slots.iter() {
+            if slot.retire() {
+                slot.connection.retire();
             }
         }
+        slots.clone()
+    }
+
+    async fn shutdown(self: &Arc<Self>) {
+        let mut capacity = self.capacity.subscribe();
+        let deadline = tokio::time::sleep(self.config.shutdown_grace);
+        tokio::pin!(deadline);
+        let drained = loop {
+            let slots = self.retire_all();
+            if slots.iter().all(|slot| slot.idle()) {
+                break true;
+            }
+            tokio::select! {
+                _ = &mut deadline => break false,
+                changed = capacity.changed() => {
+                    if changed.is_err() {
+                        break false;
+                    }
+                }
+            }
+        };
         loop {
-            let empty = self
-                .slots
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_empty();
-            if empty {
+            let slots = self.retire_all();
+            if slots.is_empty() {
                 break;
+            }
+            if drained {
+                for slot in &slots {
+                    self.start_drain_if_idle(slot);
+                }
+            } else {
+                for slot in &slots {
+                    if slot.begin_drain() {
+                        let pool = Arc::clone(self);
+                        let slot = Arc::clone(slot);
+                        self.runtime.spawn(async move {
+                            slot.connection.abort();
+                            slot.connection.wait_closed().await;
+                            pool.finish_slot(slot);
+                        });
+                    } else if slot.state() == SlotState::Draining {
+                        slot.connection.abort();
+                    }
+                }
             }
             if capacity.changed().await.is_err() {
                 break;
