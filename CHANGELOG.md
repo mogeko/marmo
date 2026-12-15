@@ -26,6 +26,9 @@ API stability; APIs and behavior may change between minor releases.
     a cancelled Mux.Cool TCP open removes its pre-inserted session and task;
     a remote Mux.Cool END drains buffered downlink frames instead of aborting
     the session task.
+  - Treat a peer `STOP_SENDING` on the HTTP/3 request upload half as non-fatal
+    so server teardown after the response cannot race the client's final
+    request frame; add a deterministic H3 regression test.
 
 - Hard public API cutover (ADR-0056, Phase 3): remove the crate-root re-export
   surface. Public paths are now `marmo::{config, instance, routing, provider,

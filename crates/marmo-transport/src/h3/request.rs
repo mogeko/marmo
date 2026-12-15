@@ -62,6 +62,17 @@ pub async fn request_with_body(
     ))
 }
 
+/// The peer may stop our request upload as soon as it has read the request
+/// headers and produced a response. That stops only the upload half; the
+/// response stream is still authoritative and must be read to completion.
+pub(super) fn finish_upload(result: Result<(), h3::error::StreamError>) -> Result<(), H3Error> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(h3::error::StreamError::RemoteTerminate { .. }) => Ok(()),
+        Err(error) => Err(H3Error::Request(error.to_string())),
+    }
+}
+
 async fn send_and_receive(
     sender: &mut h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>, request: Request<()>,
 ) -> Result<(H3Response, Bytes), H3Error> {
@@ -69,10 +80,7 @@ async fn send_and_receive(
         .send_request(request)
         .await
         .map_err(|error| H3Error::Request(error.to_string()))?;
-    stream
-        .finish()
-        .await
-        .map_err(|error| H3Error::Request(error.to_string()))?;
+    finish_upload(stream.finish().await)?;
     let response = stream
         .recv_response()
         .await

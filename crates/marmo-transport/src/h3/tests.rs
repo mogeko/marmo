@@ -566,3 +566,80 @@ async fn hand_quic_connection_to_proxy() -> Result<(), String> {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopped_request_upload_does_not_fail_the_request() {
+    let alpns = vec!["h3".to_owned()];
+    let server = QuicServerEndpoint::bind(
+        ([127, 0, 0, 1], 0).into(),
+        1,
+        QuicServerOptions {
+            certificate: CERT,
+            private_key: KEY,
+            alpn: &alpns,
+            client_ca: None,
+            client_auth: crate::tls::ClientAuth::None,
+            idle_timeout: None,
+            handshake_timeout: None,
+            congestion: None,
+            brutal_rate: None,
+            obfs: None,
+            max_streams: 64,
+        },
+    )
+    .expect("server");
+    let address = server.local_addr().expect("address");
+    let (done_tx, done_rx) = oneshot::channel::<()>();
+    let server_task = tokio::spawn(async move {
+        let connection = server.accept().await.expect("accept");
+        let (send, mut recv) = connection.raw().accept_bi().await.expect("accept bi");
+        let mut headers = [0_u8; 256];
+        let _ = recv.read(&mut headers).await.expect("request headers");
+        recv.stop(0_u32.into()).expect("stop upload");
+        connection
+            .send_datagram(bytes::Bytes::from_static(b"stop"))
+            .expect("datagram");
+        let _ = done_rx.await;
+        drop(send);
+        drop(recv);
+    });
+    let client = QuicClientEndpoint::bind(
+        ([127, 0, 0, 1], 0).into(),
+        QuicClientOptions {
+            server_name: "localhost",
+            alpn: &alpns,
+            insecure: true,
+            client_certificate: None,
+            client_private_key: None,
+            idle_timeout: None,
+            handshake_timeout: None,
+            congestion: None,
+            brutal_rate: None,
+            obfs: None,
+            max_streams: 64,
+            keep_alive: None,
+        },
+    )
+    .expect("client");
+    let connection = client.connect(address).await.expect("connect");
+    let (_driver, mut sender) = h3::client::new(h3_quinn::Connection::new(connection.raw()))
+        .await
+        .expect("h3 client");
+    let request = Request::builder()
+        .method("POST")
+        .uri("https://localhost/auth")
+        .body(())
+        .expect("request");
+    let mut stream = sender.send_request(request).await.expect("send request");
+    assert_eq!(
+        connection.read_datagram().await.expect("barrier"),
+        bytes::Bytes::from_static(b"stop")
+    );
+    let error = stream.finish().await.expect_err("server stopped upload");
+    assert_eq!(error.to_string(), "Remote reset: 0x0");
+    super::request::finish_upload(Err(error)).expect("stopped upload is not a request failure");
+    let _ = done_tx.send(());
+    drop(connection);
+    client.close();
+    server_task.await.expect("server task");
+}
