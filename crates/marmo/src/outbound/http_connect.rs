@@ -10,7 +10,8 @@ use marmo_transport::stream::BoxStream;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 
-use crate::runtime::Dialer;
+use crate::outbound::acquire_outbound_permits;
+use crate::runtime::{Dialer, OutboundBudget};
 
 /// Dials `server` and tunnels to `target` through HTTP CONNECT.
 ///
@@ -36,6 +37,7 @@ pub(crate) async fn connect(
 pub(crate) struct HttpOutbound {
     pub(crate) server: Endpoint,
     pub(crate) dialer: Dialer,
+    pub(crate) budgets: OutboundBudget,
 }
 
 impl crate::outbound::Outbound for HttpOutbound {
@@ -43,8 +45,10 @@ impl crate::outbound::Outbound for HttpOutbound {
         &'a self, target: &'a Endpoint,
     ) -> marmo_transport::stream::BoxFuture<'a, io::Result<crate::session::Connected>> {
         Box::pin(async move {
+            let (connection, session) = acquire_outbound_permits(&self.budgets)?;
             let (stream, bound) = connect(&self.dialer, &self.server, target).await?;
-            Ok(crate::session::Connected::with_bound(stream, bound))
+            Ok(crate::session::Connected::with_bound(stream, bound)
+                .with_outbound_permits(connection, session))
         })
     }
 

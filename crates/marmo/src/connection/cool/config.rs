@@ -22,6 +22,9 @@ pub(super) const KEEPALIVE: Duration = Duration::from_secs(15);
 pub(super) const IDLE: Duration = Duration::from_secs(30);
 /// Read buffer for one TCP session.
 pub(super) const READ_BUFFER: usize = 32 * 1024;
+/// Standalone fallback budget for direct Mux.Cool tests/callers.
+#[cfg(test)]
+pub(super) const DEFAULT_MEMORY_BYTES: usize = 64 * 1024 * 1024;
 /// The Mux.Cool outbound pool.
 pub(crate) type MuxCoolPool = SessionPool<MuxCoolConnection>;
 

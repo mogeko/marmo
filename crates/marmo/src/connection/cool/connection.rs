@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use marmo_net::Endpoint;
-use marmo_transport::stream::{BoxFuture, BoxStream};
+use marmo_transport::stream::{BoxFuture, BoxStream, BufferLease, ByteBudget};
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::AbortHandle;
@@ -31,6 +31,7 @@ pub(super) enum WriteCommand {
         id: u16,
         target: Option<Endpoint>,
         data: Vec<u8>,
+        _lease: BufferLease,
     },
     End {
         id: u16,
@@ -42,6 +43,7 @@ pub(super) struct FrameData {
     pub(super) data: Vec<u8>,
     pub(super) source: Option<Endpoint>,
     pub(super) _permit: OwnedSemaphorePermit,
+    pub(super) _lease: BufferLease,
 }
 
 pub(super) enum SessionEntry {
@@ -61,6 +63,7 @@ pub(super) struct ConnectionState {
     pub(super) sessions: Sessions,
     pub(super) count: Arc<AtomicUsize>,
     pub(super) memory: Arc<Semaphore>,
+    pub(super) budget: ByteBudget,
     pub(super) closed: Arc<AtomicBool>,
 }
 
@@ -94,8 +97,20 @@ impl Drop for SessionOpenGuard<'_> {
 }
 
 impl MuxCoolConnection {
+    #[cfg(test)]
     pub(super) fn start(
         stream: BoxStream, parent: CancellationToken, handshake: usize,
+    ) -> io::Result<Self> {
+        Self::start_with_budget(
+            stream,
+            parent,
+            handshake,
+            ByteBudget::new(crate::connection::cool::config::DEFAULT_MEMORY_BYTES),
+        )
+    }
+
+    pub(super) fn start_with_budget(
+        stream: BoxStream, parent: CancellationToken, handshake: usize, budget: ByteBudget,
     ) -> io::Result<Self> {
         let (read, write) = tokio::io::split(stream);
         let token = parent.child_token();
@@ -103,6 +118,7 @@ impl MuxCoolConnection {
             sessions: Arc::new(StdMutex::new(HashMap::new())),
             count: Arc::new(AtomicUsize::new(0)),
             memory: Arc::new(Semaphore::new(MEMORY_PERMITS)),
+            budget,
             closed: Arc::new(AtomicBool::new(false)),
         };
         let (writer, writer_rx) = mpsc::channel(QUEUE_WRITES);
@@ -170,6 +186,7 @@ impl MuxCoolConnection {
             self.writer.clone(),
             Arc::clone(&self.state.sessions),
             Arc::clone(&self.state.count),
+            self.state.budget.clone(),
         ));
         let abort = task.abort_handle();
         self.insert(id, SessionEntry::Tcp { down, abort });
@@ -233,6 +250,7 @@ impl MuxCoolConnection {
             down: down_rx,
             sessions: Arc::clone(&self.state.sessions),
             count: Arc::clone(&self.state.count),
+            budget: self.state.budget.clone(),
         })
     }
 

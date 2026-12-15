@@ -9,6 +9,7 @@ use marmo_transport::grpc::GrpcOptions;
 use marmo_transport::h2::{DEFAULT_MAX_STREAMS, H2ClientOptions, H2Mode, H2ServerOptions};
 #[cfg(feature = "http3")]
 use marmo_transport::h3::{H3ClientOptions, H3ServerOptions};
+use marmo_transport::stream::ByteBudget;
 #[cfg(feature = "ws")]
 use marmo_transport::ws::{WsClientOptions, WsServerOptions};
 use marmo_transport::xhttp::{
@@ -106,7 +107,7 @@ fn xhttp_mode(mode: Option<ConfigXhttpMode>) -> XhttpMode {
 }
 
 pub(crate) fn server_transport(
-    transport: Option<&StreamTransport>, alpn: &[String], tag: &str,
+    transport: Option<&StreamTransport>, alpn: &[String], tag: &str, memory: &ByteBudget,
 ) -> Result<ServerTransport, BuildError> {
     match transport.map(|transport| transport.network) {
         Some(StreamNetwork::Tcp) | None => Ok(empty_server()),
@@ -163,12 +164,12 @@ pub(crate) fn server_transport(
         }
         #[cfg(not(feature = "http2"))]
         Some(StreamNetwork::Grpc) => Err(capacity_error("in", tag, "HTTP/2", "http2")),
-        Some(StreamNetwork::Xhttp) => server_xhttp(transport, alpn, tag),
+        Some(StreamNetwork::Xhttp) => server_xhttp(transport, alpn, tag, memory),
     }
 }
 
 fn server_xhttp(
-    transport: Option<&StreamTransport>, alpn: &[String], tag: &str,
+    transport: Option<&StreamTransport>, alpn: &[String], tag: &str, memory: &ByteBudget,
 ) -> Result<ServerTransport, BuildError> {
     let transport = transport.expect("xhttp transport");
     let mode = xhttp_mode(transport.mode);
@@ -179,8 +180,10 @@ fn server_xhttp(
         }
     })?;
     let sessions = (mode == XhttpMode::StreamUp).then(|| Arc::new(XhttpSessionTable::new()));
-    let packets = (mode == XhttpMode::PacketUp).then(|| Arc::new(XhttpPacketTable::new()));
-    let auto = (mode == XhttpMode::Auto).then(|| Arc::new(XhttpAutoTable::new()));
+    let packets = (mode == XhttpMode::PacketUp)
+        .then(|| Arc::new(XhttpPacketTable::with_budget(memory.clone())));
+    let auto =
+        (mode == XhttpMode::Auto).then(|| Arc::new(XhttpAutoTable::with_budget(memory.clone())));
     if is_h3_alpn(alpn) {
         #[cfg(feature = "http3")]
         {
@@ -202,7 +205,7 @@ fn server_xhttp(
         out.h2 = Some(H2ServerOptions {
             path: options.path().to_owned(),
             mode: H2Mode::Xhttp(options),
-            max_streams: 128,
+            max_streams: 256,
             sessions,
             packets,
             auto,
@@ -392,7 +395,7 @@ fn host_from_ip(ip: std::net::IpAddr) -> String {
 const MAX_CONNECTIONS: usize = 4;
 /// Concurrent streams per HTTP/2 connection.
 #[cfg(feature = "http2")]
-const MAX_STREAMS: usize = 16;
+const MAX_STREAMS: usize = 64;
 /// Logical streams in flight per outbound.
 #[cfg(feature = "http2")]
 const MAX_IN_FLIGHT: usize = MAX_CONNECTIONS * MAX_STREAMS;

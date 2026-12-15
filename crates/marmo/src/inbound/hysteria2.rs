@@ -16,6 +16,7 @@ use marmo_proto::hysteria2::{
 };
 use marmo_transport::h3::{self, H3Reply, H3Response};
 use marmo_transport::quic::{QuicConnection, QuicStream};
+use marmo_transport::stream::{BufferLease, ByteBudget};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use tokio::task::JoinSet;
@@ -264,8 +265,14 @@ async fn handle_tcp(mut stream: QuicStream, env: InboundEnv) {
 }
 
 struct Association {
-    sender: mpsc::Sender<(Endpoint, Vec<u8>)>,
+    sender: mpsc::Sender<QueuedPacket>,
     _permit: OwnedSemaphorePermit,
+}
+
+struct QueuedPacket {
+    target: Endpoint,
+    payload: Vec<u8>,
+    _lease: BufferLease,
 }
 
 #[derive(Default)]
@@ -288,7 +295,8 @@ impl ConnectionState {
         self: &Arc<Self>, connection: &QuicConnection, env: &InboundEnv, message: UdpMessage,
     ) {
         let session = message.session_id;
-        let Some((target, payload)) = self.reassemble(message) else {
+        let budget = env.context.supervisor.session_memory();
+        let Some((target, payload)) = self.reassemble(message, &budget) else {
             return;
         };
         let sender = {
@@ -299,7 +307,13 @@ impl ConnectionState {
             associations.get(&session).map(|entry| entry.sender.clone())
         };
         if let Some(sender) = sender {
-            let _ = sender.try_send((target, payload));
+            if let Some(lease) = budget.try_reserve(payload.capacity()) {
+                let _ = sender.try_send(QueuedPacket {
+                    target,
+                    payload,
+                    _lease: lease,
+                });
+            }
             return;
         }
 
@@ -356,14 +370,30 @@ impl ConnectionState {
         let connection = connection.clone();
         let token = env.token.child_token();
         let state = Arc::clone(self);
+        let idle = env
+            .context
+            .limits
+            .idle_timeout
+            .unwrap_or(Duration::from_secs(300));
         drop(tokio::spawn(async move {
-            serve_association(connection, session, datagram, receiver, token).await;
+            serve_association(connection, session, datagram, receiver, token, idle).await;
             state.remove(session);
         }));
-        let _ = sender.try_send((target, payload));
+        if let Some(lease) = env
+            .context
+            .supervisor
+            .session_memory()
+            .try_reserve(payload.capacity())
+        {
+            let _ = sender.try_send(QueuedPacket {
+                target,
+                payload,
+                _lease: lease,
+            });
+        }
     }
 
-    fn reassemble(&self, message: UdpMessage) -> Option<(Endpoint, Vec<u8>)> {
+    fn reassemble(&self, message: UdpMessage, budget: &ByteBudget) -> Option<(Endpoint, Vec<u8>)> {
         if message.fragment_count == 1 {
             return Some((message.address, message.payload));
         }
@@ -373,13 +403,24 @@ impl ConnectionState {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         reassemblies.retain(|_, value| value.created.elapsed() < REASSEMBLY_TIMEOUT);
-        let entry = reassemblies.entry(key).or_insert_with(|| Reassembly {
-            address: Some(message.address.clone()),
-            total: message.fragment_count,
-            parts: vec![None; usize::from(message.fragment_count)],
-            bytes: 0,
-            created: Instant::now(),
-        });
+        if !reassemblies.contains_key(&key) {
+            if reassemblies.len() >= MAX_INCOMPLETE {
+                return None;
+            }
+            let lease = budget.try_reserve(0)?;
+            reassemblies.insert(
+                key,
+                Reassembly {
+                    address: Some(message.address.clone()),
+                    total: message.fragment_count,
+                    parts: vec![None; usize::from(message.fragment_count)],
+                    bytes: 0,
+                    created: Instant::now(),
+                    lease,
+                },
+            );
+        }
+        let entry = reassemblies.get_mut(&key)?;
         if entry.total != message.fragment_count || message.fragment_id >= entry.total {
             return None;
         }
@@ -387,20 +428,21 @@ impl ConnectionState {
         if entry.parts[index].is_some() {
             return None;
         }
-        entry.bytes += message.payload.len();
-        if entry.bytes > MAX_UDP_PAYLOAD {
+        entry.bytes = entry.bytes.checked_add(message.payload.len())?;
+        if entry.bytes > MAX_UDP_PAYLOAD || !entry.lease.try_grow(message.payload.len()) {
             reassemblies.remove(&key);
             return None;
         }
         entry.parts[index] = Some(message.payload);
         if entry.parts.iter().any(Option::is_none) {
-            if reassemblies.len() > MAX_INCOMPLETE {
-                reassemblies.remove(&key);
-            }
             return None;
         }
-        let entry = reassemblies.remove(&key)?;
+        let mut entry = reassemblies.remove(&key)?;
         let address = entry.address?;
+        if !entry.lease.try_grow(entry.bytes) {
+            return None;
+        }
+        let _lease = entry.lease;
         let mut payload = Vec::with_capacity(entry.bytes);
         for part in entry.parts {
             payload.extend_from_slice(part.as_deref().unwrap_or_default());
@@ -418,22 +460,27 @@ impl ConnectionState {
 
 async fn serve_association(
     connection: QuicConnection, session: u32, mut datagram: BoxDatagram,
-    mut receiver: mpsc::Receiver<(Endpoint, Vec<u8>)>, token: CancellationToken,
+    mut receiver: mpsc::Receiver<QueuedPacket>, token: CancellationToken, idle: Duration,
 ) {
     let mut buffer = vec![0_u8; MAX_UDP_PAYLOAD];
     let mut packet_id = 0_u16;
+    let mut last = Instant::now();
     loop {
+        let remaining = idle.saturating_sub(last.elapsed());
         tokio::select! {
             _ = token.cancelled() => break,
+            _ = tokio::time::sleep(remaining) => break,
             request = receiver.recv() => {
-                let Some((target, payload)) = request else { break };
-                if datagram.send_to(&target, &payload).await.is_err() {
+                let Some(packet) = request else { break };
+                if datagram.send_to(&packet.target, &packet.payload).await.is_err() {
                     break;
                 }
+                last = Instant::now();
             }
             received = datagram.recv_from(&mut buffer) => {
                 match received {
                     Ok((length, source)) => {
+                        last = Instant::now();
                         packet_id = packet_id.wrapping_add(1);
                         if send_reply(&connection, session, packet_id, &source, &buffer[..length])
                             .await
@@ -492,6 +539,7 @@ struct Reassembly {
     parts: Vec<Option<Vec<u8>>>,
     bytes: usize,
     created: Instant,
+    lease: BufferLease,
 }
 
 struct Hysteria2StreamGuard(Arc<crate::metrics::Metrics>);

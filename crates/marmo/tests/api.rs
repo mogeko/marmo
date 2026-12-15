@@ -25,6 +25,7 @@ fn builds_a_config_programmatically() {
             idle_timeout_s: 10,
             uplink_only_s: 1,
             downlink_only_s: 1,
+            ..Limits::default()
         })
         .inbound(Inbound::Socks5 {
             tag: "socks".into(),

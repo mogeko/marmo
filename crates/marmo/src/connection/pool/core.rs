@@ -20,6 +20,7 @@ use super::packet::PacketSession;
 use super::slot::{OperationLease, Slot, SlotState};
 use super::stream::PooledStream;
 use super::traits::{SessionConnection, SessionDialer};
+use crate::runtime::OutboundBudget;
 use crate::session::BoxDatagram;
 
 pub(crate) struct SessionPool<C> {
@@ -27,6 +28,7 @@ pub(crate) struct SessionPool<C> {
     token: CancellationToken,
     dialer: Arc<dyn SessionDialer<C>>,
     config: SessionPoolConfig,
+    budgets: Option<OutboundBudget>,
     slots: Mutex<Vec<Arc<Slot<C>>>>,
     permits: Arc<Semaphore>,
     connections: Arc<Semaphore>,
@@ -43,15 +45,24 @@ impl<C> Drop for SessionPool<C> {
 
 impl<C: SessionConnection> SessionPool<C> {
     /// Builds an empty pool; no connection is dialed until an open.
+    #[cfg(test)]
     pub(crate) fn new(
         runtime: Handle, token: CancellationToken, dialer: Arc<dyn SessionDialer<C>>,
         config: SessionPoolConfig,
+    ) -> Arc<Self> {
+        Self::new_with_budgets(runtime, token, dialer, config, None)
+    }
+
+    pub(crate) fn new_with_budgets(
+        runtime: Handle, token: CancellationToken, dialer: Arc<dyn SessionDialer<C>>,
+        config: SessionPoolConfig, budgets: Option<OutboundBudget>,
     ) -> Arc<Self> {
         Arc::new(Self {
             runtime,
             token: token.child_token(),
             dialer,
             config,
+            budgets,
             slots: Mutex::new(Vec::new()),
             permits: Arc::new(Semaphore::new(config.max_in_flight)),
             connections: Arc::new(Semaphore::new(config.max_connections)),
@@ -59,6 +70,34 @@ impl<C: SessionConnection> SessionPool<C> {
             capacity: watch::channel(0).0,
             cursor: AtomicUsize::new(0),
         })
+    }
+
+    async fn acquire_outbound_connection(&self) -> io::Result<Option<OwnedSemaphorePermit>> {
+        let Some(budgets) = self.budgets.as_ref() else {
+            return Ok(None);
+        };
+        match self.config.backpressure {
+            Backpressure::Wait => budgets
+                .acquire_connection(&self.token)
+                .await
+                .map(Some)
+                .ok_or_else(shutdown),
+            Backpressure::Reject => budgets.try_connection().map(Some).ok_or_else(would_block),
+        }
+    }
+
+    async fn acquire_outbound_session(&self) -> io::Result<Option<OwnedSemaphorePermit>> {
+        let Some(budgets) = self.budgets.as_ref() else {
+            return Ok(None);
+        };
+        match self.config.backpressure {
+            Backpressure::Wait => budgets
+                .acquire_session(&self.token)
+                .await
+                .map(Some)
+                .ok_or_else(shutdown),
+            Backpressure::Reject => budgets.try_session().map(Some).ok_or_else(would_block),
+        }
     }
 
     /// Spawns the task that retires, drains, and closes connections on shutdown.
@@ -75,6 +114,7 @@ impl<C: SessionConnection> SessionPool<C> {
         self: &Arc<Self>, target: Option<&Endpoint>,
     ) -> io::Result<BoxStream> {
         let pool_permit = self.acquire_in_flight().await?;
+        let outbound_session = self.acquire_outbound_session().await?;
         let mut capacity = self.capacity.subscribe();
         let mut failed_streams = 0_u8;
         let mut filled = false;
@@ -107,6 +147,7 @@ impl<C: SessionConnection> SessionPool<C> {
                         return Ok(Box::new(PooledStream {
                             inner: stream,
                             _pool_permit: Some(pool_permit),
+                            _outbound_session: outbound_session,
                             _lease: lease,
                             capacity: self.capacity.clone(),
                         }));
@@ -145,6 +186,7 @@ impl<C: SessionConnection> SessionPool<C> {
         self: &Arc<Self>, target: Option<&Endpoint>,
     ) -> io::Result<Option<BoxDatagram>> {
         let pool_permit = self.acquire_in_flight().await?;
+        let outbound_session = self.acquire_outbound_session().await?;
         let mut capacity = self.capacity.subscribe();
         let mut failed_streams = 0_u8;
         let mut filled = false;
@@ -167,6 +209,7 @@ impl<C: SessionConnection> SessionPool<C> {
                         return Ok(Some(Box::new(PooledDatagram {
                             inner: datagram,
                             _pool_permit: Some(pool_permit),
+                            _outbound_session: outbound_session,
                             _lease: lease,
                             capacity: self.capacity.clone(),
                         })));
@@ -239,9 +282,10 @@ impl<C: SessionConnection> SessionPool<C> {
 
     async fn dial_slot(self: &Arc<Self>, permit: OwnedSemaphorePermit) -> io::Result<Arc<Slot<C>>> {
         let guard = CapacityGuard::new(permit, self.capacity.clone());
+        let outbound_connection = self.acquire_outbound_connection().await?;
         let connection = self.dialer.dial().await?;
         let permit = guard.take();
-        let slot = self.push_slot(connection, permit, false);
+        let slot = self.push_slot(connection, permit, outbound_connection, false);
         if self.token.is_cancelled() {
             self.remove(&slot);
             return Err(shutdown());
@@ -250,7 +294,8 @@ impl<C: SessionConnection> SessionPool<C> {
     }
 
     fn push_slot(
-        &self, connection: C, permit: OwnedSemaphorePermit, migration: bool,
+        &self, connection: C, permit: OwnedSemaphorePermit,
+        outbound_connection: Option<OwnedSemaphorePermit>, migration: bool,
     ) -> Arc<Slot<C>> {
         let limits = SlotLimits::sample(&self.config.reuse);
         let slot = Arc::new(Slot {
@@ -267,6 +312,7 @@ impl<C: SessionConnection> SessionPool<C> {
             max_requests: limits.max_requests,
             migration,
             _connection_permit: permit,
+            _outbound_connection_permit: outbound_connection,
         });
         self.slots
             .lock()
@@ -365,9 +411,10 @@ impl<C: SessionConnection> SessionPool<C> {
         }
         let permit = self.migrations.clone().try_acquire_owned().ok()?;
         let guard = CapacityGuard::new(permit, self.capacity.clone());
+        let outbound_connection = self.acquire_outbound_connection().await.ok()?;
         let connection = self.dialer.dial().await.ok()?;
         let permit = guard.take();
-        let slot = self.push_slot(connection, permit, true);
+        let slot = self.push_slot(connection, permit, outbound_connection, true);
         if self.token.is_cancelled() {
             self.remove(&slot);
             return None;

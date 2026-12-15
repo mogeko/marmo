@@ -12,7 +12,8 @@ use marmo_transport::tls::TlsClient;
 use tokio::io::AsyncWriteExt;
 use zeroize::Zeroizing;
 
-use crate::runtime::Dialer;
+use crate::outbound::{acquire_outbound_permits, guard_outbound_datagram};
+use crate::runtime::{Dialer, OutboundBudget};
 use crate::wire::trojan::{FrameReader, write_frame};
 
 /// Dials `server` over TLS and sends a CONNECT request for `target`.
@@ -36,6 +37,7 @@ pub(crate) struct TrojanOutbound {
     pub(crate) password: Arc<PasswordHash>,
     pub(crate) tls: Arc<TlsClient>,
     pub(crate) dialer: Dialer,
+    pub(crate) budgets: OutboundBudget,
 }
 
 impl crate::outbound::Outbound for TrojanOutbound {
@@ -43,6 +45,7 @@ impl crate::outbound::Outbound for TrojanOutbound {
         &'a self, target: &'a Endpoint,
     ) -> marmo_transport::stream::BoxFuture<'a, io::Result<crate::session::Connected>> {
         Box::pin(async move {
+            let (connection, session) = acquire_outbound_permits(&self.budgets)?;
             let (stream, bound) = connect(
                 &self.dialer,
                 &self.server,
@@ -51,7 +54,8 @@ impl crate::outbound::Outbound for TrojanOutbound {
                 target,
             )
             .await?;
-            Ok(crate::session::Connected::with_bound(stream, bound))
+            Ok(crate::session::Connected::with_bound(stream, bound)
+                .with_outbound_permits(connection, session))
         })
     }
 
@@ -60,6 +64,7 @@ impl crate::outbound::Outbound for TrojanOutbound {
     ) -> marmo_transport::stream::BoxFuture<'a, io::Result<Option<crate::session::BoxDatagram>>>
     {
         Box::pin(async move {
+            let (connection, session) = acquire_outbound_permits(&self.budgets)?;
             let client = connect_udp(
                 &self.dialer,
                 &self.server,
@@ -68,7 +73,11 @@ impl crate::outbound::Outbound for TrojanOutbound {
                 target,
             )
             .await?;
-            Ok(Some(Box::new(client) as crate::session::BoxDatagram))
+            Ok(Some(guard_outbound_datagram(
+                Box::new(client) as crate::session::BoxDatagram,
+                connection,
+                session,
+            )))
         })
     }
 }

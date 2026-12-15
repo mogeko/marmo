@@ -14,6 +14,7 @@ use super::connection::{MuxCoolConnection, WriteCommand};
 use super::*;
 use crate::connection::pool::SessionConnection;
 use crate::connection::{MuxReader, MuxWriter};
+use marmo_transport::stream::ByteBudget;
 
 struct EchoDialer {
     dials: Arc<AtomicUsize>,
@@ -67,6 +68,7 @@ fn pool(
     let dialer = Arc::new(MuxCoolSessionDialer::new(
         Arc::new(EchoDialer { dials }),
         token.clone(),
+        ByteBudget::new(64 * 1024 * 1024),
     ));
     let pool = MuxCoolPool::new(Handle::current(), token.clone(), dialer, pool_config());
     let supervisor = pool.supervisor();

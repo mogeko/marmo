@@ -14,8 +14,8 @@ use marmo_proto::tuic::{
     COMMAND_HEARTBEAT, PacketHeader, VERSION, decode_packet, encode_authenticate, encode_connect,
     encode_dissociate, encode_packet,
 };
-use marmo_transport::quic::{QuicClientEndpoint, QuicConnection, QuicRecvStream};
-use marmo_transport::stream::{BoxFuture, BoxStream, ConnectionLifecycle};
+use marmo_transport::quic::{QuicClientEndpoint, QuicConnection, QuicProfile, QuicRecvStream};
+use marmo_transport::stream::{BoxFuture, BoxStream, BufferLease, ByteBudget, ConnectionLifecycle};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
@@ -31,7 +31,7 @@ use crate::connection::pool::{
 use crate::instance::QuicSettings;
 use crate::metrics::{MetricEvent, Metrics};
 use crate::outbound::Outbound;
-use crate::runtime::Dialer;
+use crate::runtime::{Dialer, OutboundBudget};
 use crate::session::Connected;
 use crate::session::{BoxDatagram, Datagram, DatagramError};
 
@@ -63,6 +63,8 @@ pub(crate) struct TuicOutbound {
     pub(crate) dialer: Dialer,
     pub(crate) metrics: Arc<Metrics>,
     pub(crate) shutdown_grace: std::time::Duration,
+    pub(crate) budgets: OutboundBudget,
+    pub(crate) memory: ByteBudget,
     pub(crate) pool: OnceLock<Arc<TuicPool>>,
 }
 
@@ -103,7 +105,7 @@ impl Outbound for TuicOutbound {
             None,
             None,
             None,
-            64,
+            QuicProfile::Tuic,
         ));
         let endpoint = QuicClientEndpoint::bind(SocketAddr::from(([0_u16; 8], 0)), options)
             .or_else(|_| {
@@ -113,7 +115,7 @@ impl Outbound for TuicOutbound {
                     None,
                     None,
                     None,
-                    64,
+                    QuicProfile::Tuic,
                 ));
                 QuicClientEndpoint::bind(SocketAddr::from(([0, 0, 0, 0], 0)), options)
             });
@@ -129,6 +131,7 @@ impl Outbound for TuicOutbound {
             mode: self.udp_relay_mode,
             heartbeat: self.heartbeat,
             metrics: Arc::clone(&self.metrics),
+            memory: self.memory.clone(),
             runtime: runtime.clone(),
             token: token.child_token(),
         });
@@ -137,11 +140,12 @@ impl Outbound for TuicOutbound {
         } else {
             1
         };
-        let pool = TuicPool::new(
+        let pool = TuicPool::new_with_budgets(
             runtime.clone(),
             token.clone(),
             dialer,
             pool_config(connections, self.shutdown_grace),
+            Some(self.budgets.clone()),
         );
         let pool_supervisor = pool.supervisor();
         let _ = self.pool.set(pool);
@@ -185,6 +189,7 @@ struct TuicDialer {
     mode: UdpRelayMode,
     heartbeat: Option<std::time::Duration>,
     metrics: Arc<Metrics>,
+    memory: ByteBudget,
     runtime: Handle,
     token: CancellationToken,
 }
@@ -231,6 +236,7 @@ impl SessionDialer<Arc<TuicConnection>> for TuicDialer {
                 self.heartbeat,
                 self.token.child_token(),
                 Arc::clone(&self.metrics),
+                self.memory.clone(),
             ))
         })
     }
@@ -240,17 +246,25 @@ pub(crate) struct TuicConnection {
     connection: QuicConnection,
     mode: UdpRelayMode,
     token: CancellationToken,
-    associations: Mutex<HashMap<u16, mpsc::Sender<(Endpoint, Bytes)>>>,
+    associations: Mutex<HashMap<u16, mpsc::Sender<QueuedReply>>>,
     commands: mpsc::Sender<u16>,
     next_association: AtomicU16,
     reassemblies: Mutex<HashMap<(u16, u16), Reassembly>>,
+    memory: ByteBudget,
     metrics: Arc<Metrics>,
+}
+
+struct QueuedReply {
+    source: Endpoint,
+    payload: Bytes,
+    _lease: BufferLease,
 }
 
 impl TuicConnection {
     fn new(
         connection: QuicConnection, runtime: Handle, mode: UdpRelayMode,
         heartbeat: Option<std::time::Duration>, token: CancellationToken, metrics: Arc<Metrics>,
+        memory: ByteBudget,
     ) -> Arc<Self> {
         let (commands, receiver) = mpsc::channel(ASSOCIATION_QUEUE);
         metrics.record(MetricEvent::TuicConnectionOpened);
@@ -262,6 +276,7 @@ impl TuicConnection {
             commands,
             next_association: AtomicU16::new(1),
             reassemblies: Mutex::new(HashMap::new()),
+            memory,
             metrics,
         });
         let dispatcher = Arc::clone(&this);
@@ -310,7 +325,7 @@ impl TuicConnection {
     }
 
     async fn open_datagram(self: &Arc<Self>) -> io::Result<TuicDatagram> {
-        let (sender, receiver) = mpsc::channel(ASSOCIATION_QUEUE);
+        let (sender, receiver) = mpsc::channel::<QueuedReply>(ASSOCIATION_QUEUE);
         let association = {
             let mut associations = self
                 .associations
@@ -461,7 +476,7 @@ impl TuicConnection {
             return;
         }
         let association = header.assoc_id;
-        let Some(address) = self.reassemble(header, payload) else {
+        let Some(address) = self.reassemble(header, payload, &self.memory) else {
             return;
         };
         let associations = self
@@ -470,11 +485,20 @@ impl TuicConnection {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(sender) = associations.get(&association) {
             let (source, payload) = address;
-            let _ = sender.try_send((source, Bytes::copy_from_slice(&payload)));
+            let Some(lease) = self.memory.try_reserve(payload.capacity()) else {
+                return;
+            };
+            let _ = sender.try_send(QueuedReply {
+                source,
+                payload: Bytes::from(payload),
+                _lease: lease,
+            });
         }
     }
 
-    fn reassemble(&self, header: PacketHeader, payload: &[u8]) -> Option<(Endpoint, Vec<u8>)> {
+    fn reassemble(
+        &self, header: PacketHeader, payload: &[u8], budget: &ByteBudget,
+    ) -> Option<(Endpoint, Vec<u8>)> {
         let key = (header.assoc_id, header.packet_id);
         let mut reassemblies = self
             .reassemblies
@@ -484,13 +508,24 @@ impl TuicConnection {
         if header.frag_total == 1 {
             return Some((header.address?, payload.to_vec()));
         }
-        let entry = reassemblies.entry(key).or_insert_with(|| Reassembly {
-            address: header.address.clone(),
-            total: header.frag_total,
-            parts: vec![None; usize::from(header.frag_total)],
-            bytes: 0,
-            created: Instant::now(),
-        });
+        if !reassemblies.contains_key(&key) {
+            if reassemblies.len() >= MAX_INCOMPLETE {
+                return None;
+            }
+            let lease = budget.try_reserve(0)?;
+            reassemblies.insert(
+                key,
+                Reassembly {
+                    address: header.address.clone(),
+                    total: header.frag_total,
+                    parts: vec![None; usize::from(header.frag_total)],
+                    bytes: 0,
+                    created: Instant::now(),
+                    lease,
+                },
+            );
+        }
+        let entry = reassemblies.get_mut(&key)?;
         if entry.total != header.frag_total || header.frag_id >= entry.total {
             return None;
         }
@@ -498,20 +533,21 @@ impl TuicConnection {
         if entry.parts[index].is_some() {
             return None;
         }
-        entry.bytes += payload.len();
-        if entry.bytes > MAX_UDP_PAYLOAD {
+        entry.bytes = entry.bytes.checked_add(payload.len())?;
+        if entry.bytes > MAX_UDP_PAYLOAD || !entry.lease.try_grow(payload.len()) {
             reassemblies.remove(&key);
             return None;
         }
         entry.parts[index] = Some(payload.to_vec());
         if entry.parts.iter().any(Option::is_none) {
-            if reassemblies.len() > MAX_INCOMPLETE {
-                reassemblies.remove(&key);
-            }
             return None;
         }
-        let entry = reassemblies.remove(&key)?;
+        let mut entry = reassemblies.remove(&key)?;
         let address = entry.address?;
+        if !entry.lease.try_grow(entry.bytes) {
+            return None;
+        }
+        let _lease = entry.lease;
         let mut complete = Vec::with_capacity(entry.bytes);
         for part in entry.parts {
             complete.extend_from_slice(part.as_deref().unwrap_or_default());
@@ -577,13 +613,14 @@ struct Reassembly {
     parts: Vec<Option<Vec<u8>>>,
     bytes: usize,
     created: Instant,
+    lease: BufferLease,
 }
 
 struct TuicDatagram {
     connection: Arc<TuicConnection>,
     association: u16,
     next_packet: AtomicU16,
-    receiver: mpsc::Receiver<(Endpoint, Bytes)>,
+    receiver: mpsc::Receiver<QueuedReply>,
 }
 
 impl Datagram for TuicDatagram {
@@ -603,15 +640,15 @@ impl Datagram for TuicDatagram {
         &'a mut self, buffer: &'a mut [u8],
     ) -> BoxFuture<'a, Result<(usize, Endpoint), DatagramError>> {
         Box::pin(async move {
-            let (source, payload) = self.receiver.recv().await.ok_or_else(|| {
+            let reply = self.receiver.recv().await.ok_or_else(|| {
                 DatagramError::Io(io::Error::new(
                     io::ErrorKind::NotConnected,
                     "TUIC association is closed",
                 ))
             })?;
-            let length = payload.len().min(buffer.len());
-            buffer[..length].copy_from_slice(&payload[..length]);
-            Ok((length, source))
+            let length = reply.payload.len().min(buffer.len());
+            buffer[..length].copy_from_slice(&reply.payload[..length]);
+            Ok((length, reply.source))
         })
     }
 

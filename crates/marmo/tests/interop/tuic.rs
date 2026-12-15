@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use crate::support::*;
-use marmo_transport::quic::{QuicClientEndpoint, QuicClientOptions, QuicConnection};
+use marmo_transport::quic::{QuicClientEndpoint, QuicClientOptions, QuicConnection, QuicProfile};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const UUID: &str = "123e4567-e89b-12d3-a456-426614174000";
@@ -182,7 +182,7 @@ async fn connect_quic(server: SocketAddr) -> (QuicClientEndpoint, QuicConnection
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
-                max_streams: 64,
+                profile: QuicProfile::Tuic,
                 keep_alive: None,
             },
         )

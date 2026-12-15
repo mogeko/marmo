@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use marmo_proto::id::Uuid;
 use marmo_proto::tuic::encode_authenticate;
-use marmo_transport::quic::{QuicClientEndpoint, QuicClientOptions, QuicConnection};
+use marmo_transport::quic::{QuicClientEndpoint, QuicClientOptions, QuicConnection, QuicProfile};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
@@ -195,7 +195,7 @@ async fn quic_client(server: SocketAddr) -> (QuicClientEndpoint, QuicConnection)
             congestion: None,
             brutal_rate: None,
             obfs: None,
-            max_streams: 64,
+            profile: QuicProfile::Tuic,
             keep_alive: None,
         },
     )

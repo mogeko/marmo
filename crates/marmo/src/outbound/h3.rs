@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use marmo_net::Endpoint;
 use marmo_transport::h3::{H3Client, H3ClientConnection, H3ClientOptions};
-use marmo_transport::quic::{QuicClientEndpoint, QuicCongestion};
+use marmo_transport::quic::{QuicClientEndpoint, QuicCongestion, QuicProfile};
 use marmo_transport::stream::{BoxFuture, ConnectionLifecycle};
 use marmo_transport::xhttp::PacketPost;
 use tokio::runtime::Handle;
@@ -17,7 +17,7 @@ use crate::connection::pool::{SessionConnection, SessionDialer, SessionPool, Ses
 use crate::instance::OutboundTlsConfig;
 use crate::instance::QuicSettings;
 use crate::metrics::{MetricEvent, Metrics};
-use crate::runtime::Dialer;
+use crate::runtime::{Dialer, OutboundBudget};
 
 /// The H3 outbound pool.
 pub(crate) type H3Pool = SessionPool<H3Connection>;
@@ -156,6 +156,7 @@ pub(crate) struct H3TransportConfig<'a> {
     pub(crate) pool: SessionPoolConfig,
     pub(crate) keep_alive: Option<std::time::Duration>,
     pub(crate) metrics: Arc<Metrics>,
+    pub(crate) budgets: OutboundBudget,
 }
 
 impl H3Transport {
@@ -171,6 +172,7 @@ impl H3Transport {
             pool: config,
             keep_alive,
             metrics,
+            budgets,
         } = config;
         let limit = config.max_connections + config.max_migrations;
         let quic = tls.quic_options(QuicSettings::client(
@@ -179,7 +181,7 @@ impl H3Transport {
             None,
             keep_alive,
             None,
-            128,
+            QuicProfile::XhttpH3,
         ));
         let endpoint =
             QuicClientEndpoint::bind_with_limit(SocketAddr::from(([0, 0, 0, 0], 0)), quic, limit)
@@ -190,7 +192,7 @@ impl H3Transport {
                         None,
                         keep_alive,
                         None,
-                        128,
+                        QuicProfile::XhttpH3,
                     ));
                     QuicClientEndpoint::bind_with_limit(
                         SocketAddr::from(([0_u16; 8], 0)),
@@ -206,7 +208,13 @@ impl H3Transport {
             dialer,
             metrics,
         });
-        let pool = H3Pool::new(runtime, token.child_token(), pool_dialer, config);
+        let pool = H3Pool::new_with_budgets(
+            runtime,
+            token.child_token(),
+            pool_dialer,
+            config,
+            Some(budgets),
+        );
         Ok(Arc::new(Self {
             pool,
             endpoint,

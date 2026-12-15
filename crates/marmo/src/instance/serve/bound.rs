@@ -103,6 +103,7 @@ impl BoundInstance {
     pub fn handle(&self) -> InstanceHandle {
         InstanceHandle {
             token: self.supervisor.token(),
+            supervisor: Arc::clone(&self.supervisor),
             metrics: Arc::clone(&self.metrics),
             ready: self.ready.subscribe(),
         }
@@ -111,7 +112,9 @@ impl BoundInstance {
     /// Returns a point-in-time copy of the instance counters.
     #[must_use]
     pub fn metrics(&self) -> MetricsSnapshot {
-        self.metrics.snapshot()
+        let mut snapshot = self.metrics.snapshot();
+        self.supervisor.fill_budget_metrics(&mut snapshot);
+        snapshot
     }
 
     /// Accepts until the handle shuts down or a listener fails.
@@ -126,7 +129,10 @@ impl BoundInstance {
             router: self.router,
             metrics: self.metrics,
             process: self.process,
-            direct: Arc::new(crate::outbound::direct::DirectOutbound::new(dialer.clone())),
+            direct: Arc::new(crate::outbound::direct::DirectOutbound::new(
+                dialer.clone(),
+                supervisor.outbound_budget(),
+            )),
             dialer,
             outbounds: self.outbounds,
             limits,

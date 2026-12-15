@@ -6,6 +6,7 @@ use std::sync::Arc;
 use marmo_net::Endpoint;
 use marmo_transport::stream::{BoxFuture, Layer};
 use tokio::runtime::Handle;
+use tokio::sync::OwnedSemaphorePermit;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -13,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use crate::outbound::h2::H2Pool;
 #[cfg(feature = "http3")]
 use crate::outbound::h3::H3Transport;
-use crate::runtime::Dialer;
+use crate::runtime::{Dialer, OutboundBudget};
 use crate::session::{BoxDatagram, Connected};
 
 pub(crate) mod datagram;
@@ -81,4 +82,29 @@ pub(crate) trait Outbound: Send + Sync {
     ) -> Option<JoinHandle<()>> {
         None
     }
+}
+
+/// Acquires one instance outbound physical and logical-session permit.
+pub(crate) fn acquire_outbound_permits(
+    budgets: &OutboundBudget,
+) -> io::Result<(OwnedSemaphorePermit, OwnedSemaphorePermit)> {
+    let connection = budgets.try_connection().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "outbound connection limit reached",
+        )
+    })?;
+    let session = budgets.try_session().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::WouldBlock, "outbound session limit reached")
+    })?;
+    Ok((connection, session))
+}
+
+/// Wraps a non-pooled datagram association with its outbound permits.
+pub(crate) fn guard_outbound_datagram(
+    datagram: BoxDatagram, connection: OwnedSemaphorePermit, session: OwnedSemaphorePermit,
+) -> BoxDatagram {
+    Box::new(datagram::GuardedDatagram::new(
+        datagram, connection, session,
+    ))
 }

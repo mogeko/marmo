@@ -15,6 +15,7 @@ use super::traits::SessionConnection;
 pub(super) struct PooledStream<C: SessionConnection> {
     pub(super) inner: BoxStream,
     pub(super) _pool_permit: Option<OwnedSemaphorePermit>,
+    pub(super) _outbound_session: Option<OwnedSemaphorePermit>,
     pub(super) _lease: OperationLease<C>,
     pub(super) capacity: watch::Sender<u64>,
 }

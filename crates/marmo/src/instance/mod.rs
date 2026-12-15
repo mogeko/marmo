@@ -80,6 +80,7 @@ impl Instance {
     pub fn handle(&self) -> InstanceHandle {
         InstanceHandle {
             token: self.supervisor.token(),
+            supervisor: Arc::clone(&self.supervisor),
             metrics: Arc::clone(&self.metrics),
             ready: self.ready.subscribe(),
         }
@@ -88,7 +89,9 @@ impl Instance {
     /// Returns a point-in-time copy of the instance counters.
     #[must_use]
     pub fn metrics(&self) -> MetricsSnapshot {
-        self.metrics.snapshot()
+        let mut snapshot = self.metrics.snapshot();
+        self.supervisor.fill_budget_metrics(&mut snapshot);
+        snapshot
     }
 
     /// Binds and serves until [`InstanceHandle::shutdown`].
@@ -137,6 +140,7 @@ pub struct BoundInstance {
 #[derive(Clone)]
 pub struct InstanceHandle {
     token: CancellationToken,
+    supervisor: Arc<Supervisor>,
     metrics: Arc<Metrics>,
     ready: watch::Receiver<bool>,
 }
@@ -173,7 +177,9 @@ impl InstanceHandle {
     /// Returns a point-in-time copy of the instance counters.
     #[must_use]
     pub fn metrics(&self) -> MetricsSnapshot {
-        self.metrics.snapshot()
+        let mut snapshot = self.metrics.snapshot();
+        self.supervisor.fill_budget_metrics(&mut snapshot);
+        snapshot
     }
 }
 

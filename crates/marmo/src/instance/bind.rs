@@ -12,7 +12,7 @@ use crate::metrics::Metrics;
 use crate::outbound::Outbound;
 #[cfg(feature = "http3")]
 use crate::provider::masquerade::MasqueradeRuntime;
-use crate::runtime::Dialer;
+use crate::runtime::{Dialer, Supervisor};
 
 #[cfg(feature = "http3")]
 use super::BuildError;
@@ -25,6 +25,8 @@ use super::wiring::{InboundKind, InboundSpec, OutboundSpec};
 use super::{BindError, BoundInstance, Instance};
 #[cfg(feature = "http3")]
 use marmo_transport::quic::QuicCongestion;
+#[cfg(feature = "quic")]
+use marmo_transport::quic::QuicProfile;
 
 #[cfg(feature = "http3")]
 pub(super) fn masquerade_mode(
@@ -71,7 +73,7 @@ impl Instance {
             ready,
         } = self;
         let dialer = Dialer::new(dns);
-        let kinds = build_outbounds(outbounds, &metrics, &dialer)?;
+        let kinds = build_outbounds(outbounds, &metrics, &dialer, &supervisor)?;
         let mut bound = Vec::with_capacity(inbounds.len());
         for spec in inbounds {
             bound.push(bind_inbound(spec, limits, &metrics).await?);
@@ -92,7 +94,7 @@ impl Instance {
 }
 
 fn build_outbounds(
-    outbounds: Vec<OutboundSpec>, metrics: &Arc<Metrics>, dialer: &Dialer,
+    outbounds: Vec<OutboundSpec>, metrics: &Arc<Metrics>, dialer: &Dialer, supervisor: &Supervisor,
 ) -> Result<Vec<Arc<dyn Outbound>>, BindError> {
     let mut specs: Vec<Option<OutboundSpec>> = outbounds.into_iter().map(Some).collect();
     let mut kinds: Vec<Option<Arc<dyn Outbound>>> = (0..specs.len()).map(|_| None).collect();
@@ -106,7 +108,7 @@ fn build_outbounds(
         }
         let tag = spec.tag.to_string();
         let spec = slot.take().expect("checked above");
-        let outbound = spec.build_node(metrics, dialer)?;
+        let outbound = spec.build_node(metrics, dialer, supervisor)?;
         built.insert(tag, Arc::clone(&outbound));
         kinds[index] = Some(outbound);
     }
@@ -183,7 +185,10 @@ async fn bind_quic(
         #[cfg(feature = "quic")]
         InboundKind::Tuic {
             tls, congestion, ..
-        } => (tls, QuicSettings::server(*congestion, None, None, 64)),
+        } => (
+            tls,
+            QuicSettings::server(*congestion, None, None, QuicProfile::Tuic),
+        ),
         #[cfg(feature = "http3")]
         InboundKind::Hysteria2 {
             tls,
@@ -197,7 +202,7 @@ async fn bind_quic(
                 *congestion,
                 Some(Arc::clone(brutal_rate)),
                 obfs.as_ref().map(crate::config::Obfs::transport_options),
-                64,
+                QuicProfile::Hysteria2,
             ),
         ),
         #[cfg(feature = "http3")]
@@ -205,7 +210,7 @@ async fn bind_quic(
             h3: Some(_), tls, ..
         } => (
             tls,
-            QuicSettings::server(QuicCongestion::Cubic, None, None, 128),
+            QuicSettings::server(QuicCongestion::Cubic, None, None, QuicProfile::XhttpH3),
         ),
         #[cfg(feature = "http3")]
         InboundKind::Vmess {
@@ -214,7 +219,7 @@ async fn bind_quic(
             ..
         } => (
             tls,
-            QuicSettings::server(QuicCongestion::Cubic, None, None, 128),
+            QuicSettings::server(QuicCongestion::Cubic, None, None, QuicProfile::XhttpH3),
         ),
         _ => unreachable!("only QUIC inbounds reach bind_quic"),
     };

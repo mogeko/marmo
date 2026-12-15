@@ -7,6 +7,7 @@ use std::time::Duration;
 #[cfg(feature = "tls")]
 use marmo_proto::trojan::PasswordHash;
 use marmo_proto::vmess::{CmdKey, Security as VmessCipher};
+use marmo_transport::stream::ByteBudget;
 use tokio::runtime::Handle;
 
 use crate::config::{Config, Inbound, MasqueradeKind, Outbound as ConfigOutbound, VmessSecurity};
@@ -208,11 +209,16 @@ impl InstanceBuilder {
             .process_resolver
             .map(|resolver| Arc::new(ProcessRuntime::new(&self.config.inner.process, resolver)));
 
-        let inbounds = compile_inbounds(&self.config, &masquerade_providers)?;
+        let supervisor = Arc::new(Supervisor::new(
+            limits.max_connections,
+            limits.session_memory_bytes,
+            limits.max_outbound_connections,
+            limits.max_outbound_sessions,
+        ));
+        let session_memory = supervisor.session_memory();
+        let inbounds = compile_inbounds(&self.config, &masquerade_providers, &session_memory)?;
 
-        let outbounds = compile_outbounds(&self.config, limits.shutdown_grace)?;
-
-        let supervisor = Arc::new(Supervisor::new(limits.max_connections));
+        let outbounds = compile_outbounds(&self.config, limits.shutdown_grace, &session_memory)?;
         let metrics = Arc::new(Metrics::new(self.metrics));
         #[cfg(feature = "dns")]
         let dns = DnsRuntime::build(
@@ -245,9 +251,10 @@ impl InstanceBuilder {
 
 fn compile_inbounds(
     config: &Config, providers: &HashMap<Arc<str>, Arc<MasqueradeRuntime>>,
+    session_memory: &ByteBudget,
 ) -> Result<Vec<InboundSpec>, BuildError> {
     #[cfg(not(feature = "http3"))]
-    let _ = providers;
+    let _ = (providers, session_memory);
     let mut inbounds = Vec::with_capacity(config.inner.inbounds.len());
     for inbound in &config.inner.inbounds {
         let tag = inbound.tag();
@@ -346,7 +353,7 @@ fn compile_inbounds(
                     allow(unused_mut)
                 )]
                 let mut tls = InboundTlsConfig::new(tls);
-                let server = server_transport(transport.as_ref(), &tls.alpn, tag)?;
+                let server = server_transport(transport.as_ref(), &tls.alpn, tag, session_memory)?;
                 #[cfg(not(any(feature = "ws", feature = "http2", feature = "http3")))]
                 let _ = &server;
                 if tls.alpn.is_empty() {
@@ -389,7 +396,7 @@ fn compile_inbounds(
                     .as_ref()
                     .map(|tls| tls.alpn.as_slice())
                     .unwrap_or_default();
-                let server = server_transport(transport.as_ref(), alpn, tag)?;
+                let server = server_transport(transport.as_ref(), alpn, tag, session_memory)?;
                 #[cfg(not(any(feature = "ws", feature = "http2", feature = "http3")))]
                 let _ = &server;
                 if let Some(tls) = tls.as_mut()
@@ -477,8 +484,9 @@ fn capability_outbound(tag: &str, capability: &str, feature: &str) -> BuildError
 }
 
 fn compile_outbounds(
-    config: &Config, shutdown_grace: Duration,
+    config: &Config, shutdown_grace: Duration, session_memory: &ByteBudget,
 ) -> Result<Vec<OutboundSpec>, BuildError> {
+    let _ = session_memory;
     #[cfg(not(any(feature = "http2", feature = "http3", feature = "quic")))]
     let _ = shutdown_grace;
     let mut outbounds = Vec::with_capacity(config.inner.outbounds.len());

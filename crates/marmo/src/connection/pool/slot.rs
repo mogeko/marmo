@@ -42,6 +42,7 @@ pub(super) struct Slot<C> {
     pub(super) max_requests: Option<u32>,
     pub(super) migration: bool,
     pub(super) _connection_permit: OwnedSemaphorePermit,
+    pub(super) _outbound_connection_permit: Option<OwnedSemaphorePermit>,
 }
 
 impl<C> Slot<C> {

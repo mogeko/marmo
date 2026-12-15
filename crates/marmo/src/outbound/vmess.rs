@@ -13,7 +13,7 @@ use marmo_proto::vmess::{
 use marmo_transport::h2::H2ClientOptions;
 #[cfg(feature = "http3")]
 use marmo_transport::h3::H3ClientOptions;
-use marmo_transport::stream::{BoxFuture, BoxStream, Layer};
+use marmo_transport::stream::{BoxFuture, BoxStream, ByteBudget, Layer};
 use tokio::io::{AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
@@ -37,7 +37,8 @@ use crate::outbound::DialRequest;
 use crate::outbound::h2::{H2Connection, H2Dialer, H2Pool};
 #[cfg(feature = "http3")]
 use crate::outbound::h3::{H3Transport, H3TransportConfig};
-use crate::runtime::Dialer;
+use crate::outbound::{acquire_outbound_permits, guard_outbound_datagram};
+use crate::runtime::{Dialer, OutboundBudget};
 use crate::session::Connected;
 use crate::wire::vmess::{ChunkReader, ChunkStream, ChunkWriter, now_unix, random};
 
@@ -68,6 +69,8 @@ pub(crate) struct VmessOutbound {
     pub(crate) h2_pool: OnceLock<Arc<H2Pool>>,
     pub(crate) pool: OnceLock<Arc<MuxCoolPool>>,
     pub(crate) dialer: Dialer,
+    pub(crate) budgets: OutboundBudget,
+    pub(crate) memory: ByteBudget,
 }
 
 impl crate::outbound::Outbound for VmessOutbound {
@@ -83,6 +86,11 @@ impl crate::outbound::Outbound for VmessOutbound {
                 let stream = pool.open_stream(Some(target)).await?;
                 return Ok(Connected::with_bound(stream, None));
             }
+            let permits = if self.uses_pool() {
+                None
+            } else {
+                Some(acquire_outbound_permits(&self.budgets)?)
+            };
             let (mut stream, bound) = self.open_base().await?;
             let request = write_request(
                 &mut stream,
@@ -95,7 +103,11 @@ impl crate::outbound::Outbound for VmessOutbound {
             let padding =
                 random::<64>().map_err(|_| io::Error::other("random source unavailable"))?;
             let client = ChunkStream::client(stream, request, padding, &[]);
-            Ok(Connected::with_bound(Box::new(client), bound))
+            let connected = Connected::with_bound(Box::new(client), bound);
+            Ok(match permits {
+                Some((connection, session)) => connected.with_outbound_permits(connection, session),
+                None => connected,
+            })
         })
     }
 
@@ -118,6 +130,11 @@ impl crate::outbound::Outbound for VmessOutbound {
                 };
                 return Ok(Some(datagram));
             }
+            let permits = if self.uses_pool() {
+                None
+            } else {
+                Some(acquire_outbound_permits(&self.budgets)?)
+            };
             let (mut stream, _bound) = self.open_base().await?;
             let request = write_request(
                 &mut stream,
@@ -144,11 +161,17 @@ impl crate::outbound::Outbound for VmessOutbound {
                 padding,
             );
             let (reader, writer) = tokio::io::split(stream);
-            Ok(Some(Box::new(VmessUdpClient {
+            let datagram = Box::new(VmessUdpClient {
                 reader: ChunkReader::with_response(reader, decoder, &[], request),
                 writer: ChunkWriter::new(writer, encoder),
                 target: target.clone(),
-            }) as crate::session::BoxDatagram))
+            }) as crate::session::BoxDatagram;
+            Ok(Some(match permits {
+                Some((connection, session)) => {
+                    guard_outbound_datagram(datagram, connection, session)
+                }
+                None => datagram,
+            }))
         })
     }
 
@@ -170,6 +193,7 @@ impl crate::outbound::Outbound for VmessOutbound {
                         pool: self.h3_pool_config,
                         keep_alive: self.h3_keep_alive,
                         metrics: Arc::clone(&self.metrics),
+                        budgets: self.budgets.clone(),
                     },
                 )
             {
@@ -191,7 +215,13 @@ impl crate::outbound::Outbound for VmessOutbound {
                 dialer: self.dialer.clone(),
                 metrics: Arc::clone(&self.metrics),
             });
-            let pool = H2Pool::new(runtime.clone(), token.clone(), dialer, self.h2_pool_config);
+            let pool = H2Pool::new_with_budgets(
+                runtime.clone(),
+                token.clone(),
+                dialer,
+                self.h2_pool_config,
+                Some(self.budgets.clone()),
+            );
             tasks.push(pool.supervisor());
             let _ = self.h2_pool.set(pool);
         }
@@ -207,8 +237,18 @@ impl crate::outbound::Outbound for VmessOutbound {
                 h2_pool: self.h2_pool.get().cloned(),
                 dialer: self.dialer.clone(),
             });
-            let dialer = Arc::new(MuxCoolSessionDialer::new(dialer, token.clone()));
-            let pool = MuxCoolPool::new(runtime.clone(), token.clone(), dialer, mux_pool_config());
+            let dialer = Arc::new(MuxCoolSessionDialer::new(
+                dialer,
+                token.clone(),
+                self.memory.clone(),
+            ));
+            let pool = MuxCoolPool::new_with_budgets(
+                runtime.clone(),
+                token.clone(),
+                dialer,
+                mux_pool_config(),
+                Some(self.budgets.clone()),
+            );
             tasks.push(pool.supervisor());
             let _ = self.pool.set(pool);
         }
@@ -217,6 +257,18 @@ impl crate::outbound::Outbound for VmessOutbound {
 }
 
 impl VmessOutbound {
+    fn uses_pool(&self) -> bool {
+        #[cfg(feature = "http2")]
+        if self.h2.is_some() {
+            return true;
+        }
+        #[cfg(feature = "http3")]
+        if self.h3.is_some() {
+            return true;
+        }
+        false
+    }
+
     #[cfg(feature = "http2")]
     fn h2_pool(&self) -> io::Result<Option<&Arc<H2Pool>>> {
         if self.h2.is_none() {

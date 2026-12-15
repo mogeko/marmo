@@ -10,10 +10,11 @@ use marmo_net::{Endpoint, Network};
 use marmo_proto::id::Uuid;
 use marmo_proto::tuic::{
     ADDRESS_DOMAIN, ADDRESS_IPV4, ADDRESS_IPV6, ADDRESS_NONE, Command, PacketHeader,
-    decode_authenticate, decode_command, decode_connect, decode_packet, encode_packet,
-    token_matches,
+    decode_authenticate, decode_command, decode_connect, decode_packet, encode_dissociate,
+    encode_packet, token_matches,
 };
 use marmo_transport::quic::{QuicConnection, QuicRecvStream, QuicStream};
+use marmo_transport::stream::{BufferLease, ByteBudget};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use tokio::task::JoinSet;
@@ -335,8 +336,14 @@ async fn read_packet_stream(
 }
 
 struct Association {
-    sender: mpsc::Sender<(Endpoint, Vec<u8>)>,
+    sender: mpsc::Sender<QueuedPacket>,
     _permit: OwnedSemaphorePermit,
+}
+
+struct QueuedPacket {
+    target: Endpoint,
+    payload: Vec<u8>,
+    _lease: BufferLease,
 }
 
 #[derive(Default)]
@@ -370,7 +377,8 @@ impl ConnectionState {
         header: PacketHeader, payload: Vec<u8>,
     ) {
         let association = header.assoc_id;
-        let Some((target, payload)) = self.reassemble(header, &payload) else {
+        let budget = env.context.supervisor.session_memory();
+        let Some((target, payload)) = self.reassemble(header, &payload, &budget) else {
             return;
         };
         let sender = {
@@ -383,7 +391,13 @@ impl ConnectionState {
                 .map(|entry| entry.sender.clone())
         };
         if let Some(sender) = sender {
-            let _ = sender.try_send((target, payload));
+            if let Some(lease) = budget.try_reserve(payload.capacity()) {
+                let _ = sender.try_send(QueuedPacket {
+                    target,
+                    payload,
+                    _lease: lease,
+                });
+            }
             return;
         }
 
@@ -440,14 +454,41 @@ impl ConnectionState {
         let connection = connection.clone();
         let token = env.token.child_token();
         let sender_state = Arc::clone(self);
+        let idle = env
+            .context
+            .limits
+            .idle_timeout
+            .unwrap_or(Duration::from_secs(300));
         drop(tokio::spawn(async move {
-            serve_association(connection, association, mode, datagram, receiver, token).await;
+            serve_association(
+                connection,
+                association,
+                mode,
+                datagram,
+                receiver,
+                token,
+                idle,
+            )
+            .await;
             sender_state.remove(association);
         }));
-        let _ = sender.try_send((target, payload));
+        if let Some(lease) = env
+            .context
+            .supervisor
+            .session_memory()
+            .try_reserve(payload.capacity())
+        {
+            let _ = sender.try_send(QueuedPacket {
+                target,
+                payload,
+                _lease: lease,
+            });
+        }
     }
 
-    fn reassemble(&self, header: PacketHeader, payload: &[u8]) -> Option<(Endpoint, Vec<u8>)> {
+    fn reassemble(
+        &self, header: PacketHeader, payload: &[u8], budget: &ByteBudget,
+    ) -> Option<(Endpoint, Vec<u8>)> {
         let key = (header.assoc_id, header.packet_id);
         let mut reassemblies = self
             .reassemblies
@@ -457,13 +498,24 @@ impl ConnectionState {
         if header.frag_total == 1 {
             return Some((header.address?, payload.to_vec()));
         }
-        let entry = reassemblies.entry(key).or_insert_with(|| Reassembly {
-            address: header.address.clone(),
-            total: header.frag_total,
-            parts: vec![None; usize::from(header.frag_total)],
-            bytes: 0,
-            created: Instant::now(),
-        });
+        if !reassemblies.contains_key(&key) {
+            if reassemblies.len() >= MAX_INCOMPLETE {
+                return None;
+            }
+            let lease = budget.try_reserve(0)?;
+            reassemblies.insert(
+                key,
+                Reassembly {
+                    address: header.address.clone(),
+                    total: header.frag_total,
+                    parts: vec![None; usize::from(header.frag_total)],
+                    bytes: 0,
+                    created: Instant::now(),
+                    lease,
+                },
+            );
+        }
+        let entry = reassemblies.get_mut(&key)?;
         if entry.total != header.frag_total || header.frag_id >= entry.total {
             return None;
         }
@@ -471,20 +523,21 @@ impl ConnectionState {
         if entry.parts[index].is_some() {
             return None;
         }
-        entry.bytes += payload.len();
-        if entry.bytes > MAX_UDP_PAYLOAD {
+        entry.bytes = entry.bytes.checked_add(payload.len())?;
+        if entry.bytes > MAX_UDP_PAYLOAD || !entry.lease.try_grow(payload.len()) {
             reassemblies.remove(&key);
             return None;
         }
         entry.parts[index] = Some(payload.to_vec());
         if entry.parts.iter().any(Option::is_none) {
-            if reassemblies.len() > MAX_INCOMPLETE {
-                reassemblies.remove(&key);
-            }
             return None;
         }
-        let entry = reassemblies.remove(&key)?;
+        let mut entry = reassemblies.remove(&key)?;
         let address = entry.address?;
+        if !entry.lease.try_grow(entry.bytes) {
+            return None;
+        }
+        let _lease = entry.lease;
         let mut complete = Vec::with_capacity(entry.bytes);
         for part in entry.parts {
             complete.extend_from_slice(part.as_deref().unwrap_or_default());
@@ -502,22 +555,31 @@ impl ConnectionState {
 
 async fn serve_association(
     connection: QuicConnection, association: u16, mode: UdpRelayMode, mut datagram: BoxDatagram,
-    mut receiver: mpsc::Receiver<(Endpoint, Vec<u8>)>, token: CancellationToken,
+    mut receiver: mpsc::Receiver<QueuedPacket>, token: CancellationToken, idle: Duration,
 ) {
     let mut buffer = vec![0_u8; MAX_UDP_PAYLOAD];
     let mut packet_id = 0_u16;
+    let mut last = Instant::now();
+    let mut idle_expired = false;
     loop {
+        let remaining = idle.saturating_sub(last.elapsed());
         tokio::select! {
             _ = token.cancelled() => break,
+            _ = tokio::time::sleep(remaining) => {
+                idle_expired = true;
+                break;
+            }
             request = receiver.recv() => {
-                let Some((target, payload)) = request else { break };
-                if datagram.send_to(&target, &payload).await.is_err() {
+                let Some(packet) = request else { break };
+                if datagram.send_to(&packet.target, &packet.payload).await.is_err() {
                     break;
                 }
+                last = Instant::now();
             }
             received = datagram.recv_from(&mut buffer) => {
                 match received {
                     Ok((length, source)) => {
+                        last = Instant::now();
                         packet_id = packet_id.wrapping_add(1);
                         if send_reply(
                             &connection,
@@ -538,6 +600,10 @@ async fn serve_association(
                 }
             }
         }
+    }
+    if idle_expired && let Ok(mut stream) = connection.open_uni().await {
+        let _ = stream.write_all(&encode_dissociate(association)).await;
+        let _ = stream.shutdown().await;
     }
 }
 
@@ -606,6 +672,7 @@ struct Reassembly {
     parts: Vec<Option<Vec<u8>>>,
     bytes: usize,
     created: Instant,
+    lease: BufferLease,
 }
 
 struct TuicStreamGuard(Arc<crate::metrics::Metrics>);
