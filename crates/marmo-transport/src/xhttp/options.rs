@@ -20,13 +20,15 @@ pub const MAX_PATH: usize = 255;
 /// Largest session identifier accepted.
 pub const MAX_SESSION_ID: usize = 64;
 /// Maximum unfinished sessions in one table.
-pub const MAX_SESSIONS: usize = 128;
+pub const MAX_SESSIONS: usize = 1024;
 /// Maximum body of one packet-up POST.
 pub const MAX_POST_BYTES: usize = 1_000_000;
 /// Maximum buffered packet-up POSTs.
 pub const MAX_BUFFERED_POSTS: usize = 30;
 /// Maximum buffered packet-up bytes per session.
-pub const MAX_BUFFERED_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_BUFFERED_BYTES: usize = 32 * 1024 * 1024;
+/// Default standalone per-instance memory budget for tests and direct users.
+pub(crate) const DEFAULT_MEMORY_BYTES: usize = 64 * 1024 * 1024;
 /// Lifetime of an unpaired session.
 pub const SESSION_TTL: Duration = Duration::from_secs(30);
 /// Buffer for one packet-up direction.

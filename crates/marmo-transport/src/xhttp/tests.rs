@@ -6,7 +6,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::request::{is_content_type, validate_request_padding};
 use super::*;
-use crate::stream::BoxStream;
+use crate::stream::{BoxStream, ByteBudget};
 
 #[test]
 fn normalizes_paths_and_keeps_the_query() {
@@ -461,4 +461,34 @@ fn response_headers_match_the_reference_shape() {
         "no-store"
     );
     assert_eq!(headers.get("x-padding").expect("padding"), "XXX");
+}
+
+#[tokio::test]
+async fn packet_table_charges_the_byte_budget() {
+    let options = XhttpOptions::with_mode("/xhttp", XhttpMode::PacketUp).expect("options");
+    assert_eq!(options.packet_parts("/xhttp/s/0"), Some(("s", 0)));
+    let budget = ByteBudget::new(16);
+    let table = XhttpPacketTable::with_budget(budget.clone());
+    assert!(table.insert_upload("session", 1, vec![1; 8]).is_ok());
+    assert_eq!(budget.available(), 8);
+    assert!(matches!(
+        table.insert_upload("session", 2, vec![2; 16]),
+        Err(XhttpError::SessionTableFull)
+    ));
+    assert_eq!(budget.available(), 8);
+    let (download, _peer) = tokio::io::duplex(64);
+    let stream = table
+        .insert_download("session", Box::new(download))
+        .expect("insert");
+    drop(stream);
+    assert!(table.sessions.lock().expect("sessions").is_empty());
+    assert_eq!(budget.available(), 16);
+}
+
+#[tokio::test]
+async fn xhttp_limits_match_the_reference_envelope() {
+    assert_eq!(MAX_SESSIONS, 1024);
+    assert_eq!(MAX_BUFFERED_POSTS, 30);
+    assert_eq!(MAX_POST_BYTES, 1_000_000);
+    assert_eq!(MAX_BUFFERED_BYTES, 32 * 1024 * 1024);
 }

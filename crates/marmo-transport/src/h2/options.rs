@@ -22,7 +22,7 @@ use crate::xhttp::{XhttpAutoTable, XhttpMode, XhttpOptions, XhttpPacketTable, Xh
 
 pub(super) const MAX_FRAME: u32 = 16 * 1024;
 /// Default concurrent streams advertised by the H2 server.
-pub const DEFAULT_MAX_STREAMS: u32 = 16;
+pub const DEFAULT_MAX_STREAMS: u32 = 256;
 /// Largest header list accepted.
 pub(super) const MAX_HEADER_LIST: u32 = 8 * 1024;
 /// How long a read-idle PING waits for its PONG, matching Go's default.

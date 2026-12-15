@@ -17,7 +17,7 @@ use super::error::H3Error;
 use super::options::{H3_STREAMS, H3ServerOptions};
 use super::stream::{reject_h3, server_stream};
 use crate::lifecycle::{ActivityGuard, Lifecycle};
-use crate::stream::{BoxFuture, BoxStream, ConnectionLifecycle};
+use crate::stream::{BoxFuture, BoxStream, BufferLease, ByteBudget, ConnectionLifecycle};
 
 use crate::quic::QuicConnection;
 use crate::xhttp::{
@@ -354,14 +354,17 @@ impl DriveConfig {
                 let Some(_lease) = self.lease() else {
                     return true;
                 };
-                let data = match read_post(&mut stream).await {
+                let budget = self.autos.memory_budget();
+                let (data, lease) = match read_post(&mut stream, &budget).await {
                     Ok(data) => data,
                     Err(()) => {
                         let _ = stream.finish().await;
                         return self.send(Err(H3Error::Protocol)).await;
                     }
                 };
-                let result = self.autos.insert_packet(&session, sequence, data);
+                let result = self
+                    .autos
+                    .insert_packet_reserved(&session, sequence, data, lease);
                 let _ = stream.finish().await;
                 self.send_insert(result).await
             }
@@ -383,8 +386,11 @@ impl DriveConfig {
                 let Some(_lease) = self.lease() else {
                     return true;
                 };
-                let result = match read_post(&mut stream).await {
-                    Ok(data) => self.packets.insert_upload(&session, sequence, data),
+                let budget = self.packets.memory_budget();
+                let result = match read_post(&mut stream, &budget).await {
+                    Ok((data, lease)) => self
+                        .packets
+                        .insert_upload_reserved(&session, sequence, data, lease),
                     Err(()) => Err(xhttp::XhttpError::InvalidRequest),
                 };
                 let _ = stream.finish().await;
@@ -408,8 +414,11 @@ impl DriveConfig {
     }
 }
 
-async fn read_post(stream: &mut RequestStream) -> Result<Vec<u8>, ()> {
+async fn read_post(
+    stream: &mut RequestStream, budget: &ByteBudget,
+) -> Result<(Vec<u8>, BufferLease), ()> {
     let mut data = Vec::new();
+    let mut lease = budget.try_reserve(0).ok_or(())?;
     loop {
         match stream.recv_data().await {
             Ok(Some(mut chunk)) => {
@@ -417,9 +426,12 @@ async fn read_post(stream: &mut RequestStream) -> Result<Vec<u8>, ()> {
                 if data.len() + bytes.len() > xhttp::MAX_POST_BYTES {
                     return Err(());
                 }
+                if !lease.try_grow(bytes.len()) {
+                    return Err(());
+                }
                 data.extend_from_slice(&bytes);
             }
-            Ok(None) => return Ok(data),
+            Ok(None) => return Ok((data, lease)),
             Err(_) => return Err(()),
         }
     }

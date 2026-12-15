@@ -5,7 +5,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::oneshot;
 
 use super::*;
-use crate::quic::{QuicClientEndpoint, QuicClientOptions, QuicServerEndpoint, QuicServerOptions};
+use crate::quic::{
+    QuicClientEndpoint, QuicClientOptions, QuicProfile, QuicServerEndpoint, QuicServerOptions,
+};
 use crate::xhttp::{XhttpAutoTable, XhttpMode, XhttpOptions, XhttpPacketTable, XhttpSessionTable};
 
 const CERT: &str = include_str!("../../tests/fixtures/tls/server.pem");
@@ -28,7 +30,7 @@ async fn xhttp_stream_one_echoes() {
             congestion: None,
             brutal_rate: None,
             obfs: None,
-            max_streams: 64,
+            profile: QuicProfile::XhttpH3,
         },
     )
     .expect("server");
@@ -70,7 +72,7 @@ async fn xhttp_stream_one_echoes() {
             congestion: None,
             brutal_rate: None,
             obfs: None,
-            max_streams: 64,
+            profile: QuicProfile::XhttpH3,
             keep_alive: None,
         },
     )
@@ -111,7 +113,7 @@ async fn xhttp_stream_up_echoes() {
             congestion: None,
             brutal_rate: None,
             obfs: None,
-            max_streams: 64,
+            profile: QuicProfile::XhttpH3,
         },
     )
     .expect("server");
@@ -153,7 +155,7 @@ async fn xhttp_stream_up_echoes() {
             congestion: None,
             brutal_rate: None,
             obfs: None,
-            max_streams: 64,
+            profile: QuicProfile::XhttpH3,
             keep_alive: None,
         },
     )
@@ -193,7 +195,7 @@ async fn xhttp_packet_up_echoes() {
             congestion: None,
             brutal_rate: None,
             obfs: None,
-            max_streams: 64,
+            profile: QuicProfile::XhttpH3,
         },
     )
     .expect("server");
@@ -233,7 +235,7 @@ async fn xhttp_packet_up_echoes() {
             congestion: None,
             brutal_rate: None,
             obfs: None,
-            max_streams: 64,
+            profile: QuicProfile::XhttpH3,
             keep_alive: None,
         },
     )
@@ -271,7 +273,7 @@ async fn auto_round_trip(client_mode: XhttpMode) {
             congestion: None,
             brutal_rate: None,
             obfs: None,
-            max_streams: 64,
+            profile: QuicProfile::XhttpH3,
         },
     )
     .expect("server");
@@ -317,7 +319,7 @@ async fn auto_round_trip(client_mode: XhttpMode) {
             congestion: None,
             brutal_rate: None,
             obfs: None,
-            max_streams: 64,
+            profile: QuicProfile::XhttpH3,
             keep_alive: None,
         },
     )
@@ -378,7 +380,7 @@ async fn xhttp_stream_one_preserves_half_close() {
             congestion: None,
             brutal_rate: None,
             obfs: None,
-            max_streams: 64,
+            profile: QuicProfile::XhttpH3,
         },
     )
     .expect("server");
@@ -419,7 +421,7 @@ async fn xhttp_stream_one_preserves_half_close() {
             congestion: None,
             brutal_rate: None,
             obfs: None,
-            max_streams: 64,
+            profile: QuicProfile::XhttpH3,
             keep_alive: None,
         },
     )
@@ -462,7 +464,7 @@ async fn hand_quic_connection_to_proxy() -> Result<(), String> {
             congestion: None,
             brutal_rate: None,
             obfs: None,
-            max_streams: 64,
+            profile: QuicProfile::XhttpH3,
         },
     )
     .map_err(|error| error.to_string())?;
@@ -512,7 +514,7 @@ async fn hand_quic_connection_to_proxy() -> Result<(), String> {
             congestion: None,
             brutal_rate: None,
             obfs: None,
-            max_streams: 64,
+            profile: QuicProfile::XhttpH3,
             keep_alive: None,
         },
     )
@@ -584,7 +586,7 @@ async fn stopped_request_upload_does_not_fail_the_request() {
             congestion: None,
             brutal_rate: None,
             obfs: None,
-            max_streams: 64,
+            profile: QuicProfile::XhttpH3,
         },
     )
     .expect("server");
@@ -616,7 +618,7 @@ async fn stopped_request_upload_does_not_fail_the_request() {
             congestion: None,
             brutal_rate: None,
             obfs: None,
-            max_streams: 64,
+            profile: QuicProfile::XhttpH3,
             keep_alive: None,
         },
     )

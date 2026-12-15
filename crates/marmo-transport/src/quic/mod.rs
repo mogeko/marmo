@@ -27,26 +27,86 @@ pub use error::QuicError;
 pub use obfs::ObfsOptions;
 pub use stream::{QuicRecvStream, QuicSendStream, QuicStream};
 
-/// Maximum bidirectional and unidirectional streams advertised per connection.
-const MAX_QUIC_STREAMS: u32 = 64;
 /// Maximum QUIC connections owned by one client endpoint.
 const MAX_QUIC_CONNECTIONS: usize = 4;
 /// Hard upper bound for an explicit client connection limit.
 pub(crate) const MAX_QUIC_CONNECTIONS_LIMIT: usize = 64;
 /// Maximum handshake attempts queued by a server endpoint.
 const MAX_QUIC_INCOMING: usize = 64;
-/// Default connection idle timeout.
-const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Default handshake deadline.
 const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-/// Per-stream receive window.
-const STREAM_RECEIVE_WINDOW: u32 = 256 * 1024;
-/// Connection-level receive window.
-const CONNECTION_RECEIVE_WINDOW: u32 = 1024 * 1024;
-/// Connection-level send window.
-const SEND_WINDOW: u64 = 1024 * 1024;
-/// Datagram send and receive buffer per connection.
-const DATAGRAM_BUFFER: usize = 256 * 1024;
+
+/// Per-protocol QUIC flow-control, stream, datagram, and idle profile.
+///
+/// Values are chosen to match or exceed the reference implementations
+/// (ADR-0059): XHTTP H3 follows Xray defaults, while TUIC and Hysteria2 use
+/// MiB-scale windows and the reference 1024-stream/30-second idle envelope.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum QuicProfile {
+    /// XHTTP over HTTP/3: 128 streams, 2/4/4 MiB windows, 300 s idle.
+    XhttpH3,
+    /// TUIC v5: 1024 streams, 8/20/20 MiB windows, 30 s idle.
+    #[default]
+    Tuic,
+    /// Hysteria2: 1024 streams, 8/20/20 MiB windows, 30 s idle.
+    Hysteria2,
+}
+
+impl QuicProfile {
+    /// Maximum bidirectional and unidirectional streams per connection.
+    #[must_use]
+    pub const fn max_streams(self) -> u32 {
+        match self {
+            Self::XhttpH3 => 128,
+            Self::Tuic | Self::Hysteria2 => 1024,
+        }
+    }
+
+    /// Per-stream receive window in bytes.
+    #[must_use]
+    pub const fn stream_receive_window(self) -> u32 {
+        match self {
+            Self::XhttpH3 => 2 * 1024 * 1024,
+            Self::Tuic | Self::Hysteria2 => 8 * 1024 * 1024,
+        }
+    }
+
+    /// Connection-level receive window in bytes.
+    #[must_use]
+    pub const fn receive_window(self) -> u32 {
+        match self {
+            Self::XhttpH3 => 4 * 1024 * 1024,
+            Self::Tuic | Self::Hysteria2 => 20 * 1024 * 1024,
+        }
+    }
+
+    /// Connection-level send window in bytes.
+    #[must_use]
+    pub const fn send_window(self) -> u64 {
+        match self {
+            Self::XhttpH3 => 4 * 1024 * 1024,
+            Self::Tuic | Self::Hysteria2 => 20 * 1024 * 1024,
+        }
+    }
+
+    /// Datagram send and receive buffer per connection in bytes.
+    #[must_use]
+    pub const fn datagram_buffer(self) -> usize {
+        match self {
+            Self::XhttpH3 => 256 * 1024,
+            Self::Tuic | Self::Hysteria2 => 1024 * 1024,
+        }
+    }
+
+    /// Default connection idle timeout.
+    #[must_use]
+    pub const fn idle_timeout(self) -> Duration {
+        match self {
+            Self::XhttpH3 => Duration::from_secs(300),
+            Self::Tuic | Self::Hysteria2 => Duration::from_secs(30),
+        }
+    }
+}
 /// Bytes buffered per not-yet-accepted incoming handshake.
 const INCOMING_BUFFER: u64 = 64 * 1024;
 /// Bytes buffered for all not-yet-accepted incoming handshakes.
@@ -93,8 +153,8 @@ pub struct QuicClientOptions<'a> {
     pub brutal_rate: Option<Arc<AtomicU64>>,
     /// Optional Hysteria2 Salamander obfuscation.
     pub obfs: Option<ObfsOptions<'a>>,
-    /// Concurrent bidirectional streams advertised to the peer.
-    pub max_streams: u32,
+    /// Per-protocol QUIC bounds profile.
+    pub profile: QuicProfile,
 }
 
 impl QuicClientOptions<'_> {
@@ -113,7 +173,7 @@ impl QuicClientOptions<'_> {
             congestion: None,
             brutal_rate: None,
             obfs: None,
-            max_streams: MAX_QUIC_STREAMS,
+            profile: QuicProfile::default(),
         }
     }
 }
@@ -138,7 +198,7 @@ impl std::fmt::Debug for QuicClientOptions<'_> {
             .field("congestion", &self.congestion)
             .field("brutal_rate", &self.brutal_rate)
             .field("obfs", &self.obfs)
-            .field("max_streams", &self.max_streams)
+            .field("profile", &self.profile)
             .finish()
     }
 }
@@ -166,8 +226,8 @@ pub struct QuicServerOptions<'a> {
     pub brutal_rate: Option<Arc<AtomicU64>>,
     /// Optional Hysteria2 Salamander obfuscation.
     pub obfs: Option<ObfsOptions<'a>>,
-    /// Concurrent bidirectional streams advertised to the peer.
-    pub max_streams: u32,
+    /// Per-protocol QUIC bounds profile.
+    pub profile: QuicProfile,
 }
 
 impl QuicServerOptions<'_> {
@@ -188,7 +248,7 @@ impl QuicServerOptions<'_> {
             congestion: None,
             brutal_rate: None,
             obfs: None,
-            max_streams: MAX_QUIC_STREAMS,
+            profile: QuicProfile::default(),
         }
     }
 }
@@ -206,7 +266,7 @@ impl std::fmt::Debug for QuicServerOptions<'_> {
             .field("congestion", &self.congestion)
             .field("brutal_rate", &self.brutal_rate)
             .field("obfs", &self.obfs)
-            .field("max_streams", &self.max_streams)
+            .field("profile", &self.profile)
             .finish()
     }
 }
@@ -224,8 +284,7 @@ fn validate_alpn(alpn: &[String]) -> Result<(), QuicError> {
     Ok(())
 }
 
-fn idle_timeout(value: Option<Duration>) -> Result<IdleTimeout, QuicError> {
-    let value = value.unwrap_or(DEFAULT_IDLE_TIMEOUT);
+fn idle_timeout(value: Duration) -> Result<IdleTimeout, QuicError> {
     if value.is_zero() {
         return Err(QuicError::Config(
             "idle timeout must be greater than zero".into(),
@@ -237,18 +296,22 @@ fn idle_timeout(value: Option<Duration>) -> Result<IdleTimeout, QuicError> {
 
 fn transport_config(
     value: Option<Duration>, keep_alive: Option<Duration>, congestion: Option<QuicCongestion>,
-    brutal_rate: Option<Arc<AtomicU64>>, max_streams: u32,
+    brutal_rate: Option<Arc<AtomicU64>>, profile: QuicProfile,
 ) -> Result<Arc<TransportConfig>, QuicError> {
+    let streams = profile.max_streams();
+    let datagram_buffer = profile.datagram_buffer();
     let mut config = TransportConfig::default();
     config
-        .max_idle_timeout(Some(idle_timeout(value)?))
-        .max_concurrent_bidi_streams(VarInt::from_u32(max_streams))
-        .max_concurrent_uni_streams(VarInt::from_u32(max_streams))
-        .stream_receive_window(VarInt::from_u32(STREAM_RECEIVE_WINDOW))
-        .receive_window(VarInt::from_u32(CONNECTION_RECEIVE_WINDOW))
-        .send_window(SEND_WINDOW)
-        .datagram_receive_buffer_size(Some(DATAGRAM_BUFFER))
-        .datagram_send_buffer_size(DATAGRAM_BUFFER)
+        .max_idle_timeout(Some(idle_timeout(
+            value.unwrap_or_else(|| profile.idle_timeout()),
+        )?))
+        .max_concurrent_bidi_streams(VarInt::from_u32(streams))
+        .max_concurrent_uni_streams(VarInt::from_u32(streams))
+        .stream_receive_window(VarInt::from_u32(profile.stream_receive_window()))
+        .receive_window(VarInt::from_u32(profile.receive_window()))
+        .send_window(profile.send_window())
+        .datagram_receive_buffer_size(Some(datagram_buffer))
+        .datagram_send_buffer_size(datagram_buffer)
         .keep_alive_interval(keep_alive);
     let factory: Arc<dyn quinn::congestion::ControllerFactory + Send + Sync> =
         match congestion.unwrap_or_default() {

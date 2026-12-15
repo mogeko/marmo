@@ -11,6 +11,8 @@ use crate::tls::TlsError;
 #[cfg(feature = "ws")]
 use crate::ws::WsError;
 
+pub use crate::budget::{BufferLease, ByteBudget};
+
 /// Duplex, ordered bytes with half-close support.
 ///
 /// This is a bound, not a bespoke vtable: any `AsyncRead + AsyncWrite` is a

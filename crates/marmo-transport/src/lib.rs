@@ -5,6 +5,7 @@
 //! upstream crates; this crate owns the relay and the adapter boundaries.
 #![deny(unsafe_code)]
 
+mod budget;
 #[cfg(feature = "http2")]
 pub mod grpc;
 #[cfg(feature = "http2")]
