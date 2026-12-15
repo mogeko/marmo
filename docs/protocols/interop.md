@@ -463,7 +463,9 @@ The shared codec is documented in [`vless.md`](vless.md) and
 - TUN is out of scope for this record. XHTTP `auto`, XMUX, and packet-up POST
   migration are covered above. Xray 26.11.9's H3 client closes migration
   connections, so the H3 client -> marmo inbound migration case is a reference
-  limitation; marmo's H3 outbound and loopback server paths pass.
+  limitation; marmo's H3 outbound and loopback server paths pass. The harness
+  is not retried; marmo-side connection retirement and graceful close are
+  covered by ADR-0058.
 - gRPC reference interop covers gun and multi mode for VLESS and VMess.
 - SOCKS5 half-close through reference clients is not a reliable interop
   signal; reference-to-reference control also loses the reply after a client

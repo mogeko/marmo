@@ -9,7 +9,7 @@ use std::sync::Arc;
 use marmo_net::Endpoint;
 use marmo_transport::h3::{H3Error, H3Server, H3ServerOptions};
 use marmo_transport::quic::QuicConnection;
-use marmo_transport::stream::BoxFuture;
+use marmo_transport::stream::{BoxFuture, ConnectionLifecycle};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -100,8 +100,16 @@ pub(crate) async fn serve(
         );
     }
 
+    connection.retire();
     connection_token.cancel();
     while tasks.join_next().await.is_some() {}
+    connection.close();
+    if tokio::time::timeout(context.limits.shutdown_grace, connection.wait_closed())
+        .await
+        .is_err()
+    {
+        connection.abort();
+    }
 }
 
 /// Records a closed HTTP/3 stream even if its handler future is aborted.

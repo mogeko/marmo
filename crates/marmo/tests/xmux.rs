@@ -77,33 +77,17 @@ fn packet_outbound(server: SocketAddr, h3: bool, xmux: &str) -> String {
 
 async fn large_packet_transfer(proxy: SocketAddr, target: SocketAddr) {
     let payload: Vec<u8> = (0..2_000_000).map(|index| (index % 251) as u8).collect();
-    // Packet migration opens and retires several HTTP/3 connections under
-    // load. Under CI contention a retired connection can race the transfer and
-    // surface as an early EOF; retry with a fresh session.
-    let mut last_error = None;
-    for attempt in 0..3 {
-        let client = socks5_connect(proxy, target).await;
-        let (mut reader, mut writer) = client.into_split();
-        let write = writer.write_all(&payload);
-        let read = async {
-            let mut received = vec![0_u8; payload.len()];
-            reader.read_exact(&mut received).await.map(|_| received)
-        };
-        let (written, echoed) = tokio::join!(write, read);
-        match (written, echoed) {
-            (Ok(()), Ok(echoed)) => {
-                assert_eq!(echoed, payload);
-                return;
-            }
-            (written, echoed) if attempt < 2 => {
-                last_error = Some(format!("write {written:?}, read {echoed:?}"));
-            }
-            (written, echoed) => {
-                panic!("packet transfer failed: write {written:?}, read {echoed:?}");
-            }
-        }
-    }
-    panic!("packet transfer failed: {last_error:?}");
+    let client = socks5_connect(proxy, target).await;
+    let (mut reader, mut writer) = client.into_split();
+    let write = writer.write_all(&payload);
+    let read = async {
+        let mut received = vec![0_u8; payload.len()];
+        reader.read_exact(&mut received).await.map(|_| received)
+    };
+    let (written, echoed) = tokio::join!(write, read);
+    written.expect("write");
+    let echoed = echoed.expect("read");
+    assert_eq!(echoed, payload);
 }
 
 async fn concurrent_sessions(proxy: SocketAddr, target: SocketAddr, count: usize) {

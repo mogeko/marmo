@@ -12,9 +12,9 @@ use bytes::{Buf, Bytes};
 use http::{Response, StatusCode};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
 
 use super::options::{H3_BUFFER, H3_CHUNK};
+use crate::lifecycle::ActivityGuard;
 use crate::stream::BoxStream;
 
 /// Buffer for each direction of an H3 stream.
@@ -32,16 +32,20 @@ where
 
 pub(super) fn client_stream<S, R>(
     mut send: h3::client::RequestStream<S, Bytes>, mut recv: h3::client::RequestStream<R, Bytes>,
+    lease: ActivityGuard,
 ) -> BoxStream
 where
     S: h3::quic::SendStream<Bytes> + Send + 'static,
     R: h3::quic::RecvStream + Send + 'static,
 {
-    let (read, mut inbound) = tokio::io::duplex(H3_BUFFER);
-    let (mut outbound, write) = tokio::io::duplex(H3_BUFFER);
+    let (read, inbound) = tokio::io::duplex(H3_BUFFER);
+    let (outbound, write) = tokio::io::duplex(H3_BUFFER);
+    let (cancel_tx, cancel_rx) = oneshot::channel();
     let (send_done, send_finished) = oneshot::channel();
     let task = tokio::spawn(async move {
+        let _lease = lease;
         let send_loop = async {
+            let mut outbound = outbound;
             let mut buffer = vec![0_u8; H3_CHUNK];
             loop {
                 match outbound.read(&mut buffer).await {
@@ -64,6 +68,7 @@ where
             let _ = send_done.send(());
         };
         let recv_loop = async {
+            let mut inbound = inbound;
             loop {
                 match recv.recv_data().await {
                     Ok(Some(mut data)) => {
@@ -78,28 +83,38 @@ where
             }
             let _ = inbound.shutdown().await;
         };
-        tokio::join!(send_loop, recv_loop);
+        tokio::select! {
+            () = async {
+                tokio::join!(send_loop, recv_loop);
+            } => {}
+            _ = cancel_rx => {}
+        }
     });
+    drop(task);
     Box::new(H3Stream {
         read,
         write,
-        task,
+        cancel: Some(cancel_tx),
         send_finished: Some(send_finished),
     })
 }
 
 pub(super) fn server_stream<S, R>(
     mut send: h3::server::RequestStream<S, Bytes>, mut recv: h3::server::RequestStream<R, Bytes>,
+    lease: ActivityGuard,
 ) -> BoxStream
 where
     S: h3::quic::SendStream<Bytes> + Send + 'static,
     R: h3::quic::RecvStream + Send + 'static,
 {
-    let (read, mut inbound) = tokio::io::duplex(H3_BUFFER);
-    let (mut outbound, write) = tokio::io::duplex(H3_BUFFER);
+    let (read, inbound) = tokio::io::duplex(H3_BUFFER);
+    let (outbound, write) = tokio::io::duplex(H3_BUFFER);
+    let (cancel_tx, cancel_rx) = oneshot::channel();
     let (send_done, send_finished) = oneshot::channel();
     let task = tokio::spawn(async move {
+        let _lease = lease;
         let send_loop = async {
+            let mut outbound = outbound;
             let mut buffer = vec![0_u8; H3_CHUNK];
             loop {
                 match outbound.read(&mut buffer).await {
@@ -122,6 +137,7 @@ where
             let _ = send_done.send(());
         };
         let recv_loop = async {
+            let mut inbound = inbound;
             loop {
                 match recv.recv_data().await {
                     Ok(Some(mut data)) => {
@@ -136,12 +152,18 @@ where
             }
             let _ = inbound.shutdown().await;
         };
-        tokio::join!(send_loop, recv_loop);
+        tokio::select! {
+            () = async {
+                tokio::join!(send_loop, recv_loop);
+            } => {}
+            _ = cancel_rx => {}
+        }
     });
+    drop(task);
     Box::new(H3Stream {
         read,
         write,
-        task,
+        cancel: Some(cancel_tx),
         send_finished: Some(send_finished),
     })
 }
@@ -149,13 +171,15 @@ where
 struct H3Stream {
     read: DuplexStream,
     write: DuplexStream,
-    task: JoinHandle<()>,
+    cancel: Option<oneshot::Sender<()>>,
     send_finished: Option<oneshot::Receiver<()>>,
 }
 
 impl Drop for H3Stream {
     fn drop(&mut self) {
-        self.task.abort();
+        if let Some(cancel) = self.cancel.take() {
+            let _ = cancel.send(());
+        }
     }
 }
 

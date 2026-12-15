@@ -84,6 +84,8 @@ pub(crate) struct SessionPoolConfig {
     pub(crate) max_connections: usize,
     /// Logical sessions per physical connection.
     pub(crate) max_streams_per_connection: usize,
+    /// Active operation leases (sessions plus packet POSTs) per connection.
+    pub(crate) max_operations_per_connection: usize,
     /// Logical sessions in flight per pool.
     pub(crate) max_in_flight: usize,
     /// POST-only connections available for packet-up migration.
@@ -94,6 +96,8 @@ pub(crate) struct SessionPoolConfig {
     pub(crate) selection: Selection,
     /// Per-connection retirement policy.
     pub(crate) reuse: ReusePolicy,
+    /// Maximum wait for active leases to drain before forced abort.
+    pub(crate) shutdown_grace: Duration,
 }
 
 #[derive(Clone, Copy, Debug)]

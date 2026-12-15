@@ -40,11 +40,13 @@ fn config(connections: usize, streams: usize) -> SessionPoolConfig {
     SessionPoolConfig {
         max_connections: connections,
         max_streams_per_connection: streams,
+        max_operations_per_connection: streams,
         max_in_flight: connections * streams,
         max_migrations: 0,
         backpressure: Backpressure::Wait,
         selection: Selection::RoundRobin,
         reuse: ReusePolicy::default(),
+        shutdown_grace: Duration::from_secs(10),
     }
 }
 
@@ -402,6 +404,7 @@ fn packet_config(connections: usize, migrations: usize, requests: u32) -> Sessio
     SessionPoolConfig {
         max_connections: connections,
         max_streams_per_connection: 4,
+        max_operations_per_connection: 8,
         max_in_flight: 8,
         max_migrations: migrations,
         backpressure: Backpressure::Wait,
@@ -410,6 +413,7 @@ fn packet_config(connections: usize, migrations: usize, requests: u32) -> Sessio
             max_requests: Some(SampleRange::exact(requests)),
             ..ReusePolicy::default()
         },
+        shutdown_grace: Duration::from_secs(10),
     }
 }
 
@@ -531,4 +535,164 @@ async fn retires_an_idle_connection_at_the_age_limit() {
 
     let _second = pool.open_stream(None).await.expect("second stream");
     assert_eq!(dialer.dials.load(Ordering::Relaxed), 2);
+}
+
+#[derive(Default)]
+struct LifecycleCounters {
+    retire: AtomicUsize,
+    close: AtomicUsize,
+    abort: AtomicUsize,
+    wait_closed: AtomicUsize,
+}
+
+struct LifecycleConnection {
+    counters: Arc<LifecycleCounters>,
+}
+
+impl SessionConnection for LifecycleConnection {
+    fn open_stream<'a>(
+        &'a self, _target: Option<&'a Endpoint>,
+    ) -> BoxFuture<'a, io::Result<BoxStream>> {
+        Box::pin(async {
+            let (stream, _peer) = tokio::io::duplex(64);
+            Ok(Box::new(stream) as BoxStream)
+        })
+    }
+
+    fn retire(&self) {
+        self.counters.retire.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn close(&self) {
+        self.counters.close.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn abort(&self) {
+        self.counters.abort.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn wait_closed(&self) -> BoxFuture<'_, ()> {
+        self.counters.wait_closed.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {})
+    }
+}
+
+struct LifecycleDialer {
+    counters: Arc<LifecycleCounters>,
+}
+
+impl SessionDialer<LifecycleConnection> for LifecycleDialer {
+    fn dial(&self) -> BoxFuture<'_, io::Result<LifecycleConnection>> {
+        let counters = Arc::clone(&self.counters);
+        Box::pin(async move { Ok(LifecycleConnection { counters }) })
+    }
+}
+
+fn lifecycle_pool(
+    token: CancellationToken, counters: &Arc<LifecycleCounters>, config: SessionPoolConfig,
+) -> Arc<SessionPool<LifecycleConnection>> {
+    let dialer = Arc::new(LifecycleDialer {
+        counters: Arc::clone(counters),
+    });
+    SessionPool::new(
+        Handle::current(),
+        token,
+        dialer as Arc<dyn SessionDialer<LifecycleConnection>>,
+        config,
+    )
+}
+
+async fn wait_for_count(counter: &AtomicUsize, expected: usize) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while counter.load(Ordering::SeqCst) < expected {
+        assert!(tokio::time::Instant::now() < deadline, "counter timeout");
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn retirement_waits_for_active_leases() {
+    let counters = Arc::new(LifecycleCounters::default());
+    let mut cfg = config(2, 2);
+    cfg.reuse.max_reuse_times = Some(SampleRange::exact(1));
+    let pool = lifecycle_pool(CancellationToken::new(), &counters, cfg);
+    let first = pool.open_stream(None).await.expect("first");
+    let second = pool.open_stream(None).await.expect("second");
+    assert_eq!(counters.close.load(Ordering::SeqCst), 0);
+    assert_eq!(counters.retire.load(Ordering::SeqCst), 0);
+
+    drop(first);
+    wait_for_count(&counters.retire, 1).await;
+    wait_for_count(&counters.close, 1).await;
+    wait_for_count(&counters.wait_closed, 1).await;
+    assert_eq!(counters.abort.load(Ordering::SeqCst), 0);
+    drop(second);
+}
+
+#[tokio::test]
+async fn shutdown_drains_active_leases_before_close() {
+    let counters = Arc::new(LifecycleCounters::default());
+    let token = CancellationToken::new();
+    let mut cfg = config(1, 2);
+    cfg.shutdown_grace = Duration::from_secs(1);
+    let pool = lifecycle_pool(token.clone(), &counters, cfg);
+    let supervisor = pool.supervisor();
+    let stream = pool.open_stream(None).await.expect("stream");
+    token.cancel();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(counters.close.load(Ordering::SeqCst), 0);
+    assert_eq!(counters.abort.load(Ordering::SeqCst), 0);
+
+    drop(stream);
+    timeout(Duration::from_secs(2), supervisor)
+        .await
+        .expect("supervisor timed out")
+        .expect("supervisor join");
+    assert_eq!(counters.close.load(Ordering::SeqCst), 1);
+    assert_eq!(counters.wait_closed.load(Ordering::SeqCst), 1);
+    assert_eq!(counters.abort.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn shutdown_grace_forces_abort_of_an_active_lease() {
+    let counters = Arc::new(LifecycleCounters::default());
+    let token = CancellationToken::new();
+    let mut cfg = config(1, 2);
+    cfg.shutdown_grace = Duration::from_millis(30);
+    let pool = lifecycle_pool(token.clone(), &counters, cfg);
+    let supervisor = pool.supervisor();
+    let _stream = pool.open_stream(None).await.expect("stream");
+    token.cancel();
+    timeout(Duration::from_secs(2), supervisor)
+        .await
+        .expect("supervisor timed out")
+        .expect("supervisor join");
+    assert_eq!(counters.abort.load(Ordering::SeqCst), 1);
+    assert_eq!(counters.wait_closed.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn packet_session_falls_back_on_an_exhausted_migration_slot() {
+    let dialer = Arc::new(PacketDialer::new());
+    let pool = packet_pool(Arc::clone(&dialer), packet_config(1, 1, 1)).await;
+    let _stream = pool.open_stream(None).await.expect("packet stream");
+    let poster = dialer
+        .poster
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("packet poster");
+
+    for sequence in 0..3 {
+        poster
+            .post(PacketPost {
+                session_path: "session",
+                sequence,
+                data: b"a",
+            })
+            .await
+            .expect("post");
+    }
+    assert_eq!(dialer.dials.load(Ordering::Relaxed), 2);
+    assert_eq!(&*dialer.posts.lock().unwrap(), &[(1, 0), (2, 1), (2, 2)]);
 }

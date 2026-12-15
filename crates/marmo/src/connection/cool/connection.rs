@@ -273,7 +273,16 @@ impl SessionConnection for MuxCoolConnection {
         self.closed()
     }
 
+    fn retire(&self) {
+        // Selection is gated by the owning pool slot; active Mux.Cool sessions
+        // remain valid until their leases release.
+    }
+
     fn close(&self) {
+        self.shutdown();
+    }
+
+    fn abort(&self) {
         self.shutdown();
     }
 

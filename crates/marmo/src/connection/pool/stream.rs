@@ -9,23 +9,24 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{OwnedSemaphorePermit, watch};
 
 use super::error::notify_capacity;
+use super::slot::OperationLease;
+use super::traits::SessionConnection;
 
-pub(super) struct PooledStream {
+pub(super) struct PooledStream<C: SessionConnection> {
     pub(super) inner: BoxStream,
     pub(super) _pool_permit: Option<OwnedSemaphorePermit>,
-    pub(super) _stream_permit: Option<OwnedSemaphorePermit>,
+    pub(super) _lease: OperationLease<C>,
     pub(super) capacity: watch::Sender<u64>,
 }
 
-impl Drop for PooledStream {
+impl<C: SessionConnection> Drop for PooledStream<C> {
     fn drop(&mut self) {
         self._pool_permit.take();
-        self._stream_permit.take();
         notify_capacity(&self.capacity);
     }
 }
 
-impl AsyncRead for PooledStream {
+impl<C: SessionConnection> AsyncRead for PooledStream<C> {
     fn poll_read(
         self: Pin<&mut Self>, cx: &mut TaskContext<'_>, buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
@@ -33,7 +34,7 @@ impl AsyncRead for PooledStream {
     }
 }
 
-impl AsyncWrite for PooledStream {
+impl<C: SessionConnection> AsyncWrite for PooledStream<C> {
     fn poll_write(
         self: Pin<&mut Self>, cx: &mut TaskContext<'_>, buf: &[u8],
     ) -> Poll<io::Result<usize>> {

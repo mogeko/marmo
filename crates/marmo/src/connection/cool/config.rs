@@ -30,10 +30,12 @@ pub(crate) fn pool_config() -> SessionPoolConfig {
     SessionPoolConfig {
         max_connections: MAX_CONNECTIONS,
         max_streams_per_connection: MAX_SESSIONS,
+        max_operations_per_connection: MAX_SESSIONS,
         max_in_flight: MAX_CONNECTIONS * MAX_SESSIONS,
         max_migrations: 0,
         backpressure: Backpressure::Reject,
         selection: Selection::RoundRobin,
         reuse: ReusePolicy::default(),
+        shutdown_grace: std::time::Duration::from_secs(10),
     }
 }

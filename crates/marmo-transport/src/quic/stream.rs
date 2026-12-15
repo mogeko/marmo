@@ -7,6 +7,8 @@ use std::task::{Context, Poll};
 use quinn::{RecvStream, SendStream};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+use crate::lifecycle::ActivityGuard;
+
 /// A bidirectional QUIC stream.
 ///
 /// Shutting down the write half sends a QUIC FIN and leaves the read half
@@ -15,14 +17,16 @@ pub struct QuicStream {
     send: SendStream,
     recv: RecvStream,
     closed: bool,
+    _lease: ActivityGuard,
 }
 
 impl QuicStream {
-    pub(crate) fn new(send: SendStream, recv: RecvStream) -> Self {
+    pub(crate) fn new(send: SendStream, recv: RecvStream, lease: ActivityGuard) -> Self {
         Self {
             send,
             recv,
             closed: false,
+            _lease: lease,
         }
     }
 }
@@ -71,13 +75,15 @@ impl AsyncWrite for QuicStream {
 pub struct QuicSendStream {
     send: SendStream,
     closed: bool,
+    _lease: ActivityGuard,
 }
 
 impl QuicSendStream {
-    pub(crate) fn new(send: SendStream) -> Self {
+    pub(crate) fn new(send: SendStream, lease: ActivityGuard) -> Self {
         Self {
             send,
             closed: false,
+            _lease: lease,
         }
     }
 }
@@ -117,11 +123,15 @@ impl AsyncWrite for QuicSendStream {
 /// The receive half of a unidirectional QUIC stream.
 pub struct QuicRecvStream {
     recv: RecvStream,
+    _lease: ActivityGuard,
 }
 
 impl QuicRecvStream {
-    pub(crate) fn new(recv: RecvStream) -> Self {
-        Self { recv }
+    pub(crate) fn new(recv: RecvStream, lease: ActivityGuard) -> Self {
+        Self {
+            recv,
+            _lease: lease,
+        }
     }
 }
 

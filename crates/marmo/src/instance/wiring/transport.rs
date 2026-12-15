@@ -413,11 +413,13 @@ pub(crate) fn h2_pool_config(xmux: Option<XmuxPolicy>, packet: bool) -> SessionP
         return SessionPoolConfig {
             max_connections: MAX_CONNECTIONS,
             max_streams_per_connection: MAX_STREAMS,
+            max_operations_per_connection: MAX_STREAMS,
             max_in_flight: MAX_IN_FLIGHT,
             max_migrations: 0,
             backpressure: Backpressure::Wait,
             selection: Selection::RoundRobin,
             reuse: ReusePolicy::default(),
+            shutdown_grace: std::time::Duration::from_secs(10),
         };
     };
     let target = usize::try_from(policy.sample_connections()).unwrap_or(0);
@@ -439,6 +441,11 @@ pub(crate) fn h2_pool_config(xmux: Option<XmuxPolicy>, packet: bool) -> SessionP
     SessionPoolConfig {
         max_connections,
         max_streams_per_connection: max_streams,
+        max_operations_per_connection: if packet {
+            max_streams.saturating_mul(2).min(128)
+        } else {
+            max_streams
+        },
         max_in_flight: (max_connections * max_streams).min(MAX_XMUX_IN_FLIGHT),
         max_migrations: if packet { max_connections.min(16) } else { 0 },
         backpressure: Backpressure::Wait,
@@ -449,6 +456,7 @@ pub(crate) fn h2_pool_config(xmux: Option<XmuxPolicy>, packet: bool) -> SessionP
             max_reusable: policy.h_max_reusable_secs.map(sample_range),
             eager_fill: target > 0,
         },
+        shutdown_grace: std::time::Duration::from_secs(10),
     }
 }
 
@@ -466,11 +474,13 @@ pub(crate) fn h3_pool_config(xmux: Option<XmuxPolicy>, packet: bool) -> SessionP
         return SessionPoolConfig {
             max_connections: DEFAULT_CONNECTIONS,
             max_streams_per_connection: DEFAULT_STREAMS,
+            max_operations_per_connection: DEFAULT_STREAMS,
             max_in_flight: DEFAULT_CONNECTIONS * DEFAULT_STREAMS,
             max_migrations: 0,
             backpressure: Backpressure::Wait,
             selection: Selection::LeastLoaded,
             reuse: ReusePolicy::default(),
+            shutdown_grace: std::time::Duration::from_secs(10),
         };
     };
     let target = usize::try_from(policy.sample_connections()).unwrap_or(0);
@@ -492,6 +502,11 @@ pub(crate) fn h3_pool_config(xmux: Option<XmuxPolicy>, packet: bool) -> SessionP
     SessionPoolConfig {
         max_connections,
         max_streams_per_connection: max_streams,
+        max_operations_per_connection: if packet {
+            max_streams.saturating_mul(2).min(128)
+        } else {
+            max_streams
+        },
         max_in_flight: (max_connections * max_streams).min(MAX_XMUX_IN_FLIGHT),
         max_migrations: if packet { max_connections.min(16) } else { 0 },
         backpressure: Backpressure::Wait,
@@ -502,6 +517,7 @@ pub(crate) fn h3_pool_config(xmux: Option<XmuxPolicy>, packet: bool) -> SessionP
             max_reusable: policy.h_max_reusable_secs.map(sample_range),
             eager_fill: target > 0,
         },
+        shutdown_grace: std::time::Duration::from_secs(10),
     }
 }
 

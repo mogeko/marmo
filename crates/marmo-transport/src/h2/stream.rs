@@ -40,12 +40,33 @@ struct H2Stream {
     shutdown_trailers: Option<http::HeaderMap>,
     expect_trailers: bool,
     keepalive: KeepAlive,
+    runtime: Option<tokio::runtime::Handle>,
 }
 
 impl Drop for H2Stream {
     fn drop(&mut self) {
-        match std::mem::replace(&mut self.keepalive, KeepAlive::None) {
-            KeepAlive::None | KeepAlive::Client { .. } => {}
+        let keepalive = std::mem::replace(&mut self.keepalive, KeepAlive::None);
+        if self.closed
+            && !self.read_done
+            && let (Some(recv), Some(runtime)) = (self.recv.take(), self.runtime.take())
+        {
+            runtime.spawn(async move {
+                let mut recv = recv;
+                while let Some(result) = recv.data().await {
+                    match result {
+                        Ok(chunk) => {
+                            let _ = recv.flow_control().release_capacity(chunk.len());
+                        }
+                        Err(_) => break,
+                    }
+                }
+                drop(recv);
+                drop(keepalive);
+            });
+            return;
+        }
+        match keepalive {
+            KeepAlive::None | KeepAlive::Client { .. } | KeepAlive::Tracked { .. } => {}
             KeepAlive::Server { connection, stop } => {
                 if let Some(stop) = stop {
                     let _ = stop.send(());
@@ -266,5 +287,6 @@ pub(super) fn bridge(
         shutdown_trailers,
         expect_trailers,
         keepalive,
+        runtime: tokio::runtime::Handle::try_current().ok(),
     })
 }

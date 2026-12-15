@@ -33,6 +33,29 @@ pub struct AcceptedStream {
     pub alpn: Option<Vec<u8>>,
 }
 
+/// Lifecycle contract for a multiplexed transport connection.
+///
+/// A connection accepts leases while active, stops admitting new operations on
+/// [`retire`](Self::retire), drains active leases, completes protocol-level
+/// graceful shutdown on [`close`](Self::close), and only uses
+/// [`abort`](Self::abort) as a forced path.
+pub trait ConnectionLifecycle: Send + Sync {
+    /// Stops admitting new operations without disturbing active leases.
+    fn retire(&self);
+
+    /// Resolves when every active stream/request lease has been released.
+    fn wait_drained(&self) -> BoxFuture<'_, ()>;
+
+    /// Starts the transport's graceful shutdown sequence.
+    fn close(&self);
+
+    /// Forced close used when the drain deadline expires.
+    fn abort(&self);
+
+    /// Whether the connection has finished closing.
+    fn is_closed(&self) -> bool;
+}
+
 /// One transport layer wrapped around a stream.
 ///
 /// Layers are built from config at startup and applied in order, so the hot

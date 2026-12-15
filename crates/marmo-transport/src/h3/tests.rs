@@ -198,7 +198,6 @@ async fn xhttp_packet_up_echoes() {
     )
     .expect("server");
     let address = server.local_addr().expect("address");
-    let (done_tx, done_rx) = oneshot::channel();
     let server_task = tokio::spawn(async move {
         let connection = server.accept().await.expect("accept");
         let mut h3 = H3Server::new(H3ServerOptions {
@@ -219,7 +218,6 @@ async fn xhttp_packet_up_echoes() {
         stream.read_exact(&mut buffer).await.expect("read");
         stream.write_all(&buffer).await.expect("write");
         stream.shutdown().await.expect("shutdown");
-        let _ = done_rx.await;
     });
 
     let client = QuicClientEndpoint::bind(
@@ -253,7 +251,7 @@ async fn xhttp_packet_up_echoes() {
     let mut buffer = [0_u8; 4];
     stream.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"ping");
-    let _ = done_tx.send(());
+    stream.shutdown().await.expect("shutdown");
     server_task.await.expect("server task");
 }
 
@@ -279,7 +277,6 @@ async fn auto_round_trip(client_mode: XhttpMode) {
     .expect("server");
     let address = server.local_addr().expect("address");
     let packet = client_mode.client_mode() == XhttpMode::PacketUp;
-    let (done_tx, done_rx) = oneshot::channel();
     let server_task = tokio::spawn(async move {
         let connection = server.accept().await.expect("accept");
         let mut h3 = H3Server::new(H3ServerOptions {
@@ -301,7 +298,6 @@ async fn auto_round_trip(client_mode: XhttpMode) {
         stream.write_all(&buffer).await.expect("write");
         stream.shutdown().await.expect("shutdown");
         if packet {
-            let _ = done_rx.await;
         } else {
             let mut eof = [0_u8; 1];
             let _ = stream.read(&mut eof).await;
@@ -339,9 +335,7 @@ async fn auto_round_trip(client_mode: XhttpMode) {
     let mut buffer = [0_u8; 4];
     stream.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"ping");
-    if packet {
-        let _ = done_tx.send(());
-    } else {
+    if !packet {
         stream.shutdown().await.expect("shutdown");
     }
     server_task.await.expect("server task");
@@ -389,7 +383,6 @@ async fn xhttp_stream_one_preserves_half_close() {
     )
     .expect("server");
     let address = server.local_addr().expect("address");
-    let (done_tx, done_rx) = oneshot::channel();
     let server_task = tokio::spawn(async move {
         let connection = server.accept().await.expect("accept");
         let mut h3 = H3Server::new(H3ServerOptions {
@@ -411,10 +404,6 @@ async fn xhttp_stream_one_preserves_half_close() {
         assert_eq!(request, b"ping");
         stream.write_all(b"pong").await.expect("write");
         stream.shutdown().await.expect("shutdown");
-        // Keep the H3 state and QUIC connection alive until the client
-        // has read the response; dropping them here closes the
-        // connection before the final DATA frame is observed.
-        let _ = done_rx.await;
     });
 
     let client = QuicClientEndpoint::bind(
@@ -449,22 +438,12 @@ async fn xhttp_stream_one_preserves_half_close() {
     let mut response = Vec::new();
     stream.read_to_end(&mut response).await.expect("read");
     assert_eq!(response, b"pong");
-    let _ = done_tx.send(());
     server_task.await.expect("server task");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hands_the_quic_connection_to_the_proxy() {
-    // The server closes the HTTP/3 state after authentication. Under CI load,
-    // the auth response can race the QUIC stream teardown and surface as
-    // `Remote reset: 0x0`; a real client reconnects.
-    for attempt in 0..3 {
-        match hand_quic_connection_to_proxy().await {
-            Ok(()) => return,
-            Err(error) if attempt < 2 && error.contains("Remote reset") => continue,
-            Err(error) => panic!("{error}"),
-        }
-    }
+    hand_quic_connection_to_proxy().await.expect("handoff");
 }
 
 async fn hand_quic_connection_to_proxy() -> Result<(), String> {

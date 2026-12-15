@@ -4,18 +4,20 @@
 //! that later carries proxy streams and datagrams. This module only owns that
 //! request; the caller keeps the underlying `quinn::Connection`.
 
+use std::any::Any;
 use std::sync::Arc;
 
 use bytes::{Buf, Bytes};
 use h3_quinn::Connection as H3Connection;
 use http::{Response, StatusCode};
-use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use tokio::sync::{mpsc, watch};
+use tokio::task::{AbortHandle, JoinHandle};
 
 use super::error::H3Error;
 use super::options::{H3_STREAMS, H3ServerOptions};
 use super::stream::{reject_h3, server_stream};
-use crate::stream::BoxStream;
+use crate::lifecycle::{ActivityGuard, Lifecycle};
+use crate::stream::{BoxFuture, BoxStream, ConnectionLifecycle};
 
 use crate::quic::QuicConnection;
 use crate::xhttp::{
@@ -27,13 +29,15 @@ use crate::xhttp::{
 /// One H3 server connection that accepts XHTTP request streams.
 pub struct H3ServerConnection {
     streams: mpsc::Receiver<Result<BoxStream, H3Error>>,
-    driver: JoinHandle<()>,
-    _connection: QuicConnection,
+    shutdown: watch::Sender<bool>,
+    abort: AbortHandle,
+    lifecycle: Arc<Lifecycle>,
+    _driver: JoinHandle<()>,
 }
 
 impl Drop for H3ServerConnection {
     fn drop(&mut self) {
-        self.driver.abort();
+        self.signal_shutdown();
     }
 }
 
@@ -44,6 +48,42 @@ impl H3ServerConnection {
     /// [`H3Error::Protocol`]; the caller may accept again.
     pub async fn accept_stream(&mut self) -> Option<Result<BoxStream, H3Error>> {
         self.streams.recv().await
+    }
+
+    fn signal_shutdown(&self) {
+        self.lifecycle.retire();
+        self.shutdown.send_replace(true);
+    }
+
+    /// Waits for the connection driver to finish closing.
+    pub async fn wait_closed(&self) {
+        self.lifecycle.wait_closed().await;
+    }
+}
+
+impl ConnectionLifecycle for H3ServerConnection {
+    fn retire(&self) {
+        self.signal_shutdown();
+    }
+
+    fn wait_drained(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.lifecycle.wait_drained().await;
+        })
+    }
+
+    fn close(&self) {
+        self.signal_shutdown();
+    }
+
+    fn abort(&self) {
+        self.lifecycle.retire();
+        self.lifecycle.close();
+        self.abort.abort();
+    }
+
+    fn is_closed(&self) -> bool {
+        self.lifecycle.is_closed()
     }
 }
 
@@ -82,6 +122,8 @@ impl H3Server {
             .auto
             .clone()
             .unwrap_or_else(|| Arc::new(XhttpAutoTable::new()));
+        let lifecycle = Lifecycle::new();
+        let (shutdown, shutdown_rx) = watch::channel(false);
         let (sender, streams) = mpsc::channel(H3_STREAMS);
         let driver = tokio::spawn(
             DriveConfig {
@@ -90,13 +132,18 @@ impl H3Server {
                 packets,
                 autos,
                 sender,
+                lifecycle: Arc::clone(&lifecycle),
+                connection: Arc::new(connection),
             }
-            .run(server),
+            .run(server, shutdown_rx),
         );
+        let abort = driver.abort_handle();
         Ok(H3ServerConnection {
             streams,
-            driver,
-            _connection: connection,
+            shutdown,
+            abort,
+            lifecycle,
+            _driver: driver,
         })
     }
 }
@@ -115,23 +162,46 @@ struct DriveConfig {
     packets: Arc<XhttpPacketTable>,
     autos: Arc<XhttpAutoTable>,
     sender: mpsc::Sender<Result<BoxStream, H3Error>>,
+    lifecycle: Arc<Lifecycle>,
+    connection: Arc<QuicConnection>,
 }
 
 impl DriveConfig {
-    async fn run(self, mut server: h3::server::Connection<H3Connection, Bytes>) {
+    async fn run(
+        self, mut server: h3::server::Connection<H3Connection, Bytes>,
+        mut shutdown: watch::Receiver<bool>,
+    ) {
         let mut reap = tokio::time::interval(std::time::Duration::from_secs(5));
+        let mut closing = false;
         loop {
-            let resolver = match tokio::select! {
+            if !closing && *shutdown.borrow() {
+                let _ = server.shutdown(0).await;
+                closing = true;
+                continue;
+            }
+            let accepted = tokio::select! {
                 _ = reap.tick() => {
                     self.sessions.expire();
                     self.packets.expire();
                     self.autos.expire();
                     continue;
                 }
+                changed = shutdown.changed(), if !closing => {
+                    let _ = changed;
+                    continue;
+                }
                 accepted = server.accept() => accepted,
-            } {
+            };
+            let resolver = match accepted {
                 Ok(Some(resolver)) => resolver,
-                Ok(None) => break,
+                Ok(None) => {
+                    self.connection.wait_closed().await;
+                    break;
+                }
+                Err(error) if closing => {
+                    let _ = error;
+                    break;
+                }
                 Err(error) => {
                     let _ = self.send(Err(H3Error::Request(error.to_string()))).await;
                     break;
@@ -140,6 +210,9 @@ impl DriveConfig {
             let (request, stream) = match resolver.resolve_request().await {
                 Ok(value) => value,
                 Err(error) => {
+                    if closing {
+                        break;
+                    }
                     let _ = self.send(Err(H3Error::Request(error.to_string()))).await;
                     break;
                 }
@@ -148,10 +221,18 @@ impl DriveConfig {
                 break;
             }
         }
+        self.lifecycle.close();
+    }
+
+    fn lease(&self) -> Option<ActivityGuard> {
+        let keepalive: Arc<dyn Any + Send + Sync> =
+            Arc::clone(&self.connection) as Arc<dyn Any + Send + Sync>;
+        self.lifecycle.try_acquire_keeping(keepalive)
     }
 
     async fn send(&self, result: Result<BoxStream, H3Error>) -> bool {
-        self.sender.send(result).await.is_ok()
+        let _ = self.sender.send(result).await;
+        true
     }
 
     async fn handle(&self, request: http::Request<()>, mut stream: RequestStream) -> bool {
@@ -192,16 +273,22 @@ impl DriveConfig {
             return self.dispatch_packet(packet, stream).await;
         }
         if let Some((session, role)) = session {
+            let Some(lease) = self.lease() else {
+                return true;
+            };
             let (send, recv) = stream.split();
-            let stream = server_stream(send, recv);
+            let stream = server_stream(send, recv, lease);
             return match self.sessions.insert(&session, role, stream) {
                 Ok(Some(stream)) => self.send(Ok(stream)).await,
                 Ok(None) => true,
                 Err(_) => self.send(Err(H3Error::Protocol)).await,
             };
         }
+        let Some(lease) = self.lease() else {
+            return true;
+        };
         let (send, recv) = stream.split();
-        self.send(Ok(server_stream(send, recv))).await
+        self.send(Ok(server_stream(send, recv, lease))).await
     }
 
     fn classify(&self, request: &http::Request<()>) -> Option<ClassifiedRequests> {
@@ -246,18 +333,27 @@ impl DriveConfig {
     async fn dispatch_auto(&self, request: AutoRequest, mut stream: RequestStream) -> bool {
         match request {
             AutoRequest::Download(session) => {
+                let Some(lease) = self.lease() else {
+                    return true;
+                };
                 let (send, recv) = stream.split();
-                let stream = server_stream(send, recv);
+                let stream = server_stream(send, recv, lease);
                 self.send_insert(self.autos.insert_download(&session, stream))
                     .await
             }
             AutoRequest::StreamUp(session) => {
+                let Some(lease) = self.lease() else {
+                    return true;
+                };
                 let (send, recv) = stream.split();
-                let stream = server_stream(send, recv);
+                let stream = server_stream(send, recv, lease);
                 self.send_insert(self.autos.insert_stream_up(&session, stream))
                     .await
             }
             AutoRequest::Packet(session, sequence) => {
+                let Some(_lease) = self.lease() else {
+                    return true;
+                };
                 let data = match read_post(&mut stream).await {
                     Ok(data) => data,
                     Err(()) => {
@@ -275,12 +371,18 @@ impl DriveConfig {
     async fn dispatch_packet(&self, packet: PacketRequest, mut stream: RequestStream) -> bool {
         match packet {
             PacketRequest::Download(session) => {
+                let Some(lease) = self.lease() else {
+                    return true;
+                };
                 let (send, recv) = stream.split();
-                let stream = server_stream(send, recv);
+                let stream = server_stream(send, recv, lease);
                 self.send_insert(self.packets.insert_download(&session, stream))
                     .await
             }
             PacketRequest::Upload(session, sequence) => {
+                let Some(_lease) = self.lease() else {
+                    return true;
+                };
                 let result = match read_post(&mut stream).await {
                     Ok(data) => self.packets.insert_upload(&session, sequence, data),
                     Err(()) => Err(xhttp::XhttpError::InvalidRequest),

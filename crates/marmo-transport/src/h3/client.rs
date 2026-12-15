@@ -4,6 +4,7 @@
 //! that later carries proxy streams and datagrams. This module only owns that
 //! request; the caller keeps the underlying `quinn::Connection`.
 
+use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -12,13 +13,14 @@ use h3_quinn::Connection as H3Connection;
 use http::header;
 use http::{Request, StatusCode};
 use tokio::io::AsyncReadExt;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 use tokio::task::JoinHandle;
 
 use super::error::H3Error;
 use super::options::H3ClientOptions;
 use super::stream::client_stream;
-use crate::stream::BoxStream;
+use crate::lifecycle::Lifecycle;
+use crate::stream::{BoxFuture, BoxStream, ConnectionLifecycle};
 
 use crate::quic::QuicConnection;
 use crate::xhttp::{self, XhttpMode};
@@ -51,13 +53,25 @@ struct ClientInner {
     options: H3ClientOptions,
     sender: Mutex<h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>>,
     task: JoinHandle<()>,
+    shutdown: watch::Sender<bool>,
     _connection: QuicConnection,
+    lifecycle: Arc<Lifecycle>,
     requests: AtomicU32,
 }
 
 impl Drop for ClientInner {
     fn drop(&mut self) {
+        self.lifecycle.close();
         self.task.abort();
+    }
+}
+
+impl ClientInner {
+    fn acquire_connection(self: &Arc<Self>) -> Result<crate::lifecycle::ActivityGuard, H3Error> {
+        let keepalive: Arc<dyn Any + Send + Sync> = Arc::clone(self) as Arc<dyn Any + Send + Sync>;
+        self.lifecycle
+            .try_acquire_keeping(keepalive)
+            .ok_or(H3Error::Closed)
     }
 }
 
@@ -210,6 +224,7 @@ impl H3ClientConnection {
 
     /// Sends one packet-up POST on this connection.
     pub async fn send_packet_post(&self, post: xhttp::PacketPost<'_>) -> Result<(), H3Error> {
+        let _lease = self.inner.acquire_connection()?;
         let xhttp::PacketPost {
             session_path,
             sequence,
@@ -260,6 +275,7 @@ impl H3ClientConnection {
     }
 
     async fn open_request(&self, request: Request<()>) -> Result<BoxStream, H3Error> {
+        let lease = self.inner.acquire_connection()?;
         self.count_request();
         let mut stream = {
             let mut sender = self.inner.sender.lock().await;
@@ -276,13 +292,52 @@ impl H3ClientConnection {
             return Err(H3Error::Status(response.status().as_u16()));
         }
         let (send, recv) = stream.split();
-        Ok(client_stream(send, recv))
+        Ok(client_stream(send, recv, lease))
     }
 
     /// Whether the H3 driver has finished.
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        self.inner.task.is_finished() || self.inner._connection.is_closed()
+        self.inner.lifecycle.is_closed()
+            || self.inner.task.is_finished()
+            || self.inner._connection.is_closed()
+    }
+
+    fn begin_close(&self) {
+        self.inner.lifecycle.retire();
+        self.inner.shutdown.send_replace(true);
+    }
+
+    /// Waits for the connection driver to finish closing.
+    pub async fn wait_closed(&self) {
+        self.inner.lifecycle.wait_closed().await;
+    }
+}
+
+impl ConnectionLifecycle for H3ClientConnection {
+    fn retire(&self) {
+        self.begin_close();
+    }
+
+    fn wait_drained(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.inner.lifecycle.wait_drained().await;
+        })
+    }
+
+    fn close(&self) {
+        self.begin_close();
+    }
+
+    fn abort(&self) {
+        self.inner.lifecycle.retire();
+        self.inner.lifecycle.close();
+        self.inner._connection.close(0, b"HTTP/3 aborted");
+        self.inner.task.abort();
+    }
+
+    fn is_closed(&self) -> bool {
+        H3ClientConnection::is_closed(self)
     }
 }
 
@@ -304,15 +359,47 @@ impl H3Client {
         let (mut driver, sender) = h3::client::new(H3Connection::new(raw))
             .await
             .map_err(|error| H3Error::Request(error.to_string()))?;
+        let lifecycle = Lifecycle::new();
+        let task_lifecycle = Arc::clone(&lifecycle);
+        let task_connection = connection.clone();
+        let (shutdown, mut shutdown_rx) = watch::channel(false);
         let task = tokio::spawn(async move {
-            let _ = driver.wait_idle().await;
+            let mut closing = false;
+            loop {
+                if !closing && *shutdown_rx.borrow() {
+                    let _ = driver.shutdown(0).await;
+                    closing = true;
+                    continue;
+                }
+                if closing {
+                    tokio::select! {
+                        _ = driver.wait_idle() => break,
+                        () = task_lifecycle.wait_drained() => {
+                            task_connection.close(0, b"HTTP/3 client closed");
+                            break;
+                        }
+                    }
+                } else {
+                    tokio::select! {
+                        _ = driver.wait_idle() => break,
+                        changed = shutdown_rx.changed() => {
+                            if changed.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            task_lifecycle.close();
         });
         Ok(H3ClientConnection {
             inner: Arc::new(ClientInner {
                 options: self.options.clone(),
                 sender: Mutex::new(sender),
                 task,
+                shutdown,
                 _connection: connection,
+                lifecycle,
                 requests: AtomicU32::new(0),
             }),
         })

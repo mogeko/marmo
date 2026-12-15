@@ -210,7 +210,7 @@ impl InstanceBuilder {
 
         let inbounds = compile_inbounds(&self.config, &masquerade_providers)?;
 
-        let outbounds = compile_outbounds(&self.config)?;
+        let outbounds = compile_outbounds(&self.config, limits.shutdown_grace)?;
 
         let supervisor = Arc::new(Supervisor::new(limits.max_connections));
         let metrics = Arc::new(Metrics::new(self.metrics));
@@ -476,7 +476,11 @@ fn capability_outbound(tag: &str, capability: &str, feature: &str) -> BuildError
     }
 }
 
-fn compile_outbounds(config: &Config) -> Result<Vec<OutboundSpec>, BuildError> {
+fn compile_outbounds(
+    config: &Config, shutdown_grace: Duration,
+) -> Result<Vec<OutboundSpec>, BuildError> {
+    #[cfg(not(any(feature = "http2", feature = "http3", feature = "quic")))]
+    let _ = shutdown_grace;
     let mut outbounds = Vec::with_capacity(config.inner.outbounds.len());
     for outbound in &config.inner.outbounds {
         let tag = outbound.tag();
@@ -539,6 +543,7 @@ fn compile_outbounds(config: &Config) -> Result<Vec<OutboundSpec>, BuildError> {
                 heartbeat: (*heartbeat_s != 0)
                     .then(|| Duration::from_secs(u64::from(*heartbeat_s))),
                 mux: *mux,
+                shutdown_grace,
             },
             #[cfg(not(feature = "quic"))]
             ConfigOutbound::Tuic { .. } => {
@@ -562,6 +567,7 @@ fn compile_outbounds(config: &Config) -> Result<Vec<OutboundSpec>, BuildError> {
                 bandwidth: *bandwidth,
                 mux: *mux,
                 obfs: obfs.clone(),
+                shutdown_grace,
             },
             #[cfg(not(feature = "http3"))]
             ConfigOutbound::Hysteria2 { .. } => {
@@ -575,7 +581,16 @@ fn compile_outbounds(config: &Config) -> Result<Vec<OutboundSpec>, BuildError> {
                 mux,
                 ..
             } => {
-                let client = client_transport(transport.as_ref(), tls.as_ref(), server, tag)?;
+                #[allow(unused_mut)]
+                let mut client = client_transport(transport.as_ref(), tls.as_ref(), server, tag)?;
+                #[cfg(feature = "http2")]
+                {
+                    client.h2_pool.shutdown_grace = shutdown_grace;
+                }
+                #[cfg(feature = "http3")]
+                {
+                    client.h3_pool.shutdown_grace = shutdown_grace;
+                }
                 let default_alpn = transport_default_alpn(&client);
                 let required_alpn = transport_required_alpn(&client);
                 let tls = tls
@@ -610,7 +625,16 @@ fn compile_outbounds(config: &Config) -> Result<Vec<OutboundSpec>, BuildError> {
                 security,
                 ..
             } => {
-                let client = client_transport(transport.as_ref(), tls.as_ref(), server, tag)?;
+                #[allow(unused_mut)]
+                let mut client = client_transport(transport.as_ref(), tls.as_ref(), server, tag)?;
+                #[cfg(feature = "http2")]
+                {
+                    client.h2_pool.shutdown_grace = shutdown_grace;
+                }
+                #[cfg(feature = "http3")]
+                {
+                    client.h3_pool.shutdown_grace = shutdown_grace;
+                }
                 let default_alpn = transport_default_alpn(&client);
                 let required_alpn = transport_required_alpn(&client);
                 let tls = tls

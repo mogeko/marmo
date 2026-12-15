@@ -1,7 +1,7 @@
 # Architecture
 
 Status: **Current Rust architecture.** Accepted decisions are ADR-0017 through
-ADR-0057. The library is the only implementation in this repository; there is
+ADR-0058. The library is the only implementation in this repository; there is
 no CLI, daemon, GUI, or application layer.
 
 ## 1. Purpose
@@ -378,8 +378,24 @@ The connection plane reuses both boundaries. A `SessionConnection` carrier
 opens a `BoxStream` or `BoxDatagram`; a transport carrier (HTTP/2, QUIC, XHTTP)
 leaves the target to the caller, while Mux.Cool encodes it in the carrier
 stream. `SessionPool` owns the carriers and their permits;
-`PooledStream`/`PooledDatagram` keep a pool permit and a per-carrier session
-permit for the session lifetime.
+`PooledStream`/`PooledDatagram` keep a pool permit, an operation lease, and a
+per-carrier session permit for the session lifetime.
+
+Connection lifecycle follows ADR-0058. Every active stream, HTTP request,
+packet-up POST, datagram association, or Mux.Cool session holds an RAII
+operation lease on its physical connection. Owners (pool slots or inbound
+connection supervisors) move through `Active -> Retired -> Draining -> Closed`:
+budget/prune/shutdown only retires selection; the last lease drop moves to
+draining; graceful close and transport flush run only after drain; `abort` is
+reserved for `shutdown_grace` expiry and reports a reset/closed error rather
+than clean EOF. `SessionConnection` exposes `retire`, `wait_closed`, graceful
+`close`, and forced `abort`; transport connection types implement the
+`marmo_transport::stream::ConnectionLifecycle` contract (`retire`,
+`wait_drained`, `close`, `abort`, `is_closed`). Streams hold leases so dropping
+a connection handle cannot abort an active operation; normal completion calls
+`poll_shutdown`/finish and lets the transport flush before close. Clean
+`poll_read` EOF is reserved for explicit FIN/end-stream; transport resets and
+truncated framing remain errors.
 
 ### 8.3 Transport composition
 
@@ -396,6 +412,16 @@ set of carriers and either waits (HTTP/2) or rejects (Mux.Cool) at its limits.
 manager. `mux.mode` selects the carrier; because HTTP/2 and gRPC are
 multiplexed transports, `mode: off` still uses the H2 pool while
 `mode: transport` makes that reuse explicit (ADR-0044 amendment).
+
+Every multiplexed adapter follows the ADR-0058 lifecycle boundary. H2 and H3
+stop admission with GOAWAY, finish/drain active streams, and keep connection
+state alive through stream leases; H3/XHTTP stream tasks use cooperative
+cancellation and join after flush instead of aborting on normal close; QUIC
+closes only after active streams/datagrams drain (with the endpoint kept alive
+by connections while they are active); TUIC and Hysteria2 inbound shutdown
+drains handler tasks before closing QUIC. The pool closes slots only after
+their last operation lease drops, and the existing `shutdown_grace` (default
+10 seconds) bounds forced abort.
 
 HTTP/2 is a root connection manager, not a `Layer` (ADR-0031).
 `H2Connection` adapts it to the carrier boundary, and the outbound
@@ -607,7 +633,9 @@ never panics, and never allocates based on an unvalidated length.
    directions.
 5. The first terminal error cancels the peer direction, then both streams are
    dropped and metrics are recorded once. The permit is released when the
-   connection task ends.
+   connection task ends. Outbound carriers retire before close: active
+   operations drain under their leases, and transport shutdown runs after the
+   last lease releases or at `shutdown_grace` abort (ADR-0058).
 
 `limits.max_connections` is enforced by `try_acquire_owned` before the
 handshake, so an overloaded instance rejects instead of queueing. The shared
@@ -632,7 +660,8 @@ stream is reset without closing the shared connection (ADR-0031).
   evicting an active one. Routing is evaluated per datagram because each
   packet carries its own destination.
 - TUIC uses a per-QUIC-connection association table capped at 128 entries.
-  Each association takes a session permit from the shared budget and is bound
+  Each association takes a session permit and an operation lease from the
+  shared budget and is bound
   to the outbound tag selected by its first packet; `native` carries packets in
   QUIC datagrams and `quic` in unidirectional streams. With `mux.mode =
   "auto"` or `"transport"`, up to four authenticated connections share the
@@ -643,7 +672,8 @@ stream is reset without closing the shared connection (ADR-0031).
   bounds. Each connection authenticates one credential from the inbound's
   bounded table, which is immutable for the instance lifetime.
 - Hysteria2 uses a per-connection UDP session table capped at 128 sessions.
-  Each association takes a session permit from the shared budget. With
+  Each association takes a session permit and an operation lease from the
+  shared budget. With
   `mux.mode = "auto"` or `"transport"`, up to four authenticated connections
   share the instance session budget; a server with UDP disabled returns
   `Unsupported` without pruning the carrier. Session IDs are 32-bit and
@@ -807,6 +837,14 @@ Hysteria2 use the QUIC pool from ADR-0046: `off` is one connection and
 and `udp: "xudp"` are rejected over XHTTP. Because HTTP/2 and gRPC are
 multiplexed transports, `off` still uses their pool while `transport` makes
 the reuse explicit.
+
+All carrier pools and multiplexed transports follow ADR-0058 retirement: a
+budget, reuse, or age limit retires a carrier from new sessions/POSTs without
+interrupting active operations; migration POSTs and the original packet-up GET
+hold operation leases; the carrier closes only after the last lease drops,
+bounded by `shutdown_grace` on forced instance shutdown. The original GET stays
+on its connection until the session ends, while only new POSTs move to bounded
+migration slots.
 
 The QUIC endpoint, stream, and datagram adapter is implemented and tested
 (ADR-0035). TUIC v5 uses it for TCP, native UDP, and quic-mode UDP (ADR-0036);
@@ -1447,7 +1485,7 @@ Open questions:
 
 ## 21. Decision index
 
-Current decisions are ADR-0017 through ADR-0057. Historical decisions from the
+Current decisions are ADR-0017 through ADR-0058. Historical decisions from the
 initial implementation are ADR-0001 through ADR-0016 and remain in
 [`docs/decisions/`](decisions/README.md); their bodies are unchanged.
 
@@ -1494,3 +1532,4 @@ initial implementation are ADR-0001 through ADR-0016 and remain in
 | [0055](decisions/0055-xhttp-packet-migration.md) | XHTTP packet-up POST migration | Accepted |
 | [0056](decisions/0056-module-concept-paths.md) | Module concept paths and facades | Accepted |
 | [0057](decisions/0057-capability-features.md) | Capability features for optional transports | Accepted |
+| [0058](decisions/0058-graceful-stream-completion.md) | Graceful stream completion and connection retirement | Accepted |

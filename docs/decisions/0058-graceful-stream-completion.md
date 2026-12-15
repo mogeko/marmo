@@ -1,6 +1,6 @@
 # ADR-0058: Graceful stream completion and connection retirement
 
-- Status: Proposed
+- Status: Accepted (2026-12-15)
 - Date: 2026-12-15
 - Deciders: @mogeko
 - Related: ADR-0004, ADR-0015, ADR-0016, ADR-0031, ADR-0033, ADR-0035,
@@ -307,6 +307,6 @@ Negative / costs:
 
 ## Approval
 
-- [ ] Accept the recommendation (end-to-end operation leases + owner
+- [x] Accept the recommendation (end-to-end operation leases + owner
       retire/drain/close + transport graceful completion).
 - [ ] Choose an alternative: ...

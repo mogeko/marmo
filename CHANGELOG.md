@@ -5,6 +5,23 @@ API stability; APIs and behavior may change between minor releases.
 
 ## Unreleased
 
+- Implement ADR-0058 connection lifecycle and graceful stream completion:
+  - Add RAII operation leases to the session pool, explicit `SlotState`
+    (`Active`/`Retired`/`Draining`/`Closed`) and a lease-aware
+    `SessionConnection` (`retire`, graceful `close`, forced `abort`,
+    `wait_closed`), with `shutdown_grace` sourced from `RuntimeLimits`.
+  - Add `marmo_transport::stream::ConnectionLifecycle` and lifecycle tracking
+    for H2, H3, QUIC, TUIC, Hysteria2, XHTTP, and inbound connection
+    supervisors. H2/H3 stop admission with GOAWAY and drain streams before
+    close; H3/XHTTP stream tasks finish cooperatively; H2 streams drain pending
+    response data after shutdown; XHTTP packet uploads wait for final POST
+    completion on shutdown; inbound Hysteria2/TUIC shutdown drains handlers
+    before closing QUIC; QUIC connections keep their endpoint alive while
+    active.
+  - Fix the packet-up migration slot selection/prune race, remove the three
+    early-EOF retry loops and the H2/H3 test keep-alive barriers, and add
+    deterministic lease/retire/drain/shutdown tests.
+
 - Hard public API cutover (ADR-0056, Phase 3): remove the crate-root re-export
   surface. Public paths are now `marmo::{config, instance, routing, provider,
   metrics, protocol, net, dns}`, `marmo_proto::{id, address}`, and

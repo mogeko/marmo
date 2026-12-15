@@ -5,24 +5,25 @@ use marmo_transport::stream::BoxFuture;
 use tokio::sync::{OwnedSemaphorePermit, watch};
 
 use super::error::notify_capacity;
+use super::slot::OperationLease;
+use super::traits::SessionConnection;
 use crate::session::{BoxDatagram, Datagram, DatagramError};
 
-pub(super) struct PooledDatagram {
+pub(super) struct PooledDatagram<C: SessionConnection> {
     pub(super) inner: BoxDatagram,
     pub(super) _pool_permit: Option<OwnedSemaphorePermit>,
-    pub(super) _stream_permit: Option<OwnedSemaphorePermit>,
+    pub(super) _lease: OperationLease<C>,
     pub(super) capacity: watch::Sender<u64>,
 }
 
-impl Drop for PooledDatagram {
+impl<C: SessionConnection> Drop for PooledDatagram<C> {
     fn drop(&mut self) {
         self._pool_permit.take();
-        self._stream_permit.take();
         notify_capacity(&self.capacity);
     }
 }
 
-impl Datagram for PooledDatagram {
+impl<C: SessionConnection> Datagram for PooledDatagram<C> {
     fn send_to<'a>(
         &'a mut self, target: &'a Endpoint, payload: &'a [u8],
     ) -> BoxFuture<'a, Result<(), DatagramError>> {

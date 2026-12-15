@@ -66,6 +66,7 @@ pub(crate) enum OutboundConfig {
         udp_relay_mode: UdpRelayMode,
         heartbeat: Option<Duration>,
         mux: Mux,
+        shutdown_grace: Duration,
     },
     #[cfg(feature = "http3")]
     Hysteria2 {
@@ -76,6 +77,7 @@ pub(crate) enum OutboundConfig {
         bandwidth: Bandwidth,
         mux: Mux,
         obfs: Option<crate::config::Obfs>,
+        shutdown_grace: Duration,
     },
     Vless {
         server: Endpoint,
@@ -215,6 +217,7 @@ impl OutboundSpec {
                 udp_relay_mode,
                 heartbeat,
                 mux,
+                shutdown_grace,
             } => Arc::new(outbound::tuic::TuicOutbound {
                 server,
                 uuid,
@@ -226,6 +229,7 @@ impl OutboundSpec {
                 mux,
                 dialer: dialer.clone(),
                 metrics: Arc::clone(metrics),
+                shutdown_grace,
                 pool: OnceLock::new(),
             }),
             #[cfg(feature = "http3")]
@@ -237,6 +241,7 @@ impl OutboundSpec {
                 bandwidth,
                 mux,
                 obfs,
+                shutdown_grace,
             } => Arc::new(outbound::hysteria2::Hysteria2Outbound {
                 server,
                 password,
@@ -247,6 +252,7 @@ impl OutboundSpec {
                 obfs,
                 dialer: dialer.clone(),
                 metrics: Arc::clone(metrics),
+                shutdown_grace,
                 pool: OnceLock::new(),
             }),
             OutboundConfig::Vless {
