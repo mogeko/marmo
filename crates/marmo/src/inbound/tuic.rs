@@ -148,13 +148,14 @@ pub(crate) async fn serve_connection(
     }
 
     token.cancel();
-    connection.close(0, b"connection closed");
     let grace = context.limits.shutdown_grace;
     let drain = async { while tasks.join_next().await.is_some() {} };
     if timeout(grace, drain).await.is_err() {
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
     }
+    connection.close(0, b"connection closed");
+    let _ = timeout(Duration::from_secs(1), connection.wait_closed()).await;
 }
 
 struct PendingUni {

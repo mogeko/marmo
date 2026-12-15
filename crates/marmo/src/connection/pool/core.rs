@@ -1,7 +1,7 @@
 //! The session pool itself.
 
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -17,7 +17,7 @@ use super::config::{Backpressure, Selection, SessionPoolConfig, SlotLimits, rand
 use super::datagram::PooledDatagram;
 use super::error::{notify_capacity, shutdown, would_block};
 use super::packet::PacketSession;
-use super::slot::Slot;
+use super::slot::{OperationLease, Slot, SlotState};
 use super::stream::PooledStream;
 use super::traits::{SessionConnection, SessionDialer};
 use crate::session::BoxDatagram;
@@ -61,25 +61,12 @@ impl<C: SessionConnection> SessionPool<C> {
         })
     }
 
-    /// Spawns the task that closes connections and wakes waiters on shutdown.
+    /// Spawns the task that retires, drains, and closes connections on shutdown.
     pub(crate) fn supervisor(self: &Arc<Self>) -> JoinHandle<()> {
         let pool = Arc::clone(self);
         self.runtime.spawn(async move {
             pool.token.cancelled().await;
-            let slots = {
-                let mut slots = pool
-                    .slots
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                slots.drain(..).collect::<Vec<_>>()
-            };
-            for slot in &slots {
-                slot.connection.close();
-            }
-            for slot in &slots {
-                slot.connection.wait_closed().await;
-            }
-            notify_capacity(&pool.capacity);
+            pool.shutdown().await;
         })
     }
 
@@ -104,8 +91,7 @@ impl<C: SessionConnection> SessionPool<C> {
                 filled = true;
                 preferred = Some(self.dial_slot(connection_permit).await?);
             }
-            if let Some((slot, stream_permit)) = self.select(preferred.take()) {
-                let guard = CapacityGuard::new(stream_permit, self.capacity.clone());
+            if let Some((slot, lease)) = self.select(preferred.take()) {
                 let opened = if slot.connection.is_packet() {
                     let session = Arc::new(PacketSession {
                         pool: Arc::clone(self),
@@ -121,12 +107,12 @@ impl<C: SessionConnection> SessionPool<C> {
                         return Ok(Box::new(PooledStream {
                             inner: stream,
                             _pool_permit: Some(pool_permit),
-                            _stream_permit: Some(guard.take()),
+                            _lease: lease,
                             capacity: self.capacity.clone(),
                         }));
                     }
                     Err(error) => {
-                        drop(guard);
+                        drop(lease);
                         if error.kind() == io::ErrorKind::WouldBlock {
                             if self.config.backpressure == Backpressure::Reject {
                                 return Err(error);
@@ -156,7 +142,7 @@ impl<C: SessionConnection> SessionPool<C> {
 
     /// Opens one logical datagram session, or returns `None` when unsupported.
     pub(crate) async fn open_datagram(
-        &self, target: Option<&Endpoint>,
+        self: &Arc<Self>, target: Option<&Endpoint>,
     ) -> io::Result<Option<BoxDatagram>> {
         let pool_permit = self.acquire_in_flight().await?;
         let mut capacity = self.capacity.subscribe();
@@ -175,20 +161,19 @@ impl<C: SessionConnection> SessionPool<C> {
                 filled = true;
                 preferred = Some(self.dial_slot(connection_permit).await?);
             }
-            if let Some((slot, stream_permit)) = self.select(preferred.take()) {
-                let guard = CapacityGuard::new(stream_permit, self.capacity.clone());
+            if let Some((slot, lease)) = self.select(preferred.take()) {
                 match slot.connection.open_datagram(target).await {
                     Ok(Some(datagram)) => {
                         return Ok(Some(Box::new(PooledDatagram {
                             inner: datagram,
                             _pool_permit: Some(pool_permit),
-                            _stream_permit: Some(guard.take()),
+                            _lease: lease,
                             capacity: self.capacity.clone(),
                         })));
                     }
                     Ok(None) => return Ok(None),
                     Err(error) => {
-                        drop(guard);
+                        drop(lease);
                         if error.kind() == io::ErrorKind::WouldBlock {
                             if self.config.backpressure == Backpressure::Reject {
                                 return Err(error);
@@ -242,7 +227,7 @@ impl<C: SessionConnection> SessionPool<C> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .filter(|slot| !slot.migration)
+            .filter(|slot| !slot.migration && slot.state() != SlotState::Closed)
             .count()
     }
 
@@ -252,11 +237,16 @@ impl<C: SessionConnection> SessionPool<C> {
             && self.active_connection_count() < self.config.max_connections
     }
 
-    async fn dial_slot(&self, permit: OwnedSemaphorePermit) -> io::Result<Arc<Slot<C>>> {
+    async fn dial_slot(self: &Arc<Self>, permit: OwnedSemaphorePermit) -> io::Result<Arc<Slot<C>>> {
         let guard = CapacityGuard::new(permit, self.capacity.clone());
         let connection = self.dialer.dial().await?;
         let permit = guard.take();
-        Ok(self.push_slot(connection, permit, false))
+        let slot = self.push_slot(connection, permit, false);
+        if self.token.is_cancelled() {
+            self.remove(&slot);
+            return Err(shutdown());
+        }
+        Ok(slot)
     }
 
     fn push_slot(
@@ -266,14 +256,16 @@ impl<C: SessionConnection> SessionPool<C> {
         let slot = Arc::new(Slot {
             connection,
             streams: Arc::new(Semaphore::new(self.config.max_streams_per_connection)),
-            closed: AtomicBool::new(false),
+            stream_capacity: self.config.max_streams_per_connection,
+            operations: Arc::new(Semaphore::new(self.config.max_operations_per_connection)),
+            operation_capacity: self.config.max_operations_per_connection,
+            state: AtomicU8::new(SlotState::Active as u8),
             created: Instant::now(),
             uses: AtomicU32::new(0),
             max_uses: limits.max_uses,
             max_age: limits.max_age,
             max_requests: limits.max_requests,
             migration,
-            posts: AtomicU32::new(0),
             _connection_permit: permit,
         });
         self.slots
@@ -284,134 +276,7 @@ impl<C: SessionConnection> SessionPool<C> {
         slot
     }
 
-    pub(super) fn request_ready(&self, slot: &Slot<C>) -> bool {
-        if slot.closed.load(Ordering::Acquire) || slot.connection.is_closed() {
-            return false;
-        }
-        if let Some(age) = slot.max_age
-            && slot.created.elapsed() >= age
-        {
-            return false;
-        }
-        if let Some(max) = slot.max_requests
-            && slot.connection.requests() >= max
-        {
-            return false;
-        }
-        true
-    }
-
-    pub(super) async fn migration_slot(self: &Arc<Self>) -> Option<Arc<Slot<C>>> {
-        self.prune();
-        let eligible = {
-            let slots = self
-                .slots
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            slots
-                .iter()
-                .filter(|slot| {
-                    slot.migration
-                        && slot.posts.load(Ordering::Acquire)
-                            < self.config.max_streams_per_connection as u32
-                        && self.request_ready(slot)
-                })
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        if let Some(slot) = eligible
-            .get(random_index(eligible.len()).unwrap_or(0))
-            .cloned()
-        {
-            return Some(slot);
-        }
-        let permit = self.migrations.clone().try_acquire_owned().ok()?;
-        let connection = self.dialer.dial().await.ok()?;
-        Some(self.push_slot(connection, permit, true))
-    }
-
-    fn select(
-        &self, preferred: Option<Arc<Slot<C>>>,
-    ) -> Option<(Arc<Slot<C>>, OwnedSemaphorePermit)> {
-        if let Some(slot) = preferred
-            && let Some(permit) = self.reserve(&slot)
-        {
-            return Some((slot, permit));
-        }
-        let eligible = {
-            let slots = self
-                .slots
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            slots
-                .iter()
-                .filter(|slot| {
-                    !slot.migration && !self.exhausted(slot) && slot.streams.available_permits() > 0
-                })
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        if eligible.is_empty() {
-            return None;
-        }
-        let start = self.cursor.fetch_add(1, Ordering::Relaxed);
-        match self.config.selection {
-            Selection::RoundRobin => {
-                for offset in 0..eligible.len() {
-                    let slot = &eligible[(start + offset) % eligible.len()];
-                    if let Some(permit) = self.reserve(slot) {
-                        return Some((Arc::clone(slot), permit));
-                    }
-                }
-            }
-            Selection::Random => {
-                let index = random_index(eligible.len()).unwrap_or(start % eligible.len());
-                for offset in 0..eligible.len() {
-                    let slot = &eligible[(index + offset) % eligible.len()];
-                    if let Some(permit) = self.reserve(slot) {
-                        return Some((Arc::clone(slot), permit));
-                    }
-                }
-            }
-            Selection::LeastLoaded => {
-                let mut best = None;
-                for offset in 0..eligible.len() {
-                    let slot = &eligible[(start + offset) % eligible.len()];
-                    let free = slot.streams.available_permits();
-                    if free > 0 && best.is_none_or(|(best_free, _)| free > best_free) {
-                        best = Some((free, slot));
-                    }
-                }
-                if let Some((_, slot)) = best
-                    && let Some(permit) = self.reserve(slot)
-                {
-                    return Some((Arc::clone(slot), permit));
-                }
-                for slot in &eligible {
-                    if let Some(permit) = self.reserve(slot) {
-                        return Some((Arc::clone(slot), permit));
-                    }
-                }
-            }
-        }
-        None
-    }
-
-    fn reserve(&self, slot: &Arc<Slot<C>>) -> Option<OwnedSemaphorePermit> {
-        if self.exhausted(slot) {
-            return None;
-        }
-        let permit = slot.streams.clone().try_acquire_owned().ok()?;
-        if !self.record_use(slot) {
-            return None;
-        }
-        Some(permit)
-    }
-
-    fn exhausted(&self, slot: &Slot<C>) -> bool {
-        if slot.closed.load(Ordering::Acquire) || slot.connection.is_closed() {
-            return true;
-        }
+    fn budgets_exhausted(&self, slot: &Slot<C>) -> bool {
         if let Some(max) = slot.max_uses
             && slot.uses.load(Ordering::Acquire) >= max
         {
@@ -428,6 +293,172 @@ impl<C: SessionConnection> SessionPool<C> {
             return true;
         }
         false
+    }
+
+    pub(super) fn request_ready(&self, slot: &Slot<C>) -> bool {
+        slot.is_active() && !slot.connection.is_closed() && !self.budgets_exhausted(slot)
+    }
+
+    pub(super) fn try_lease(
+        self: &Arc<Self>, slot: &Arc<Slot<C>>, require_ready: bool,
+    ) -> Option<OperationLease<C>> {
+        self.try_lease_inner(slot, require_ready, false)
+    }
+
+    fn try_session_lease(
+        self: &Arc<Self>, slot: &Arc<Slot<C>>, require_ready: bool,
+    ) -> Option<OperationLease<C>> {
+        self.try_lease_inner(slot, require_ready, true)
+    }
+
+    fn try_lease_inner(
+        self: &Arc<Self>, slot: &Arc<Slot<C>>, require_ready: bool, session: bool,
+    ) -> Option<OperationLease<C>> {
+        if !slot.is_active() || slot.connection.is_closed() {
+            return None;
+        }
+        if require_ready && !self.request_ready(slot) {
+            return None;
+        }
+        let operation = slot.operations.clone().try_acquire_owned().ok()?;
+        let session_permit = if session {
+            Some(slot.streams.clone().try_acquire_owned().ok()?)
+        } else {
+            None
+        };
+        if !slot.is_active()
+            || slot.connection.is_closed()
+            || (require_ready && !self.request_ready(slot))
+        {
+            return None;
+        }
+        Some(OperationLease::new(self, slot, operation, session_permit))
+    }
+
+    pub(super) async fn migration_slot(
+        self: &Arc<Self>,
+    ) -> Option<(Arc<Slot<C>>, OperationLease<C>)> {
+        self.prune();
+        let eligible = {
+            let slots = self
+                .slots
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            slots
+                .iter()
+                .filter(|slot| {
+                    slot.migration
+                        && self.request_ready(slot)
+                        && slot.operations.available_permits() > 0
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        if !eligible.is_empty() {
+            let start = random_index(eligible.len()).unwrap_or(0);
+            for offset in 0..eligible.len() {
+                let slot = &eligible[(start + offset) % eligible.len()];
+                if let Some(lease) = self.try_lease(slot, true) {
+                    return Some((Arc::clone(slot), lease));
+                }
+            }
+        }
+        let permit = self.migrations.clone().try_acquire_owned().ok()?;
+        let guard = CapacityGuard::new(permit, self.capacity.clone());
+        let connection = self.dialer.dial().await.ok()?;
+        let permit = guard.take();
+        let slot = self.push_slot(connection, permit, true);
+        if self.token.is_cancelled() {
+            self.remove(&slot);
+            return None;
+        }
+        let lease = self.try_lease(&slot, true)?;
+        Some((slot, lease))
+    }
+
+    fn select(
+        self: &Arc<Self>, preferred: Option<Arc<Slot<C>>>,
+    ) -> Option<(Arc<Slot<C>>, OperationLease<C>)> {
+        if let Some(slot) = preferred
+            && let Some(lease) = self.reserve(&slot)
+        {
+            return Some((slot, lease));
+        }
+        let eligible = {
+            let slots = self
+                .slots
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            slots
+                .iter()
+                .filter(|slot| {
+                    !slot.migration
+                        && !self.exhausted(slot)
+                        && slot.streams.available_permits() > 0
+                        && slot.operations.available_permits() > 0
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        if eligible.is_empty() {
+            return None;
+        }
+        let start = self.cursor.fetch_add(1, Ordering::Relaxed);
+        match self.config.selection {
+            Selection::RoundRobin => {
+                for offset in 0..eligible.len() {
+                    let slot = &eligible[(start + offset) % eligible.len()];
+                    if let Some(lease) = self.reserve(slot) {
+                        return Some((Arc::clone(slot), lease));
+                    }
+                }
+            }
+            Selection::Random => {
+                let index = random_index(eligible.len()).unwrap_or(start % eligible.len());
+                for offset in 0..eligible.len() {
+                    let slot = &eligible[(index + offset) % eligible.len()];
+                    if let Some(lease) = self.reserve(slot) {
+                        return Some((Arc::clone(slot), lease));
+                    }
+                }
+            }
+            Selection::LeastLoaded => {
+                let mut best = None;
+                for offset in 0..eligible.len() {
+                    let slot = &eligible[(start + offset) % eligible.len()];
+                    let free = slot.streams.available_permits();
+                    if free > 0 && best.is_none_or(|(best_free, _)| free > best_free) {
+                        best = Some((free, slot));
+                    }
+                }
+                if let Some((_, slot)) = best
+                    && let Some(lease) = self.reserve(slot)
+                {
+                    return Some((Arc::clone(slot), lease));
+                }
+                for slot in &eligible {
+                    if let Some(lease) = self.reserve(slot) {
+                        return Some((Arc::clone(slot), lease));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn reserve(self: &Arc<Self>, slot: &Arc<Slot<C>>) -> Option<OperationLease<C>> {
+        if self.exhausted(slot) {
+            return None;
+        }
+        let lease = self.try_session_lease(slot, true)?;
+        if !self.record_use(slot) {
+            return None;
+        }
+        Some(lease)
+    }
+
+    fn exhausted(&self, slot: &Slot<C>) -> bool {
+        !slot.is_active() || slot.connection.is_closed() || self.budgets_exhausted(slot)
     }
 
     fn record_use(&self, slot: &Slot<C>) -> bool {
@@ -456,41 +487,136 @@ impl<C: SessionConnection> SessionPool<C> {
         }
     }
 
-    fn prune(&self) {
-        let mut removed = false;
+    fn prune(self: &Arc<Self>) {
+        let candidates = {
+            let slots = self
+                .slots
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for slot in slots.iter() {
+                let dead = slot.connection.is_closed();
+                let exhausted_idle = !slot.migration && slot.idle() && self.budgets_exhausted(slot);
+                if slot.is_active() && (dead || exhausted_idle) && slot.retire() {
+                    slot.connection.retire();
+                }
+            }
+            slots
+                .iter()
+                .filter(|slot| slot.state() == SlotState::Retired && slot.idle())
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        for slot in candidates {
+            self.start_drain_if_idle(&slot);
+        }
+    }
+
+    fn remove(self: &Arc<Self>, slot: &Arc<Slot<C>>) {
+        if slot.retire() {
+            slot.connection.retire();
+        }
+        self.start_drain_if_idle(slot);
+        notify_capacity(&self.capacity);
+    }
+
+    pub(super) fn lease_released(self: &Arc<Self>, slot: &Arc<Slot<C>>) {
+        if slot.is_active()
+            && !slot.migration
+            && slot.idle()
+            && self.budgets_exhausted(slot)
+            && slot.retire()
+        {
+            slot.connection.retire();
+        }
+        self.start_drain_if_idle(slot);
+        notify_capacity(&self.capacity);
+    }
+
+    fn start_drain_if_idle(self: &Arc<Self>, slot: &Arc<Slot<C>>) {
+        if !slot.idle() || !slot.begin_drain() {
+            return;
+        }
+        let pool = Arc::clone(self);
+        let slot = Arc::clone(slot);
+        self.runtime.spawn(async move {
+            slot.connection.close();
+            slot.connection.wait_closed().await;
+            pool.finish_slot(slot);
+        });
+    }
+
+    fn finish_slot(&self, slot: Arc<Slot<C>>) {
+        slot.mark_closed();
         {
             let mut slots = self
                 .slots
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            slots.retain(|slot| {
-                let dead = slot.closed.load(Ordering::Acquire) || slot.connection.is_closed();
-                let idle = slot.streams.available_permits()
-                    == self.config.max_streams_per_connection
-                    && slot.posts.load(Ordering::Acquire) == 0;
-                let retire = dead || (idle && self.exhausted(slot));
-                if retire {
-                    slot.closed.store(true, Ordering::Release);
-                    slot.connection.close();
-                    removed = true;
-                }
-                !retire
-            });
+            slots.retain(|candidate| !Arc::ptr_eq(candidate, &slot));
         }
-        if removed {
-            notify_capacity(&self.capacity);
-        }
+        drop(slot);
+        notify_capacity(&self.capacity);
     }
 
-    fn remove(&self, slot: &Arc<Slot<C>>) {
-        slot.closed.store(true, Ordering::Release);
-        slot.connection.close();
-        let mut slots = self
+    fn retire_all(self: &Arc<Self>) -> Vec<Arc<Slot<C>>> {
+        let slots = self
             .slots
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        slots.retain(|candidate| !Arc::ptr_eq(candidate, slot));
-        drop(slots);
+        for slot in slots.iter() {
+            if slot.retire() {
+                slot.connection.retire();
+            }
+        }
+        slots.clone()
+    }
+
+    async fn shutdown(self: &Arc<Self>) {
+        let mut capacity = self.capacity.subscribe();
+        let deadline = tokio::time::sleep(self.config.shutdown_grace);
+        tokio::pin!(deadline);
+        let drained = loop {
+            let slots = self.retire_all();
+            if slots.iter().all(|slot| slot.idle()) {
+                break true;
+            }
+            tokio::select! {
+                _ = &mut deadline => break false,
+                changed = capacity.changed() => {
+                    if changed.is_err() {
+                        break false;
+                    }
+                }
+            }
+        };
+        loop {
+            let slots = self.retire_all();
+            if slots.is_empty() {
+                break;
+            }
+            if drained {
+                for slot in &slots {
+                    self.start_drain_if_idle(slot);
+                }
+            } else {
+                for slot in &slots {
+                    if slot.begin_drain() {
+                        let pool = Arc::clone(self);
+                        let slot = Arc::clone(slot);
+                        self.runtime.spawn(async move {
+                            slot.connection.abort();
+                            slot.connection.wait_closed().await;
+                            pool.finish_slot(slot);
+                        });
+                    } else if slot.state() == SlotState::Draining {
+                        slot.connection.abort();
+                    }
+                }
+            }
+            if capacity.changed().await.is_err() {
+                break;
+            }
+        }
         notify_capacity(&self.capacity);
     }
 }

@@ -81,6 +81,7 @@ ADR-0017 onward.
 | [0055](0055-xhttp-packet-migration.md) | XHTTP packet-up POST migration | Accepted (2026-12-13) | `PacketPoster` boundary; bounded migration pool; fallback to current connection; XHTTP H2/H3 stream budget 128; schema 3 |
 | [0056](0056-module-concept-paths.md) | Module concept paths and facades | Accepted (2026-12-14) | concept tree with thin facades; dependency direction; public concept paths only; no compatibility shims; no new crate |
 | [0057](0057-capability-features.md) | Capability features for optional transports | Accepted (2026-12-14) | additive `tls`/`ws`/`http2`/`quic`/`http3` gates; default transports; DNS still opt-in; no backend selection |
+| [0058](0058-graceful-stream-completion.md) | Graceful stream completion and connection retirement | Accepted (2026-12-15) | lifecycle boundary for current/future transports: operation leases, owner retire/drain/close, graceful adapter shutdown |
 
 ADR-0001, 0003, 0007, 0010, 0013, and 0014 are superseded. ADR-0009 is
 superseded only in its license half; its clean-room protocol rule remains in

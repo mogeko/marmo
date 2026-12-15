@@ -9,8 +9,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
 
-use super::config::MAX_SESSIONS;
+use super::config::{MAX_SESSIONS, QUEUE_WRITES};
+use super::connection::{MuxCoolConnection, WriteCommand};
 use super::*;
+use crate::connection::pool::SessionConnection;
 use crate::connection::{MuxReader, MuxWriter};
 
 struct EchoDialer {
@@ -128,4 +130,67 @@ async fn echoes_udp_datagrams() {
     drop(datagram);
     token.cancel();
     supervisor.await.expect("supervisor");
+}
+
+#[tokio::test]
+async fn cancelled_tcp_open_removes_the_preinserted_session() {
+    let (client, _server) = tokio::io::duplex(1);
+    let token = CancellationToken::new();
+    let connection = MuxCoolConnection::start(Box::new(client), token.clone(), 0).expect("start");
+    // Fill the writer queue while the peer is not reading, so the New frame
+    // send in open_stream stays pending until the future is cancelled.
+    for _ in 0..=QUEUE_WRITES {
+        if connection.writer.try_send(WriteCommand::KeepAlive).is_err() {
+            break;
+        }
+    }
+    let target = Endpoint::from_domain("example.com", 80).expect("target");
+    let mut open = Box::pin(<MuxCoolConnection as SessionConnection>::open_stream(
+        &connection,
+        Some(&target),
+    ));
+    let poll = futures_util_poll(&mut open);
+    assert!(poll.is_pending(), "open should wait for writer capacity");
+    drop(open);
+    assert!(connection.state.sessions.lock().unwrap().is_empty());
+    assert_eq!(connection.state.count.load(Ordering::SeqCst), 0);
+    SessionConnection::close(&connection);
+    SessionConnection::wait_closed(&connection).await;
+}
+
+fn futures_util_poll<F: std::future::Future + Unpin>(future: &mut F) -> std::task::Poll<F::Output> {
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    std::future::Future::poll(std::pin::Pin::new(future), &mut context)
+}
+
+#[tokio::test]
+async fn remote_end_drains_buffered_downlink_frames() {
+    let (client, server) = tokio::io::duplex(64 * 1024);
+    let token = CancellationToken::new();
+    let connection = MuxCoolConnection::start(Box::new(client), token.clone(), 0).expect("start");
+    let peer = tokio::spawn(async move {
+        let (read, write) = tokio::io::split(server);
+        let mut frames = MuxReader::new(read, &[]).expect("mux reader");
+        let mut writer = MuxWriter::new(write);
+        let frame = frames.next().await.expect("frame").expect("some frame");
+        assert_eq!(frame.meta.status, STATUS_NEW);
+        writer
+            .keep(frame.meta.session, None, b"reply")
+            .await
+            .expect("keep");
+        writer.end(frame.meta.session).await.expect("end");
+    });
+    let target = Endpoint::from_domain("example.com", 80).expect("target");
+    let mut stream =
+        <MuxCoolConnection as SessionConnection>::open_stream(&connection, Some(&target))
+            .await
+            .expect("open");
+    let mut payload = [0_u8; 5];
+    stream.read_exact(&mut payload).await.expect("read reply");
+    assert_eq!(&payload, b"reply");
+    let mut eof = [0_u8; 1];
+    assert_eq!(stream.read(&mut eof).await.expect("eof"), 0);
+    peer.await.expect("peer");
+    SessionConnection::close(&connection);
+    SessionConnection::wait_closed(&connection).await;
 }

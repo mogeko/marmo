@@ -7,7 +7,7 @@ use std::sync::Arc;
 use marmo_net::Endpoint;
 use marmo_transport::h3::{H3Client, H3ClientConnection, H3ClientOptions};
 use marmo_transport::quic::{QuicClientEndpoint, QuicCongestion};
-use marmo_transport::stream::BoxFuture;
+use marmo_transport::stream::{BoxFuture, ConnectionLifecycle};
 use marmo_transport::xhttp::PacketPost;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
@@ -53,8 +53,26 @@ impl SessionConnection for H3Connection {
         })
     }
 
+    fn retire(&self) {
+        ConnectionLifecycle::retire(&self.inner);
+    }
+
+    fn close(&self) {
+        ConnectionLifecycle::close(&self.inner);
+    }
+
+    fn abort(&self) {
+        ConnectionLifecycle::abort(&self.inner);
+    }
+
+    fn wait_closed(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.inner.wait_closed().await;
+        })
+    }
+
     fn is_closed(&self) -> bool {
-        self.inner.is_closed()
+        ConnectionLifecycle::is_closed(&self.inner)
     }
 
     fn requests(&self) -> u32 {

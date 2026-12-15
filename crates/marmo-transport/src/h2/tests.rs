@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use http::{Method, Request, Response, StatusCode, header};
-use tokio::sync::oneshot;
 
 use super::client::{ActivityStream, ReadActivity};
 use super::stream::validate_options;
@@ -345,7 +344,6 @@ async fn xhttp_counts_stream_one_requests() {
 #[tokio::test]
 async fn xhttp_counts_stream_up_requests() {
     let (client_io, server_io) = duplex(1024 * 1024);
-    let (done_tx, done_rx) = oneshot::channel();
     let task = tokio::spawn(async move {
         let mut connection = xhttp_up_server("/xhttp")
             .accept_connection(Box::new(server_io))
@@ -356,7 +354,6 @@ async fn xhttp_counts_stream_up_requests() {
             .await
             .expect("connection")
             .expect("stream");
-        let _ = done_rx.await;
     });
 
     let connection = xhttp_up_client("/xhttp")
@@ -365,7 +362,6 @@ async fn xhttp_counts_stream_up_requests() {
         .expect("handshake");
     let _stream = connection.open_stream().await.expect("open");
     assert_eq!(connection.requests(), 2);
-    let _ = done_tx.send(());
     task.await.expect("server task");
 }
 
@@ -405,7 +401,6 @@ async fn xhttp_stream_up_echoes() {
 #[tokio::test]
 async fn xhttp_packet_up_echoes() {
     let (client_io, server_io) = duplex(1024 * 1024);
-    let (done_tx, done_rx) = oneshot::channel();
     let task = tokio::spawn(async move {
         let mut connection = xhttp_packet_server("/xhttp")
             .accept_connection(Box::new(server_io))
@@ -420,7 +415,6 @@ async fn xhttp_packet_up_echoes() {
         stream.read_exact(&mut buffer).await.expect("read");
         stream.write_all(&buffer).await.expect("write");
         stream.shutdown().await.expect("shutdown");
-        let _ = done_rx.await;
     });
 
     let mut stream = xhttp_packet_client("/xhttp")
@@ -431,7 +425,6 @@ async fn xhttp_packet_up_echoes() {
     let mut buffer = [0_u8; 4];
     stream.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"ping");
-    let _ = done_tx.send(());
     task.await.expect("server task");
 }
 
@@ -504,7 +497,6 @@ async fn xhttp_auto_accepts_stream_up() {
 #[tokio::test]
 async fn xhttp_auto_accepts_packet_up() {
     let (client_io, server_io) = duplex(1024 * 1024);
-    let (done_tx, done_rx) = oneshot::channel();
     let task = tokio::spawn(async move {
         let mut connection = xhttp_auto_server("/xhttp")
             .accept_connection(Box::new(server_io))
@@ -519,7 +511,6 @@ async fn xhttp_auto_accepts_packet_up() {
         stream.read_exact(&mut buffer).await.expect("read");
         stream.write_all(&buffer).await.expect("write");
         stream.shutdown().await.expect("shutdown");
-        let _ = done_rx.await;
     });
 
     let mut stream = xhttp_packet_client("/xhttp")
@@ -530,14 +521,12 @@ async fn xhttp_auto_accepts_packet_up() {
     let mut buffer = [0_u8; 4];
     stream.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"ping");
-    let _ = done_tx.send(());
     task.await.expect("server task");
 }
 
 #[tokio::test]
 async fn xhttp_auto_client_uses_packet_up() {
     let (client_io, server_io) = duplex(1024 * 1024);
-    let (done_tx, done_rx) = oneshot::channel();
     let task = tokio::spawn(async move {
         let mut connection = xhttp_auto_server("/xhttp")
             .accept_connection(Box::new(server_io))
@@ -552,7 +541,6 @@ async fn xhttp_auto_client_uses_packet_up() {
         stream.read_exact(&mut buffer).await.expect("read");
         stream.write_all(&buffer).await.expect("write");
         stream.shutdown().await.expect("shutdown");
-        let _ = done_rx.await;
     });
 
     let mut stream = xhttp_auto_client("/xhttp")
@@ -563,7 +551,6 @@ async fn xhttp_auto_client_uses_packet_up() {
     let mut buffer = [0_u8; 4];
     stream.read_exact(&mut buffer).await.expect("read");
     assert_eq!(&buffer, b"ping");
-    let _ = done_tx.send(());
     task.await.expect("server task");
 }
 
@@ -916,10 +903,6 @@ async fn multiplexes_streams_on_one_connection() {
                 let mut buffer = [0_u8; 4];
                 stream.read_exact(&mut buffer).await.expect("read");
                 stream.write_all(&buffer).await.expect("write");
-                // Keep the stream open until the client half-closes so a
-                // drop cannot reset the response before it is read.
-                let mut eof = [0_u8; 1];
-                let _ = stream.read(&mut eof).await;
                 stream.shutdown().await.expect("shutdown");
             }));
         }
@@ -1181,4 +1164,52 @@ async fn keepalive_pings_an_idle_connection() {
     assert_eq!(&buffer, b"ping");
     stream.shutdown().await.expect("shutdown");
     task.await.expect("server task");
+}
+
+#[tokio::test]
+async fn retirement_blocks_new_streams_and_keeps_active_streams_alive() {
+    use crate::stream::ConnectionLifecycle;
+
+    let (client_io, server_io) = duplex(1024 * 1024);
+    let task = tokio::spawn(async move {
+        let mut connection = server("/")
+            .accept_connection(Box::new(server_io))
+            .await
+            .expect("accept connection");
+        let mut stream = connection
+            .accept_stream()
+            .await
+            .expect("connection")
+            .expect("stream");
+        let mut buffer = [0_u8; 4];
+        stream.read_exact(&mut buffer).await.expect("read");
+        stream.write_all(&buffer).await.expect("write");
+        stream.shutdown().await.expect("shutdown");
+    });
+
+    let connection = client("/")
+        .handshake(Box::new(client_io))
+        .await
+        .expect("handshake");
+    let mut stream = connection.open_stream().await.expect("stream");
+    connection.retire();
+    assert!(matches!(
+        connection.open_stream().await,
+        Err(H2Error::Closed)
+    ));
+    stream.write_all(b"ping").await.expect("write");
+    stream.shutdown().await.expect("shutdown");
+    let mut buffer = [0_u8; 4];
+    stream.read_exact(&mut buffer).await.expect("read");
+    assert_eq!(&buffer, b"ping");
+    drop(stream);
+    connection.close();
+    tasksettled(task).await;
+}
+
+async fn tasksettled(task: tokio::task::JoinHandle<()>) {
+    timeout(Duration::from_secs(2), task)
+        .await
+        .expect("server task timeout")
+        .expect("server task");
 }

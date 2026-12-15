@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use marmo_net::Endpoint;
 use marmo_transport::h2::{H2Client, H2ClientConnection, H2ClientOptions, H2Mode};
-use marmo_transport::stream::{BoxFuture, BoxStream, Layer};
+use marmo_transport::stream::{BoxFuture, BoxStream, ConnectionLifecycle, Layer};
 use marmo_transport::xhttp::PacketPost;
 
 use crate::connection::pool::{SessionConnection, SessionDialer, SessionPool};
@@ -85,8 +85,26 @@ impl SessionConnection for H2Connection {
         })
     }
 
+    fn retire(&self) {
+        ConnectionLifecycle::retire(&self.inner);
+    }
+
+    fn close(&self) {
+        ConnectionLifecycle::close(&self.inner);
+    }
+
+    fn abort(&self) {
+        ConnectionLifecycle::abort(&self.inner);
+    }
+
+    fn wait_closed(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.inner.wait_closed().await;
+        })
+    }
+
     fn is_closed(&self) -> bool {
-        self.inner.is_closed()
+        ConnectionLifecycle::is_closed(&self.inner)
     }
 
     fn requests(&self) -> u32 {

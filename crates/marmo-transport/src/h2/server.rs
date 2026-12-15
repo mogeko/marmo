@@ -21,11 +21,12 @@ use bytes::Bytes;
 use h2::{RecvStream, SendStream};
 use http::{Method, Request, Response, StatusCode, header};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{mpsc, oneshot};
-use tokio::task::JoinHandle;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::grpc::{self, GrpcRole, GrpcStream, HunkMode};
-use crate::stream::BoxStream;
+use crate::lifecycle::Lifecycle;
+use crate::stream::{BoxFuture, BoxStream, ConnectionLifecycle};
 use crate::xhttp::{
     self, XhttpAutoTable, XhttpMode, XhttpPacketTable, XhttpRequestKind, XhttpSessionRole,
     XhttpSessionTable,
@@ -159,6 +160,9 @@ impl H2Server {
             .auto
             .clone()
             .unwrap_or_else(|| Arc::new(XhttpAutoTable::new()));
+        let lifecycle = Lifecycle::new();
+        let driver_lifecycle = Arc::clone(&lifecycle);
+        let (shutdown, shutdown_rx) = watch::channel(false);
         let (sender, streams) = mpsc::channel(self.options.max_streams as usize);
         let driver = tokio::spawn(async move {
             DriveConfig {
@@ -168,23 +172,34 @@ impl H2Server {
                 packets,
                 autos: auto,
                 streams: sender,
+                lifecycle: driver_lifecycle,
             }
-            .run(connection)
+            .run(connection, shutdown_rx)
             .await;
         });
-        Ok(H2ServerConnection { streams, driver })
+        let abort = driver.abort_handle();
+        Ok(H2ServerConnection {
+            streams,
+            shutdown,
+            abort,
+            lifecycle,
+            _driver: driver,
+        })
     }
 }
 
 /// One HTTP/2 server connection that accepts multiple streams.
 pub struct H2ServerConnection {
     streams: mpsc::Receiver<Result<BoxStream, H2Error>>,
-    driver: JoinHandle<()>,
+    shutdown: watch::Sender<bool>,
+    abort: AbortHandle,
+    lifecycle: Arc<Lifecycle>,
+    _driver: JoinHandle<()>,
 }
 
 impl Drop for H2ServerConnection {
     fn drop(&mut self) {
-        self.driver.abort();
+        self.signal_shutdown();
     }
 }
 
@@ -199,6 +214,47 @@ impl H2ServerConnection {
     pub async fn accept_stream(&mut self) -> Option<Result<BoxStream, H2Error>> {
         self.streams.recv().await
     }
+
+    fn signal_shutdown(&self) {
+        self.lifecycle.retire();
+        self.shutdown.send_replace(true);
+    }
+
+    /// Resolves when every active stream lease has been released.
+    pub async fn wait_drained(&self) {
+        self.lifecycle.wait_drained().await;
+    }
+
+    /// Waits for the connection driver to finish closing.
+    pub async fn wait_closed(&self) {
+        self.lifecycle.wait_closed().await;
+    }
+}
+
+impl ConnectionLifecycle for H2ServerConnection {
+    fn retire(&self) {
+        self.signal_shutdown();
+    }
+
+    fn wait_drained(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.lifecycle.wait_drained().await;
+        })
+    }
+
+    fn close(&self) {
+        self.signal_shutdown();
+    }
+
+    fn abort(&self) {
+        self.lifecycle.retire();
+        self.lifecycle.close();
+        self.abort.abort();
+    }
+
+    fn is_closed(&self) -> bool {
+        self.lifecycle.is_closed()
+    }
 }
 
 struct DriveConfig {
@@ -208,12 +264,25 @@ struct DriveConfig {
     packets: Arc<XhttpPacketTable>,
     autos: Arc<XhttpAutoTable>,
     streams: mpsc::Sender<Result<BoxStream, H2Error>>,
+    lifecycle: Arc<Lifecycle>,
 }
 
 impl DriveConfig {
-    async fn run(self, mut connection: h2::server::Connection<BoxStream, Bytes>) {
+    async fn run(
+        self, mut connection: h2::server::Connection<BoxStream, Bytes>,
+        mut shutdown: watch::Receiver<bool>,
+    ) {
         let mut reap = tokio::time::interval(Duration::from_secs(5));
+        let mut closing = false;
         loop {
+            if !closing && *shutdown.borrow() {
+                connection.graceful_shutdown();
+                closing = true;
+                continue;
+            }
+            if closing && self.lifecycle.active() == 0 {
+                break;
+            }
             let accepted = tokio::select! {
                 _ = reap.tick() => {
                     self.sessions.expire();
@@ -221,6 +290,11 @@ impl DriveConfig {
                     self.autos.expire();
                     continue;
                 }
+                changed = shutdown.changed(), if !closing => {
+                    let _ = changed;
+                    continue;
+                }
+                () = self.lifecycle.wait_drained(), if closing => break,
                 accepted = connection.accept() => accepted,
             };
             let Some(accepted) = accepted else {
@@ -237,10 +311,16 @@ impl DriveConfig {
                 break;
             }
         }
+        self.lifecycle.close();
     }
 
     async fn send(&self, result: Result<BoxStream, H2Error>) -> bool {
-        self.streams.send(result).await.is_ok()
+        let _ = self.streams.send(result).await;
+        true
+    }
+
+    fn lease(&self) -> Option<crate::lifecycle::ActivityGuard> {
+        self.lifecycle.try_acquire()
     }
 
     async fn handle(
@@ -253,10 +333,13 @@ impl DriveConfig {
     }
 
     async fn dispatch(&self, mut parts: RequestParts) -> bool {
+        let Some(lease) = self.lease() else {
+            return true;
+        };
         let session = parts.session.take();
         let packet = parts.packet.take();
         let auto_request = parts.auto.take();
-        let stream = finish_stream(parts, KeepAlive::None);
+        let stream = finish_stream(parts, KeepAlive::Tracked { _lease: lease });
         if let Some(request) = auto_request {
             return self.dispatch_auto(request, stream).await;
         }

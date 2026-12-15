@@ -1,11 +1,15 @@
 //! One multiplexed QUIC connection (ADR-0035).
 
+use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytes::Bytes;
 use quinn::{Connection, SendDatagramError, VarInt};
 use tokio::sync::OwnedSemaphorePermit;
+
+use crate::lifecycle::Lifecycle;
+use crate::stream::{BoxFuture, ConnectionLifecycle};
 
 use super::QuicError;
 use super::stream::{QuicRecvStream, QuicSendStream, QuicStream};
@@ -14,6 +18,18 @@ struct ConnectionInner {
     connection: Connection,
     _permit: Option<OwnedSemaphorePermit>,
     brutal: Option<Arc<AtomicU64>>,
+    _endpoint: Option<Arc<dyn Any + Send + Sync>>,
+    lifecycle: Arc<Lifecycle>,
+    runtime: Option<tokio::runtime::Handle>,
+}
+
+impl ConnectionInner {
+    fn acquire(self: &Arc<Self>) -> Result<crate::lifecycle::ActivityGuard, QuicError> {
+        let keepalive: Arc<dyn Any + Send + Sync> = Arc::clone(self) as Arc<dyn Any + Send + Sync>;
+        self.lifecycle
+            .try_acquire_keeping(keepalive)
+            .ok_or(QuicError::Closed)
+    }
 }
 
 /// A cloneable QUIC connection.
@@ -29,13 +45,16 @@ pub struct QuicConnection {
 impl QuicConnection {
     pub(crate) fn new(
         connection: Connection, permit: Option<OwnedSemaphorePermit>,
-        brutal: Option<Arc<AtomicU64>>,
+        brutal: Option<Arc<AtomicU64>>, endpoint: Arc<dyn Any + Send + Sync>,
     ) -> Self {
         Self {
             inner: Arc::new(ConnectionInner {
                 connection,
                 _permit: permit,
                 brutal,
+                _endpoint: Some(endpoint),
+                lifecycle: Lifecycle::new(),
+                runtime: tokio::runtime::Handle::try_current().ok(),
             }),
         }
     }
@@ -51,46 +70,50 @@ impl QuicConnection {
 
     /// Opens one bidirectional stream.
     pub async fn open_bi(&self) -> Result<QuicStream, QuicError> {
+        let lease = self.inner.acquire()?;
         let (send, recv) = self
             .inner
             .connection
             .open_bi()
             .await
             .map_err(connection_error)?;
-        Ok(QuicStream::new(send, recv))
+        Ok(QuicStream::new(send, recv, lease))
     }
 
     /// Accepts the next bidirectional stream opened by the peer.
     pub async fn accept_bi(&self) -> Result<QuicStream, QuicError> {
+        let lease = self.inner.acquire()?;
         let (send, recv) = self
             .inner
             .connection
             .accept_bi()
             .await
             .map_err(connection_error)?;
-        Ok(QuicStream::new(send, recv))
+        Ok(QuicStream::new(send, recv, lease))
     }
 
     /// Opens one unidirectional send stream.
     pub async fn open_uni(&self) -> Result<QuicSendStream, QuicError> {
+        let lease = self.inner.acquire()?;
         let send = self
             .inner
             .connection
             .open_uni()
             .await
             .map_err(connection_error)?;
-        Ok(QuicSendStream::new(send))
+        Ok(QuicSendStream::new(send, lease))
     }
 
     /// Accepts the next unidirectional stream opened by the peer.
     pub async fn accept_uni(&self) -> Result<QuicRecvStream, QuicError> {
+        let lease = self.inner.acquire()?;
         let recv = self
             .inner
             .connection
             .accept_uni()
             .await
             .map_err(connection_error)?;
-        Ok(QuicRecvStream::new(recv))
+        Ok(QuicRecvStream::new(recv, lease))
     }
 
     /// Sends one unreliable, unordered datagram.
@@ -178,6 +201,46 @@ impl QuicConnection {
         self.inner
             .connection
             .close(VarInt::from_u32(error_code), reason);
+    }
+}
+
+impl ConnectionLifecycle for QuicConnection {
+    fn retire(&self) {
+        self.inner.lifecycle.retire();
+    }
+
+    fn wait_drained(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.inner.lifecycle.wait_drained().await;
+        })
+    }
+
+    fn close(&self) {
+        self.inner.lifecycle.close();
+        let close = self.inner.connection.clone();
+        if self.inner.lifecycle.active() == 0 {
+            close.close(VarInt::from_u32(0), b"QUIC connection closed");
+            return;
+        }
+        if let Some(runtime) = &self.inner.runtime {
+            let lifecycle = Arc::clone(&self.inner.lifecycle);
+            runtime.spawn(async move {
+                lifecycle.wait_drained().await;
+                close.close(VarInt::from_u32(0), b"QUIC connection closed");
+            });
+        }
+    }
+
+    fn abort(&self) {
+        self.inner.lifecycle.retire();
+        self.inner.lifecycle.close();
+        self.inner
+            .connection
+            .close(VarInt::from_u32(0), b"QUIC connection aborted");
+    }
+
+    fn is_closed(&self) -> bool {
+        self.inner.lifecycle.is_closed() || self.inner.connection.close_reason().is_some()
     }
 }
 

@@ -119,10 +119,13 @@ impl QuicClientEndpoint {
             .map_err(|_| QuicError::Timeout)?
             .map_err(|error| QuicError::Handshake(error.to_string()))?;
         verify_alpn(&connection, &self.alpn)?;
+        let endpoint: Arc<dyn std::any::Any + Send + Sync> =
+            Arc::clone(&self.inner) as Arc<dyn std::any::Any + Send + Sync>;
         Ok(QuicConnection::new(
             connection,
             Some(permit),
             self.brutal.clone(),
+            endpoint,
         ))
     }
 
@@ -242,10 +245,13 @@ impl QuicServerEndpoint {
             .map_err(|_| QuicError::Timeout)?
             .map_err(|error| QuicError::Handshake(error.to_string()))?;
         verify_alpn(&connection, &self.alpn)?;
+        let endpoint: Arc<dyn std::any::Any + Send + Sync> =
+            Arc::clone(&self.inner) as Arc<dyn std::any::Any + Send + Sync>;
         Ok(QuicConnection::new(
             connection,
             Some(permit),
             self.brutal.clone(),
+            endpoint,
         ))
     }
 

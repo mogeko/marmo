@@ -7,7 +7,7 @@ use marmo_transport::stream::BoxFuture;
 use marmo_transport::xhttp::{PacketPost, PacketPoster};
 
 use super::core::SessionPool;
-use super::slot::{PostGuard, Slot};
+use super::slot::Slot;
 use super::traits::SessionConnection;
 
 pub(super) struct PacketSession<C> {
@@ -25,19 +25,26 @@ impl<C: SessionConnection> PacketPoster for PacketSession<C> {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 Arc::clone(&guard)
             };
-            if self.pool.request_ready(&current) {
-                let _guard = PostGuard::new(&current);
+            if self.pool.request_ready(&current)
+                && let Some(lease) = self.pool.try_lease(&current, true)
+            {
+                let _lease = lease;
                 return current.connection.send_packet_post(post).await;
             }
-            if let Some(slot) = self.pool.migration_slot().await {
+            if let Some((slot, lease)) = self.pool.migration_slot().await {
                 *self
                     .current
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::clone(&slot);
-                let _guard = PostGuard::new(&slot);
+                let _lease = lease;
                 return slot.connection.send_packet_post(post).await;
             }
-            let _guard = PostGuard::new(&current);
+            let Some(_lease) = self.pool.try_lease(&current, false) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    "packet connection is retired",
+                ));
+            };
             current.connection.send_packet_post(post).await
         })
     }

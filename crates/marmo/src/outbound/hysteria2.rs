@@ -15,7 +15,7 @@ use marmo_proto::hysteria2::{
 };
 use marmo_transport::h3::{self, H3ClientGuard};
 use marmo_transport::quic::{QuicClientEndpoint, QuicConnection};
-use marmo_transport::stream::{BoxFuture, BoxStream};
+use marmo_transport::stream::{BoxFuture, BoxStream, ConnectionLifecycle};
 use tokio::io::AsyncWriteExt;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
@@ -51,6 +51,7 @@ pub(crate) struct Hysteria2Outbound {
     pub(crate) obfs: Option<Obfs>,
     pub(crate) dialer: Dialer,
     pub(crate) metrics: Arc<Metrics>,
+    pub(crate) shutdown_grace: std::time::Duration,
     pub(crate) pool: OnceLock<Arc<Hysteria2Pool>>,
 }
 
@@ -129,7 +130,7 @@ impl Outbound for Hysteria2Outbound {
             runtime.clone(),
             token.clone(),
             dialer,
-            pool_config(connections),
+            pool_config(connections, self.shutdown_grace),
         );
         let pool_supervisor = pool.supervisor();
         let _ = self.pool.set(pool);
@@ -153,15 +154,17 @@ impl Hysteria2Outbound {
     }
 }
 
-fn pool_config(connections: usize) -> SessionPoolConfig {
+fn pool_config(connections: usize, shutdown_grace: std::time::Duration) -> SessionPoolConfig {
     SessionPoolConfig {
         max_connections: connections,
         max_streams_per_connection: 64,
+        max_operations_per_connection: 64,
         max_in_flight: connections * 64,
         max_migrations: 0,
         backpressure: Backpressure::Wait,
         selection: Selection::LeastLoaded,
         reuse: ReusePolicy::default(),
+        shutdown_grace,
     }
 }
 
@@ -274,8 +277,7 @@ impl Hysteria2Connection {
 
     fn shutdown(&self) {
         self.token.cancel();
-        self.connection
-            .close(0, b"Hysteria2 pool connection closed");
+        ConnectionLifecycle::close(&self.connection);
     }
 
     async fn open_tcp(&self, target: &Endpoint) -> io::Result<BoxStream> {
@@ -438,8 +440,17 @@ impl SessionConnection for Arc<Hysteria2Connection> {
         Hysteria2Connection::is_closed(self)
     }
 
+    fn retire(&self) {
+        ConnectionLifecycle::retire(&self.connection);
+    }
+
     fn close(&self) {
         Hysteria2Connection::shutdown(self);
+    }
+
+    fn abort(&self) {
+        self.token.cancel();
+        ConnectionLifecycle::abort(&self.connection);
     }
 
     fn wait_closed(&self) -> BoxFuture<'_, ()> {
@@ -450,7 +461,7 @@ impl SessionConnection for Arc<Hysteria2Connection> {
 impl Drop for Hysteria2Connection {
     fn drop(&mut self) {
         self.token.cancel();
-        self.connection.close(0, b"Hysteria2 connection dropped");
+        ConnectionLifecycle::abort(&self.connection);
         self.metrics.record(MetricEvent::Hysteria2ConnectionClosed);
     }
 }

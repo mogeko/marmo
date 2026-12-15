@@ -11,6 +11,8 @@ pub mod grpc;
 pub mod h2;
 #[cfg(feature = "http3")]
 pub mod h3;
+#[cfg(any(feature = "http2", feature = "http3", feature = "quic"))]
+mod lifecycle;
 #[cfg(feature = "quic")]
 pub mod quic;
 pub mod relay;

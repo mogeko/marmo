@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use marmo_net::Endpoint;
 use marmo_transport::h2::{H2Error, H2Server, H2ServerConnection, H2ServerOptions};
-use marmo_transport::stream::{AcceptedStream, BoxFuture, BoxStream, Layer};
+use marmo_transport::stream::{AcceptedStream, BoxFuture, BoxStream, ConnectionLifecycle, Layer};
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -96,8 +96,16 @@ pub(crate) async fn serve(
         );
     }
 
+    connection.retire();
     connection_token.cancel();
     while tasks.join_next().await.is_some() {}
+    connection.close();
+    if tokio::time::timeout(context.limits.shutdown_grace, connection.wait_closed())
+        .await
+        .is_err()
+    {
+        connection.abort();
+    }
 }
 
 async fn handshake(

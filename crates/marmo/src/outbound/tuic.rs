@@ -15,7 +15,7 @@ use marmo_proto::tuic::{
     encode_dissociate, encode_packet,
 };
 use marmo_transport::quic::{QuicClientEndpoint, QuicConnection, QuicRecvStream};
-use marmo_transport::stream::{BoxFuture, BoxStream};
+use marmo_transport::stream::{BoxFuture, BoxStream, ConnectionLifecycle};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
@@ -62,6 +62,7 @@ pub(crate) struct TuicOutbound {
     pub(crate) mux: Mux,
     pub(crate) dialer: Dialer,
     pub(crate) metrics: Arc<Metrics>,
+    pub(crate) shutdown_grace: std::time::Duration,
     pub(crate) pool: OnceLock<Arc<TuicPool>>,
 }
 
@@ -140,7 +141,7 @@ impl Outbound for TuicOutbound {
             runtime.clone(),
             token.clone(),
             dialer,
-            pool_config(connections),
+            pool_config(connections, self.shutdown_grace),
         );
         let pool_supervisor = pool.supervisor();
         let _ = self.pool.set(pool);
@@ -161,15 +162,17 @@ impl TuicOutbound {
     }
 }
 
-fn pool_config(connections: usize) -> SessionPoolConfig {
+fn pool_config(connections: usize, shutdown_grace: std::time::Duration) -> SessionPoolConfig {
     SessionPoolConfig {
         max_connections: connections,
         max_streams_per_connection: 64,
+        max_operations_per_connection: 64,
         max_in_flight: connections * 64,
         max_migrations: 0,
         backpressure: Backpressure::Wait,
         selection: Selection::LeastLoaded,
         reuse: ReusePolicy::default(),
+        shutdown_grace,
     }
 }
 
@@ -289,7 +292,7 @@ impl TuicConnection {
 
     fn shutdown(&self) {
         self.token.cancel();
-        self.connection.close(0, b"TUIC pool connection closed");
+        ConnectionLifecycle::close(&self.connection);
     }
 
     async fn open_tcp(&self, target: &Endpoint) -> io::Result<BoxStream> {
@@ -542,8 +545,17 @@ impl SessionConnection for Arc<TuicConnection> {
         TuicConnection::is_closed(self)
     }
 
+    fn retire(&self) {
+        ConnectionLifecycle::retire(&self.connection);
+    }
+
     fn close(&self) {
         TuicConnection::shutdown(self);
+    }
+
+    fn abort(&self) {
+        self.token.cancel();
+        ConnectionLifecycle::abort(&self.connection);
     }
 
     fn wait_closed(&self) -> BoxFuture<'_, ()> {
@@ -554,7 +566,7 @@ impl SessionConnection for Arc<TuicConnection> {
 impl Drop for TuicConnection {
     fn drop(&mut self) {
         self.token.cancel();
-        self.connection.close(0, b"TUIC connection dropped");
+        ConnectionLifecycle::abort(&self.connection);
         self.metrics.record(MetricEvent::TuicConnectionClosed);
     }
 }

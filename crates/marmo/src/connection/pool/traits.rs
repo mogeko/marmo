@@ -56,10 +56,18 @@ pub(crate) trait SessionConnection: Send + Sync + 'static {
         Box::pin(async { Err(unsupported("packet upload is not supported")) })
     }
 
-    /// Starts cooperative shutdown without waiting.
+    /// Stops accepting new operations without disturbing active ones.
+    fn retire(&self) {}
+
+    /// Starts graceful transport shutdown after active leases have drained.
     fn close(&self) {}
 
-    /// Waits for carrier-owned tasks after `close`.
+    /// Forces shutdown when the drain grace expires.
+    fn abort(&self) {
+        self.close();
+    }
+
+    /// Waits for carrier-owned tasks after `close` or `abort`.
     fn wait_closed(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
     }

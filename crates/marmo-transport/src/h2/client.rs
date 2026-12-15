@@ -14,6 +14,7 @@
 //! Dropping one stream resets only that stream. Dropping a connection object
 //! closes the connection and fails every stream on it.
 
+use std::any::Any;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -25,10 +26,11 @@ use bytes::Bytes;
 use http::{Method, Request, StatusCode, header};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::grpc::{GrpcRole, GrpcStream};
-use crate::stream::BoxStream;
+use crate::lifecycle::{ActivityGuard, Lifecycle};
+use crate::stream::{BoxFuture, BoxStream, ConnectionLifecycle};
 use crate::xhttp::{self, XhttpMode, XhttpOptions};
 
 use super::error::H2Error;
@@ -75,6 +77,7 @@ impl H2Client {
             let _ = connection.await;
         });
         let abort = task.abort_handle();
+        let lifecycle = Lifecycle::new();
         let closed = Arc::new(AtomicBool::new(false));
         let keep_alive_task = match (self.options.keep_alive, ping, activity) {
             (Some(period), Some(mut ping), Some(activity)) if !period.is_zero() => {
@@ -108,6 +111,8 @@ impl H2Client {
                 task,
                 keep_alive_task,
                 closed,
+                lifecycle,
+                runtime: tokio::runtime::Handle::current(),
                 requests: AtomicU32::new(0),
             }),
         })
@@ -201,15 +206,27 @@ pub(super) struct ClientInner {
     task: JoinHandle<()>,
     keep_alive_task: Option<JoinHandle<()>>,
     closed: Arc<AtomicBool>,
+    lifecycle: Arc<Lifecycle>,
+    runtime: tokio::runtime::Handle,
     requests: AtomicU32,
 }
 
 impl Drop for ClientInner {
     fn drop(&mut self) {
+        self.lifecycle.close();
         self.task.abort();
         if let Some(task) = self.keep_alive_task.take() {
             task.abort();
         }
+    }
+}
+
+impl ClientInner {
+    fn acquire(self: &Arc<Self>) -> Result<ActivityGuard, H2Error> {
+        let keepalive: Arc<dyn Any + Send + Sync> = Arc::clone(self) as Arc<dyn Any + Send + Sync>;
+        self.lifecycle
+            .try_acquire_keeping(keepalive)
+            .ok_or(H2Error::Closed)
     }
 }
 
@@ -245,6 +262,47 @@ impl H2ClientConnection {
                 Ok(_) => return,
                 Err(next) => current = next,
             }
+        }
+    }
+
+    fn acquire(&self) -> Result<ActivityGuard, H2Error> {
+        self.inner.acquire()
+    }
+
+    /// Resolves when every active stream lease has been released.
+    pub async fn wait_drained(&self) {
+        self.inner.lifecycle.wait_drained().await;
+    }
+
+    /// Waits for the connection to finish closing.
+    pub async fn wait_closed(&self) {
+        self.inner.lifecycle.wait_closed().await;
+    }
+
+    fn begin_close(&self) {
+        let lifecycle = Arc::clone(&self.inner.lifecycle);
+        lifecycle.retire();
+        let task: AbortHandle = self.inner.task.abort_handle();
+        let keep_alive = self
+            .inner
+            .keep_alive_task
+            .as_ref()
+            .map(JoinHandle::abort_handle);
+        if lifecycle.active() == 0 {
+            lifecycle.close();
+            task.abort();
+            if let Some(task) = keep_alive {
+                task.abort();
+            }
+        } else {
+            self.inner.runtime.spawn(async move {
+                lifecycle.wait_drained().await;
+                lifecycle.close();
+                task.abort();
+                if let Some(task) = keep_alive {
+                    task.abort();
+                }
+            });
         }
     }
 
@@ -315,12 +373,14 @@ impl H2ClientConnection {
                 (request, None)
             }
         };
+        let lease = self.acquire()?;
         self.count_request();
         let (response, send) = sender
             .send_request(request, false)
             .map_err(|error| H2Error::Handshake(error.to_string()))?;
         let keepalive = KeepAlive::Client {
             _connection: Arc::clone(&self.inner),
+            _lease: lease,
         };
         if let Some(mode) = hunk_mode {
             // gRPC servers send response headers lazily. Return the stream
@@ -373,6 +433,8 @@ impl H2ClientConnection {
             .body(())
             .map_err(|error| H2Error::Request(error.to_string()))?;
 
+        let post_lease = self.acquire()?;
+        let get_lease = self.acquire()?;
         let mut sender = self
             .inner
             .sender
@@ -403,6 +465,7 @@ impl H2ClientConnection {
             None,
             KeepAlive::Client {
                 _connection: Arc::clone(&self.inner),
+                _lease: post_lease,
             },
             None,
             false,
@@ -413,6 +476,7 @@ impl H2ClientConnection {
             None,
             KeepAlive::Client {
                 _connection: Arc::clone(&self.inner),
+                _lease: get_lease,
             },
             None,
             false,
@@ -465,6 +529,7 @@ impl H2ClientConnection {
             .header(header::REFERER, xhttp.referer_uri(scheme, host, &padding))
             .body(())
             .map_err(|error| H2Error::Request(error.to_string()))?;
+        let lease = self.acquire()?;
         let mut sender = self
             .inner
             .sender
@@ -488,6 +553,7 @@ impl H2ClientConnection {
             None,
             KeepAlive::Client {
                 _connection: Arc::clone(&self.inner),
+                _lease: lease,
             },
             None,
             false,
@@ -543,6 +609,7 @@ impl H2ClientConnection {
             .ready()
             .await
             .map_err(|error| H2Error::Handshake(error.to_string()))?;
+        let lease = self.acquire()?;
         self.count_request();
         let (response, send) = sender
             .send_request(request, false)
@@ -553,6 +620,7 @@ impl H2ClientConnection {
             None,
             KeepAlive::Client {
                 _connection: Arc::clone(&self.inner),
+                _lease: lease,
             },
             None,
             false,
@@ -597,7 +665,38 @@ impl H2ClientConnection {
     /// call fails; active streams fail independently.
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        self.inner.task.is_finished() || self.inner.closed.load(Ordering::Acquire)
+        self.inner.lifecycle.is_closed()
+            || self.inner.task.is_finished()
+            || self.inner.closed.load(Ordering::Acquire)
+    }
+}
+
+impl ConnectionLifecycle for H2ClientConnection {
+    fn retire(&self) {
+        self.inner.lifecycle.retire();
+    }
+
+    fn wait_drained(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.inner.lifecycle.wait_drained().await;
+        })
+    }
+
+    fn close(&self) {
+        self.begin_close();
+    }
+
+    fn abort(&self) {
+        self.inner.lifecycle.retire();
+        self.inner.lifecycle.close();
+        self.inner.task.abort();
+        if let Some(task) = &self.inner.keep_alive_task {
+            task.abort();
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        H2ClientConnection::is_closed(self)
     }
 }
 
@@ -605,6 +704,10 @@ pub(super) enum KeepAlive {
     None,
     Client {
         _connection: Arc<ClientInner>,
+        _lease: ActivityGuard,
+    },
+    Tracked {
+        _lease: ActivityGuard,
     },
     Server {
         connection: JoinHandle<()>,

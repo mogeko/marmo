@@ -178,18 +178,24 @@ pub(crate) fn packet_client(
     download: BoxStream, write: tokio::io::DuplexStream, task: JoinHandle<()>,
 ) -> BoxStream {
     let (read, _) = tokio::io::split(download);
-    Box::new(XhttpPacketClientStream { read, write, task })
+    Box::new(XhttpPacketClientStream {
+        read,
+        write,
+        task: Some(task),
+    })
 }
 
 struct XhttpPacketClientStream {
     read: ReadHalf<BoxStream>,
     write: tokio::io::DuplexStream,
-    task: JoinHandle<()>,
+    task: Option<JoinHandle<()>>,
 }
 
 impl Drop for XhttpPacketClientStream {
     fn drop(&mut self) {
-        self.task.abort();
+        if let Some(task) = &self.task {
+            task.abort();
+        }
     }
 }
 
@@ -213,7 +219,21 @@ impl AsyncWrite for XhttpPacketClientStream {
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.get_mut().write).poll_shutdown(cx)
+        let me = self.get_mut();
+        match Pin::new(&mut me.write).poll_shutdown(cx) {
+            Poll::Ready(Ok(())) => {}
+            other => return other,
+        }
+        let Some(task) = me.task.as_mut() else {
+            return Poll::Ready(Ok(()));
+        };
+        match Pin::new(task).poll(cx) {
+            Poll::Ready(_) => {
+                me.task = None;
+                Poll::Ready(Ok(()))
+            }
+            Poll::Pending => Poll::Pending,
+        }
     }
 }
 impl Drop for XhttpSessionStream {
