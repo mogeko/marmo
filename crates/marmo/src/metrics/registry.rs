@@ -324,6 +324,9 @@ impl Metrics {
             dns_cache_hits: self.inner.dns_cache_hits.load(Ordering::Relaxed),
             dns_fallbacks: self.inner.dns_fallbacks.load(Ordering::Relaxed),
             dns_failures: self.inner.dns_failures.load(Ordering::Relaxed),
+            session_memory_rejections: 0,
+            outbound_connection_rejections: 0,
+            outbound_session_rejections: 0,
         }
     }
 }

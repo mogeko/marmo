@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
-/// Global limits as they appear in JSON (seconds).
+/// Global limits as they appear in JSON (seconds and bytes).
 pub struct Limits {
     /// Maximum accepted TCP streams; `0` rejects all.
     pub max_connections: u32,
@@ -16,6 +16,12 @@ pub struct Limits {
     pub uplink_only_s: u32,
     /// Grace after the remote downlink closes; `0` closes immediately.
     pub downlink_only_s: u32,
+    /// Instance-wide dynamic payload memory budget in bytes.
+    pub session_memory_bytes: u32,
+    /// Instance-wide outbound physical connection budget; `0` rejects all.
+    pub max_outbound_connections: u32,
+    /// Instance-wide outbound logical session budget; `0` rejects all.
+    pub max_outbound_sessions: u32,
 }
 
 impl Default for Limits {
@@ -26,6 +32,9 @@ impl Default for Limits {
             idle_timeout_s: 300,
             uplink_only_s: 1,
             downlink_only_s: 1,
+            session_memory_bytes: 64 * 1024 * 1024,
+            max_outbound_connections: 1024,
+            max_outbound_sessions: 2048,
         }
     }
 }

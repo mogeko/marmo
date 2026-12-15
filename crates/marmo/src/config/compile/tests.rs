@@ -31,6 +31,29 @@ fn default_config_is_valid() {
 }
 
 #[test]
+fn validates_resource_budget_fields() {
+    assert_path(
+        error(r#"{"limits":{"session_memory_bytes":4194303}}"#),
+        "limits.session_memory_bytes",
+    );
+    assert_path(
+        error(r#"{"limits":{"session_memory_bytes":1073741825}}"#),
+        "limits.session_memory_bytes",
+    );
+    assert_path(
+        error(r#"{"limits":{"max_outbound_connections":65536}}"#),
+        "limits.max_outbound_connections",
+    );
+    assert_path(
+        error(r#"{"limits":{"max_outbound_sessions":65536}}"#),
+        "limits.max_outbound_sessions",
+    );
+    assert!(
+        parse(r#"{"limits":{"max_outbound_connections":0,"max_outbound_sessions":0}}"#).is_ok()
+    );
+}
+
+#[test]
 fn rejects_invalid_outbound_shapes() {
     let cases = [
         (
