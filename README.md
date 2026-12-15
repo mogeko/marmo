@@ -33,7 +33,9 @@ proxy protocols, rule-based routing, and latency-aware outbound selection.
 - Routing: exact/suffix/keyword domains, IP CIDR, port and port ranges,
   network, and inbound tags; large domain/IP sets and process identity are
   supplied by the embedder through injected providers.
-- Limits: global connection cap plus handshake, idle, and half-close timeouts.
+- Limits: global connection and logical-session caps plus handshake, idle, and
+  half-close timeouts, outbound admission budgets, and an opt-in
+  `session-memory` feature for instance-wide dynamic payload byte accounting.
 - Metrics: connection, HTTP/2/TUIC/Hysteria2 stream, pooled-connection, byte,
   timeout, UDP-session, association, health-probe, and DNS counters, plus XHTTP
   pooled-connection counters, with an optional `MetricsSink`.
@@ -45,8 +47,8 @@ proxy protocols, rule-based routing, and latency-aware outbound selection.
 
 Transport capabilities are additive Cargo features; no feature selects a
 backend or changes the behavior of another (ADR-0057). `marmo` defaults to
-`["tls", "ws", "http2", "quic", "http3"]`; `dns` remains opt-in. `full`
-enables every transport plus `dns`.
+`["tls", "ws", "http2", "quic", "http3"]`; `dns` and `session-memory` remain
+opt-in. `full` enables every feature.
 
 | Feature | Enables | Implies |
 | --- | --- | --- |
@@ -56,9 +58,14 @@ enables every transport plus `dns`.
 | `quic` | TUIC, QUIC carrier | `tls` |
 | `http3` | Hysteria2, H3 transport, XHTTP over H3 | `quic` |
 | `dns` | bounded resolver, DoH/DoT | — |
+| `session-memory` | instance-wide atomic CAS byte budget for dynamic payloads | — |
 | `full` | all of the above | all |
 
-`marmo-transport` exposes the same transport features and defaults to `full`.
+`marmo-transport` exposes the same transport features and defaults to
+`["tls", "ws", "http2", "quic", "http3"]`; `session-memory` is opt-in and
+included in `full`. Without `session-memory`, `limits.session_memory_bytes` is
+still parsed and validated for configuration compatibility, but the global
+byte cap is not enforced and structural per-session limits remain active.
 With `default-features = false`, SOCKS5, HTTP, Shadowsocks, plain TCP
 VLESS/VMess, routing, and metrics still build without TLS, HTTP/2, HTTP/3,
 QUIC, or WebSocket dependencies. The configuration model stays compiled:
@@ -147,6 +154,7 @@ cargo test --workspace --locked
 cargo test --workspace --locked --no-default-features
 cargo test --workspace --locked --all-features
 cargo check -p marmo --all-targets --locked --no-default-features --features dns
+cargo check -p marmo --all-targets --locked --no-default-features --features session-memory
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --all-features -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked

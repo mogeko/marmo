@@ -466,3 +466,42 @@ Docs updated on acceptance: `docs/security/limits.md`, `docs/protocols/hysteria2
 - [ ] Accept only a subset: ...
 - [ ] Choose an alternative: ...
 - [ ] Reject; keep the accepted per-object limits unchanged.
+
+## Amendment (2026-12-15)
+
+Direct implementation request by @mogeko. This supersedes D1's mandatory
+byte-budget behavior and implementation notes; D2-D9 remain in force.
+
+1. **Atomic byte budget.** `ByteBudget` is implemented as a per-instance
+   `AtomicUsize` byte counter updated with a CAS loop and released by an RAII
+   `BufferLease` on drop. It no longer uses `tokio::sync::Semaphore` byte
+   permits or a per-lease permit vector; reservations and growth remain
+   non-blocking, exact, and bounded by the configured capacity, and denial
+   counters/`MetricsSnapshot` counters remain. Outbound budgets in D5 stay
+   unconditional semaphore admission budgets: they gate connection/session
+   setup rather than payload memory and are unchanged by this amendment.
+2. **Opt-in `session-memory` feature.** `marmo-transport` defines
+   `session-memory = []`; `marmo` forwards it as
+   `session-memory = ["marmo-transport/session-memory"]`. The feature is off
+   in both crates' default feature sets and included in `full`. Without the
+   feature:
+   - no instance-wide byte budget is enforced; `ByteBudget::try_reserve` and
+     `try_grow` always admit reservations, `ByteBudget::denials` and
+     `MetricsSnapshot::session_memory_rejections` stay zero;
+   - `BufferLease` still tracks its local byte count so per-session structural
+     bounds (for example XHTTP's 30-post / 32 MiB reorder limit) remain in
+     force; Class A nominal weights and all per-item/per-session caps are
+     unchanged;
+   - `limits.session_memory_bytes` remains parsed and validated in its
+     `4 MiB..=1 GiB` range for schema and configuration forward compatibility,
+     but has no runtime effect;
+   - the public `ByteBudget`/`BufferLease` API keeps the same shape in both
+     builds so callers and transport adapters do not need feature-dependent
+     signatures.
+   With the feature enabled, D1/D2 accounting, the default `64 MiB` budget,
+   and rejection behavior apply unchanged. This feature gates an optional
+   accounting subsystem under the capability-feature model of ADR-0057; it
+   does not select a backend or transport implementation.
+3. The normative ledger (`docs/security/limits.md`), architecture, README,
+   crate docs, and tests distinguish the always-on structural bounds from the
+   opt-in byte budget. The JSON schema remains revision 3.

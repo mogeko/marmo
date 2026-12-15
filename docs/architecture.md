@@ -168,7 +168,8 @@ The architecture distinguishes:
 - **Logical session**: the routed unit presented to the relay: one TCP stream
   or one UDP association.
 - **Pool and admission**: a bounded set of carriers per outbound node, plus
-  instance-wide physical, logical-session, and memory budgets.
+  instance-wide physical and logical-session budgets and the opt-in
+  session-memory byte budget.
 
 ```text
 physical connection
@@ -646,14 +647,16 @@ never panics, and never allocates based on an unvalidated length.
 handshake, so an overloaded instance rejects instead of queueing. The shared
 `sessions` budget bounds logical sessions across HTTP/2 and H3 streams,
 Mux.Cool sessions, XHTTP request streams, Shadowsocks UDP sessions, and
-TUIC/Hysteria2 streams and associations. `limits.session_memory_bytes`
-(default 64 MiB, configurable at build time) is a shared byte budget that
-charges dynamic payload buffers across protocols and transports. Separate
-instance-wide `limits.max_outbound_connections` and
-`limits.max_outbound_sessions` budgets bound outbound fan-out in addition to
-per-node pool caps. Idle and half-close deadlines are per-connection timers,
-not a shared scan. The normative limit ledger is
-[security/limits.md](security/limits.md).
+TUIC/Hysteria2 streams and associations. When the opt-in `session-memory`
+Cargo feature is enabled, `limits.session_memory_bytes` (default 64 MiB,
+configurable at build time) is a shared atomic CAS byte budget that charges
+dynamic payload buffers across protocols and transports; when disabled
+(default), the field remains parsed and validated but dynamic buffers rely on
+their per-session/per-queue structural bounds. Separate instance-wide
+`limits.max_outbound_connections` and `limits.max_outbound_sessions` budgets
+bound outbound fan-out in addition to per-node pool caps. Idle and half-close
+deadlines are per-connection timers, not a shared scan. The normative limit
+ledger is [security/limits.md](security/limits.md).
 
 An HTTP/2 inbound still counts one accepted TCP connection against
 `max_connections`, but each stream is a separate logical session: it takes a
@@ -890,7 +893,8 @@ and download GET pair by a path session ID, with a bounded per-inbound session
 table, 30-second unpaired TTL, and POST keep-alive padding. XHTTP `packet-up`
 is implemented over both transports under ADR-0042: sequential POSTs are
 bounded to 1,000,000 bytes and reordered with a 30-post / 32 MiB per-session
-limit, charged to the shared session byte budget. XHTTP `auto` is implemented under ADR-0054: clients resolve `auto` to
+limit; when `session-memory` is enabled the dynamic payload is charged to the
+shared session byte budget. XHTTP `auto` is implemented under ADR-0054: clients resolve `auto` to
 `packet-up` on H2 and H3, and servers accept stream-one, stream-up, and
 packet-up with one kind per session and a single bounded session table. XMUX is
 implemented for XHTTP outbounds under
@@ -952,15 +956,20 @@ or changes the behavior of another.
 | `quic` | yes | yes | `tls` |
 | `http3` | yes | yes | `quic` |
 | `dns` | — | yes | — |
+| `session-memory` | yes | yes | — (opt-in) |
 | `full` | yes | yes | all |
 
-`marmo-transport` defaults to `full`. `marmo` defaults to
-`["tls", "ws", "http2", "quic", "http3"]`; `dns` is opt-in, and `full` includes
-`dns`. Each transport feature on `marmo` forwards to the same-name feature on
-`marmo-transport`. Disabling features is an explicit `default-features = false`
-or feature selection. The JSON schema stays revision 3, and the configuration
-model stays compiled in every build so disabled capabilities are reported by
-validation rather than as missing fields or unknown protocol variants.
+`marmo-transport` defaults to `["tls", "ws", "http2", "quic", "http3"]`.
+`marmo` uses the same default; `dns` and `session-memory` are opt-in, and
+`full` includes them (ADR-0059 Amendment). Each transport or optional feature
+on `marmo` forwards to the same-name feature on `marmo-transport`. Disabling
+features is an explicit `default-features = false` or feature selection. The
+JSON schema stays revision 3, and the configuration model stays compiled in
+every build so disabled capabilities are reported by validation rather than as
+missing fields or unknown protocol variants. `session-memory` is an optional
+accounting capability rather than a configuration gate:
+`limits.session_memory_bytes` is always parsed and validated, but its global
+byte admission is enforced only when the feature is enabled.
 
 `config::compile::capability` is the single gate. It rejects a document that
 requires a disabled capability with the existing path-aware
@@ -980,10 +989,13 @@ Rules:
   capability is missing upstream, pin a newer version; do not fork a transport
   into this repository.
 - **Capability features are gates, not backends.** `tls`, `ws`, `http2`,
-  `quic`, `http3`, and `dns` include or omit a capability and its dependencies;
-  they do not select a backend or transport implementation. There is no runtime
-  fallback when a capability is disabled: configuration that requires it is a
-  validation error naming the feature.
+  `quic`, `http3`, `dns`, and `session-memory` include or omit a capability and
+  its dependencies; they do not select a backend or transport implementation.
+  There is no runtime fallback when a transport/DNS capability is disabled:
+  configuration that requires it is a validation error naming the feature.
+  `session-memory` gates optional byte-budget accounting without rejecting
+  configuration; structural and per-item bounds always apply (ADR-0059
+  Amendment).
 - **One crypto provider.** `aws-lc-rs` (the `rustls` default) is pinned; it
   requires a C toolchain and assembly. `ring` is not a second supported
   backend. ADR-0018 records the accepted build prerequisite.
@@ -1255,9 +1267,12 @@ crate-private. `tower` compatibility is not promised.
   in-memory budget of the same size as `max_connections` across HTTP/2 and H3
   streams, Mux.Cool sessions, XHTTP request streams (a stream-up pair consumes
   two), Shadowsocks UDP sessions, and TUIC/Hysteria2 streams and associations
-  (ADR-0043); dynamic payload buffers share the configurable
-  `session_memory_bytes` byte budget (ADR-0059); outbound fan-out is bounded
-  by the two outbound budgets in addition to per-node pool caps. See
+  (ADR-0043); when the opt-in `session-memory` feature is enabled, dynamic
+  payload buffers share the configurable `session_memory_bytes` atomic byte
+  budget, while without it the field is accepted/validated but not enforced
+  and per-session structural bounds remain authoritative (ADR-0059 and its
+  2026-12-15 Amendment); outbound fan-out is bounded by the two outbound
+  budgets (always enabled) in addition to per-node pool caps. See
   [security/limits.md](security/limits.md) for the full ledger of fixed and
   configured bounds.
 - A top-level `dns` object is optional. It is accepted only when the `dns`
@@ -1369,7 +1384,8 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
   `clippy -D warnings`, default/minimal/all-feature `cargo test`, `cargo
   audit`, and the license allowlist check. Linux also runs single-feature
   `cargo check -p marmo --all-targets --no-default-features --features <f>`
-  for `dns`, `tls`, `ws`, `http2`, `quic`, and `http3`, plus minimal clippy.
+  for `dns`, `session-memory`, `tls`, `ws`, `http2`, `quic`, and `http3`, plus
+  minimal clippy.
   The MSRV job runs the minimal and all-feature tests. A Linux docs job builds
   all features and a minimal docs build with `RUSTDOCFLAGS="-D warnings"` so
   broken intra-doc links and other rustdoc warnings fail CI.
@@ -1552,3 +1568,4 @@ initial implementation are ADR-0001 through ADR-0016 and remain in
 | [0056](decisions/0056-module-concept-paths.md) | Module concept paths and facades | Accepted |
 | [0057](decisions/0057-capability-features.md) | Capability features for optional transports | Accepted |
 | [0058](decisions/0058-graceful-stream-completion.md) | Graceful stream completion and connection retirement | Accepted |
+| [0059](decisions/0059-resource-limits-baseline.md) | Resource limits baseline and accounting | Accepted; amended (2026-12-15) |

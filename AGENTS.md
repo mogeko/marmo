@@ -59,8 +59,9 @@ selection.
   `marmo-transport` denies unsafe by default; an unsafe block needs a written
   justification and a safety comment.
 - No feature selects a backend or alternative implementation. Capability
-  features (`tls`, `ws`, `http2`, `quic`, `http3`, `dns`) gate optional
-  subsystems; transports are on by default and DNS is opt-in (ADR-0057).
+  features (`tls`, `ws`, `http2`, `quic`, `http3`, `dns`, `session-memory`) gate
+  optional subsystems; transports are on by default and DNS and
+  `session-memory` are opt-in (ADR-0057, ADR-0059 Amendment).
 
 ## Style
 
@@ -106,7 +107,7 @@ cargo audit
 cargo deny --locked check licenses
 cargo +nightly fuzz build
 
-for feature in dns tls ws http2 quic http3; do
+for feature in dns session-memory tls ws http2 quic http3; do
   cargo check -p marmo --all-targets --locked --no-default-features --features "$feature"
 done
 ```

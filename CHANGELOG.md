@@ -6,10 +6,14 @@ API stability; APIs and behavior may change between minor releases.
 ## Unreleased
 
 - Implement ADR-0059 resource limits baseline and accounting:
-  - Add configurable `limits.session_memory_bytes` (default 64 MiB) backed by
-    byte-denominated `ByteBudget`/`BufferLease` accounting for dynamic payloads
-    across XHTTP packet-up, Mux.Cool, TUIC/Hysteria2 reassembly, UDP
-    association queues, VLESS/VMess/Trojan UDP queues, and outbound paths.
+  - Add the opt-in `session-memory` feature (default off; included in `full`)
+    gating an instance-wide `limits.session_memory_bytes` (default 64 MiB)
+    byte budget for dynamic payloads across XHTTP packet-up, Mux.Cool,
+    TUIC/Hysteria2 reassembly, UDP association queues, VLESS/VMess/Trojan UDP
+    queues, and outbound paths. `ByteBudget` uses an `AtomicUsize` CAS counter
+    with allocation-free RAII `BufferLease`s (no semaphore permits). Without
+    the feature, the configured field is validated but unenforced and
+    structural per-session/per-queue limits remain active.
   - Add instance-wide `limits.max_outbound_connections` (default 1024) and
     `limits.max_outbound_sessions` (default 2048) covering pooled and
     non-pooled outbound physical/logical operations and health probes.

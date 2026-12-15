@@ -50,7 +50,8 @@ support matrix).
   adds path session IDs, a 1024-entry per-inbound session table, a 30-second
   unpaired TTL, and bounded keep-alive padding. XHTTP packet-up adds
   canonical sequence IDs, a 1,000,000-byte POST limit, and 30-post / 32 MiB
-  per-session reorder bounds charged to the shared byte budget. XHTTP auto uses one bounded table per inbound
+  per-session reorder bounds charged to the shared opt-in byte budget when
+  `session-memory` is enabled. XHTTP auto uses one bounded table per inbound
   (1024 sessions total), claims one upload kind per session, parks a download
   until the first upload, and applies the same 30-second unpaired TTL and
   packet reorder bounds. Packet-up POST migration keeps the GET on the original
@@ -74,10 +75,14 @@ support matrix).
   have a separate `max_connections` budget so a single TCP connection cannot
   bypass the connection cap without bound (ADR-0031). Mux.Cool has its own
   per-instance logical-session budget in addition to the 128-session physical
-  cap. Dynamic payload buffers share the configurable
-  `limits.session_memory_bytes` byte budget (default 64 MiB), and separate
+  cap. When the opt-in `session-memory` Cargo feature is enabled (default off),
+  dynamic payload buffers share the configurable `limits.session_memory_bytes`
+  atomic CAS byte budget (default 64 MiB); without it the field is accepted
+  but unenforced and the per-session/per-queue structural bounds listed in
+  `limits.md` remain the memory ceiling. Separate
   `limits.max_outbound_connections` / `max_outbound_sessions` budgets bound
-  outbound fan-out across nodes (ADR-0059).
+  outbound fan-out across nodes and are always enabled (ADR-0059 and its
+  2026-12-15 Amendment).
 - **XHTTP XMUX.** XMUX is client-side only. The XHTTP outbound caps physical
   connections at 16 and in-flight sessions at 256; per-connection retirement
   uses bounded reuse, request, and age limits. Packet-up POST migration adds a
@@ -180,14 +185,16 @@ support matrix).
 - **Mux.Cool.** The VMess and VLESS inbounds share one dispatcher bounded to 128
   sessions per physical connection, a 16-frame queue per session, 64 KiB
   frames, 512-byte metadata, the instance idle timeout, a per-instance
-  logical-session permit, and the shared `session_memory_bytes` byte budget.
+  logical-session permit, and (when `session-memory` is enabled) the shared
+  `session_memory_bytes` byte budget.
   Sessions own one task and are aborted with the physical connection; a session
   dial has the standard handshake deadline. Downlink writes notify the physical
   connection's activity deadline. A session that cannot acquire frame memory is
   closed rather than blocking other connections.
 - **Mux.Cool outbound.** The client pool is bounded to four physical
   connections, 128 sessions per connection, 16 queued frames per session, and
-  dynamic frame payloads charged to the shared `session_memory_bytes` budget.
+  dynamic frame payloads charged to the shared `session_memory_bytes` budget
+  when `session-memory` is enabled.
   TCP downlink applies backpressure; UDP drops
   under queue pressure. Session ids are never reused, and all pool tasks are
   tracked and cancelled with the instance.
