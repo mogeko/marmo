@@ -5,6 +5,31 @@ API stability; APIs and behavior may change between minor releases.
 
 ## Unreleased
 
+- Implement ADR-0059 resource limits baseline and accounting:
+  - Add the opt-in `session-memory` feature (default off; included in `full`)
+    gating an instance-wide `limits.session_memory_bytes` (default 64 MiB)
+    byte budget for dynamic payloads across XHTTP packet-up, Mux.Cool,
+    TUIC/Hysteria2 reassembly, UDP association queues, VLESS/VMess/Trojan UDP
+    queues, and outbound paths. `ByteBudget` uses an `AtomicUsize` CAS counter
+    with allocation-free RAII `BufferLease`s (no semaphore permits). Without
+    the feature, the configured field is validated but unenforced and
+    structural per-session/per-queue limits remain active.
+  - Add instance-wide `limits.max_outbound_connections` (default 1024) and
+    `limits.max_outbound_sessions` (default 2048) covering pooled and
+    non-pooled outbound physical/logical operations and health probes.
+  - Raise reference compatibility bounds: Hysteria2 codec
+    2048/4096/2048 bytes; per-protocol QUIC profiles (XHTTP H3 128 streams
+    2/4/4 MiB 300 s; TUIC/Hysteria2 1024 streams 8/20/20 MiB 1 MiB datagrams
+    30 s); H2 streams 256 and pool 4×64; XHTTP session table 1024 and
+    packet-up byte cap 32 MiB; Shadowsocks UDP table 512.
+  - Add UDP session admission/expiry: Shadowsocks UDP sessions consume the
+    shared logical-session budget, TUIC/Hysteria2 inbound associations expire
+    by activity, and `idle_timeout_s=0` still leaves a 300 s table safety TTL
+    with the 60 s SIP022 floor; reassembly checks the incomplete cap before
+    allocation.
+  - Keep masquerade defaults (64 MiB streamed body, 64 in flight) and
+    WebSocket limits unchanged; record nominal WebSocket memory in the limits
+    ledger. Add budget-rejection metrics to `MetricsSnapshot`.
 - Implement ADR-0058 connection lifecycle and graceful stream completion:
   - Add RAII operation leases to the session pool, explicit `SlotState`
     (`Active`/`Retired`/`Draining`/`Closed`) and a lease-aware

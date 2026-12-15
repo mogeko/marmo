@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use marmo_net::Endpoint;
 #[cfg(feature = "quic")]
-use marmo_transport::quic::{ObfsOptions, QuicClientOptions, QuicCongestion, QuicServerOptions};
+use marmo_transport::quic::{
+    ObfsOptions, QuicClientOptions, QuicCongestion, QuicProfile, QuicServerOptions,
+};
 #[cfg(feature = "tls")]
 use marmo_transport::tls::{TlsClient, TlsClientOptions, TlsServer, TlsServerOptions};
 use zeroize::Zeroize;
@@ -26,14 +28,14 @@ pub(crate) struct QuicSettings<'a> {
     pub(crate) brutal_rate: Option<Arc<std::sync::atomic::AtomicU64>>,
     pub(crate) keep_alive: Option<Duration>,
     pub(crate) obfs: Option<ObfsOptions<'a>>,
-    pub(crate) max_streams: u32,
+    pub(crate) profile: QuicProfile,
 }
 
 #[cfg(feature = "quic")]
 impl<'a> QuicSettings<'a> {
     pub(crate) fn server(
         congestion: QuicCongestion, brutal_rate: Option<Arc<std::sync::atomic::AtomicU64>>,
-        obfs: Option<ObfsOptions<'a>>, max_streams: u32,
+        obfs: Option<ObfsOptions<'a>>, profile: QuicProfile,
     ) -> Self {
         Self {
             idle_timeout: None,
@@ -41,14 +43,14 @@ impl<'a> QuicSettings<'a> {
             brutal_rate,
             keep_alive: None,
             obfs,
-            max_streams,
+            profile,
         }
     }
 
     pub(crate) fn client(
         idle_timeout: Option<Duration>, congestion: QuicCongestion,
         brutal_rate: Option<Arc<std::sync::atomic::AtomicU64>>, keep_alive: Option<Duration>,
-        obfs: Option<ObfsOptions<'a>>, max_streams: u32,
+        obfs: Option<ObfsOptions<'a>>, profile: QuicProfile,
     ) -> Self {
         Self {
             idle_timeout,
@@ -56,7 +58,7 @@ impl<'a> QuicSettings<'a> {
             brutal_rate,
             keep_alive,
             obfs,
-            max_streams,
+            profile,
         }
     }
 }
@@ -102,7 +104,7 @@ impl InboundTlsConfig {
             congestion: Some(settings.congestion),
             brutal_rate: settings.brutal_rate,
             obfs: settings.obfs,
-            max_streams: settings.max_streams,
+            profile: settings.profile,
         }
     }
 }
@@ -174,7 +176,7 @@ impl OutboundTlsConfig {
             congestion: Some(settings.congestion),
             brutal_rate: settings.brutal_rate,
             obfs: settings.obfs,
-            max_streams: settings.max_streams,
+            profile: settings.profile,
         }
     }
 }

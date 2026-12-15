@@ -16,7 +16,7 @@ use marmo_transport::h3::H3ServerOptions;
 use marmo_transport::quic::QuicConnection;
 #[cfg(any(feature = "http2", feature = "http3"))]
 use marmo_transport::stream::BoxFuture;
-use marmo_transport::stream::{AcceptedStream, BoxStream, Layer};
+use marmo_transport::stream::{AcceptedStream, BoxStream, BufferLease, Layer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, WriteHalf};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, mpsc};
@@ -35,6 +35,11 @@ use zeroize::Zeroizing;
 const UDP_QUEUE: usize = 16;
 /// Encrypted response header is 18 + 4 + 16 bytes.
 const RESPONSE_MAX: usize = 64;
+
+struct QueuedPayload {
+    payload: Vec<u8>,
+    _lease: BufferLease,
+}
 
 /// Handles one accepted VMess connection.
 pub(crate) async fn handle(
@@ -307,7 +312,7 @@ async fn handle_udp(mut stream: BoxStream, request: Request, leftover: Vec<u8>, 
     let frames = ChunkWriter::new(writer, encoder);
     let target = request.target.clone();
     let activity = Arc::new(Notify::new());
-    let (sender, receiver) = mpsc::channel(UDP_QUEUE);
+    let (sender, receiver) = mpsc::channel::<QueuedPayload>(UDP_QUEUE);
     let mut reply = tokio::spawn(reply_loop(
         frames,
         receiver,
@@ -334,7 +339,18 @@ async fn handle_udp(mut stream: BoxStream, request: Request, leftover: Vec<u8>, 
         if payload.is_empty() {
             continue;
         }
-        match sender.try_send(payload) {
+        let Some(lease) = env
+            .context
+            .supervisor
+            .session_memory()
+            .try_reserve(payload.capacity())
+        else {
+            continue;
+        };
+        match sender.try_send(QueuedPayload {
+            payload,
+            _lease: lease,
+        }) {
             Ok(()) => {}
             Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => continue,
             Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => break,
@@ -368,7 +384,7 @@ async fn handle_mux(mut stream: BoxStream, request: Request, leftover: Vec<u8>, 
 }
 
 async fn reply_loop(
-    mut frames: ChunkWriter<WriteHalf<BoxStream>>, mut receiver: mpsc::Receiver<Vec<u8>>,
+    mut frames: ChunkWriter<WriteHalf<BoxStream>>, mut receiver: mpsc::Receiver<QueuedPayload>,
     mut outbound: BoxDatagram, target: Endpoint, token: CancellationToken, activity: Arc<Notify>,
 ) {
     let mut buffer = vec![0_u8; outbound.max_datagram_size()];
@@ -376,10 +392,14 @@ async fn reply_loop(
         tokio::select! {
             _ = token.cancelled() => break,
             message = receiver.recv() => {
-                let Some(payload) = message else {
+                let Some(message) = message else {
                     break;
                 };
-                if outbound.send_to(&target, &payload).await.is_err() {
+                if outbound
+                    .send_to(&target, &message.payload)
+                    .await
+                    .is_err()
+                {
                     break;
                 }
             }

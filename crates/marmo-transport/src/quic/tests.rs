@@ -28,7 +28,7 @@ fn server_endpoint(alpns: &[String], max_connections: usize) -> QuicServerEndpoi
             congestion: None,
             brutal_rate: None,
             obfs: None,
-            max_streams: 64,
+            profile: QuicProfile::Tuic,
         },
     )
     .expect("server endpoint")
@@ -48,7 +48,7 @@ fn client_endpoint(alpns: &[String]) -> QuicClientEndpoint {
             congestion: None,
             brutal_rate: None,
             obfs: None,
-            max_streams: 64,
+            profile: QuicProfile::Tuic,
             keep_alive: None,
         },
     )
@@ -70,7 +70,7 @@ fn server_endpoint_with_obfs(alpns: &[String], password: &[u8]) -> QuicServerEnd
             congestion: None,
             brutal_rate: None,
             obfs: Some(ObfsOptions::Salamander { password }),
-            max_streams: 64,
+            profile: QuicProfile::Tuic,
         },
     )
     .expect("server endpoint")
@@ -90,7 +90,7 @@ fn client_endpoint_with_obfs(alpns: &[String], password: &[u8]) -> QuicClientEnd
             congestion: None,
             brutal_rate: None,
             obfs: Some(ObfsOptions::Salamander { password }),
-            max_streams: 64,
+            profile: QuicProfile::Tuic,
             keep_alive: None,
         },
     )
@@ -319,7 +319,7 @@ async fn idle_timeout_closes_the_connection() {
             congestion: None,
             brutal_rate: None,
             obfs: None,
-            max_streams: 64,
+            profile: QuicProfile::Tuic,
         },
     )
     .expect("server endpoint");
@@ -342,7 +342,7 @@ async fn idle_timeout_closes_the_connection() {
             congestion: None,
             brutal_rate: None,
             obfs: None,
-            max_streams: 64,
+            profile: QuicProfile::Tuic,
             keep_alive: None,
         },
     )
@@ -461,7 +461,7 @@ fn rejects_invalid_quic_options() {
         Err(QuicError::Alpn)
     ));
     assert!(matches!(
-        idle_timeout(Some(Duration::ZERO)),
+        idle_timeout(Duration::ZERO),
         Err(QuicError::Config(_))
     ));
     assert!(
@@ -484,4 +484,24 @@ async fn closing_the_endpoint_wakes_accept() {
         .await
         .expect("accept did not wake");
     assert!(matches!(result, Err(QuicError::Closed)));
+}
+
+#[test]
+fn profiles_match_the_reference_envelope() {
+    let h3 = QuicProfile::XhttpH3;
+    assert_eq!(h3.max_streams(), 128);
+    assert_eq!(h3.stream_receive_window(), 2 * 1024 * 1024);
+    assert_eq!(h3.receive_window(), 4 * 1024 * 1024);
+    assert_eq!(h3.send_window(), 4 * 1024 * 1024);
+    assert_eq!(h3.datagram_buffer(), 256 * 1024);
+    assert_eq!(h3.idle_timeout(), Duration::from_secs(300));
+
+    for profile in [QuicProfile::Tuic, QuicProfile::Hysteria2] {
+        assert_eq!(profile.max_streams(), 1024);
+        assert_eq!(profile.stream_receive_window(), 8 * 1024 * 1024);
+        assert_eq!(profile.receive_window(), 20 * 1024 * 1024);
+        assert_eq!(profile.send_window(), 20 * 1024 * 1024);
+        assert_eq!(profile.datagram_buffer(), 1024 * 1024);
+        assert_eq!(profile.idle_timeout(), Duration::from_secs(30));
+    }
 }

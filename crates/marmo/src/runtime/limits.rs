@@ -17,6 +17,12 @@ pub struct RuntimeLimits {
     pub downlink_grace: Duration,
     /// Drain deadline after shutdown is requested.
     pub shutdown_grace: Duration,
+    /// Instance-wide dynamic payload memory budget in bytes.
+    pub session_memory_bytes: usize,
+    /// Instance-wide outbound physical connection budget.
+    pub max_outbound_connections: u32,
+    /// Instance-wide outbound logical session budget.
+    pub max_outbound_sessions: u32,
 }
 
 impl RuntimeLimits {
@@ -29,6 +35,9 @@ impl RuntimeLimits {
             uplink_grace: Duration::from_secs(u64::from(config.uplink_only_s)),
             downlink_grace: Duration::from_secs(u64::from(config.downlink_only_s)),
             shutdown_grace: Duration::from_secs(10),
+            session_memory_bytes: config.session_memory_bytes as usize,
+            max_outbound_connections: config.max_outbound_connections,
+            max_outbound_sessions: config.max_outbound_sessions,
         }
     }
 }
@@ -42,6 +51,9 @@ impl Default for RuntimeLimits {
             uplink_grace: Duration::from_secs(1),
             downlink_grace: Duration::from_secs(1),
             shutdown_grace: Duration::from_secs(10),
+            session_memory_bytes: 64 * 1024 * 1024,
+            max_outbound_connections: 1024,
+            max_outbound_sessions: 2048,
         }
     }
 }
@@ -71,6 +83,9 @@ mod tests {
         assert_eq!(limits.uplink_grace, Duration::from_secs(3));
         assert_eq!(limits.downlink_grace, Duration::from_secs(4));
         assert_eq!(limits.shutdown_grace, Duration::from_secs(10));
+        assert_eq!(limits.session_memory_bytes, 64 * 1024 * 1024);
+        assert_eq!(limits.max_outbound_connections, 1024);
+        assert_eq!(limits.max_outbound_sessions, 2048);
     }
 
     #[test]

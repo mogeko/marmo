@@ -9,6 +9,8 @@
   ADR-0020 (license), ADR-0028 (injected rule sets), ADR-0029 (process
   identity injection), ADR-0030 (DNS resolver), ADR-0035 (QUIC endpoint),
   ADR-0036 (TUIC v5), ADR-0037 (Hysteria2).
+- Resource limits ledger: [limits.md](limits.md) records the normative bounds,
+  aggregate formulas, enforcement points, and lifecycle rules.
 
 ## 1. Threat model
 
@@ -45,17 +47,18 @@ support matrix).
   1024 data entries, rejects unknown fields and trailing bytes, and concatenates
   entries into the same stream (ADR-0053). XHTTP stream-one validates `POST`, the normalized
   path, `application/grpc`, and a bounded `x_padding` value; XHTTP stream-up
-  adds path session IDs, a 128-entry per-inbound session table, a 30-second
+  adds path session IDs, a 1024-entry per-inbound session table, a 30-second
   unpaired TTL, and bounded keep-alive padding. XHTTP packet-up adds
-  canonical sequence IDs, a 1,000,000-byte POST limit, and 30-post / 8 MiB
-  per-session reorder bounds. XHTTP auto uses one bounded table per inbound
-  (128 sessions total), claims one upload kind per session, parks a download
+  canonical sequence IDs, a 1,000,000-byte POST limit, and 30-post / 32 MiB
+  per-session reorder bounds charged to the shared opt-in byte budget when
+  `session-memory` is enabled. XHTTP auto uses one bounded table per inbound
+  (1024 sessions total), claims one upload kind per session, parks a download
   until the first upload, and applies the same 30-second unpaired TTL and
   packet reorder bounds. Packet-up POST migration keeps the GET on the original
   connection, moves exhausted POSTs to a migration pool bounded by
   `maxConnections + maxMigrations <= 32`, and falls back to the current
   connection (soft request budget) only when no migration slot is available.
-  XHTTP H2/H3 stream budgets are 128 so 64 sessions can hold a GET and one
+  XHTTP H2 stream budget is 256 and H3 profile is 128 so 64 sessions can hold a GET and one
   in-flight POST each. Request and response bodies remain streamed over H2 or
   the QUIC/H3 adapter.
 - **Cancellation.** Every connection owns a child token; spawned tasks are
@@ -64,13 +67,22 @@ support matrix).
   resolver calls run on `spawn_blocking`; a lookup timeout detaches the
   blocking call and relies on the provider's own bound.
 - **Limits.** `max_connections`, handshake deadline, idle deadline, and
-  half-close grace are enforced by the instance (ADR-0015). Multiplexed HTTP/2
-  adds fixed bounds: one connection serves at most 16 streams, the outbound
-  pool holds four connections and 64 streams in flight, and inbound streams
+  half-close grace are enforced by the instance (ADR-0015); see
+  [limits.md](limits.md) for the normative ledger and aggregate formulas.
+  Multiplexed HTTP/2
+  adds fixed bounds: one connection serves at most 256 streams, the outbound
+  pool holds four connections and 256 streams in flight, and inbound streams
   have a separate `max_connections` budget so a single TCP connection cannot
   bypass the connection cap without bound (ADR-0031). Mux.Cool has its own
   per-instance logical-session budget in addition to the 128-session physical
-  cap.
+  cap. When the opt-in `session-memory` Cargo feature is enabled (default off),
+  dynamic payload buffers share the configurable `limits.session_memory_bytes`
+  atomic CAS byte budget (default 64 MiB); without it the field is accepted
+  but unenforced and the per-session/per-queue structural bounds listed in
+  `limits.md` remain the memory ceiling. Separate
+  `limits.max_outbound_connections` / `max_outbound_sessions` budgets bound
+  outbound fan-out across nodes and are always enabled (ADR-0059 and its
+  2026-12-15 Amendment).
 - **XHTTP XMUX.** XMUX is client-side only. The XHTTP outbound caps physical
   connections at 16 and in-flight sessions at 256; per-connection retirement
   uses bounded reuse, request, and age limits. Packet-up POST migration adds a
@@ -87,9 +99,10 @@ support matrix).
   `aws-lc-rs` only; `ring` is not enabled. TLS 1.3, certificate verification,
   client auth, and ALPN reuse the `rustls` path. ALPN is required and
   verified, datagrams are capped at the negotiated size and never fragmented,
-  and per-connection state is bounded: 64 bidirectional and 64 unidirectional
-  streams, 256 KiB stream and 1 MiB connection receive windows, 1 MiB send
-  window, 256 KiB datagram buffers, and 30 s idle. A server endpoint bounds
+  and per-connection state uses per-protocol profiles: XHTTP H3 has 128
+  streams, 2/4/4 MiB windows, 256 KiB datagram buffers, and 300 s idle; TUIC
+  and Hysteria2 have 1024 streams, 8/20/20 MiB windows, 1 MiB datagram
+  buffers, and 30 s idle (ADR-0059). A server endpoint bounds
   accepted connections, its incoming queue to 64 entries, and total handshake
   buffering to 1 MiB. The adapter adds no task beyond `quinn`'s driver.
 - **TUIC v5.** Authentication uses the TLS exporter with the UUID label and
@@ -102,7 +115,9 @@ support matrix).
   table is an immutable build-time snapshot owned by the embedder. The codec
   bounds addresses, commands, fragments (64), reassembled payloads (65,535
   bytes), incomplete reassemblies (64), associations (128 per connection), and
-  queued packets (16 per association). Native UDP uses QUIC datagrams;
+  queued packets (16 per association). Inbound associations expire on their
+  activity-based idle period (300 s fallback when relay idle is disabled).
+  Native UDP uses QUIC datagrams;
   quic-mode UDP uses bounded unidirectional streams. The authenticated direct
   full-cone path accepts replies from any source by design; routed outbounds
   retain source filtering.
@@ -117,7 +132,7 @@ support matrix).
   secrets because the auth string carries the password; a verifier or external
   auth backend is not implemented (ADR-0049). The adapter bounds HTTP/3 fields
   and the static masquerade content/headers. TCP addresses/padding/messages
-  and UDP fragments/sessions are bounded; authenticated direct sessions use
+  (2048/4096/2048 bytes) and UDP fragments/sessions are bounded; authenticated direct sessions use
   the same full-cone policy as TUIC. No library filesystem or reverse-proxy I/O
   is performed.
 - **TUIC/Hysteria2 outbound pools (ADR-0046).** Each outbound holds at most
@@ -170,14 +185,17 @@ support matrix).
 - **Mux.Cool.** The VMess and VLESS inbounds share one dispatcher bounded to 128
   sessions per physical connection, a 16-frame queue per session, 64 KiB
   frames, 512-byte metadata, the instance idle timeout, a per-instance
-  logical-session permit, and a 1,024-permit (about 64 MiB) frame-memory budget.
+  logical-session permit, and (when `session-memory` is enabled) the shared
+  `session_memory_bytes` byte budget.
   Sessions own one task and are aborted with the physical connection; a session
   dial has the standard handshake deadline. Downlink writes notify the physical
   connection's activity deadline. A session that cannot acquire frame memory is
   closed rather than blocking other connections.
 - **Mux.Cool outbound.** The client pool is bounded to four physical
-  connections, 128 sessions per connection, 16 queued frames per session, and a
-  4 MiB in-flight downlink budget. TCP downlink applies backpressure; UDP drops
+  connections, 128 sessions per connection, 16 queued frames per session, and
+  dynamic frame payloads charged to the shared `session_memory_bytes` budget
+  when `session-memory` is enabled.
+  TCP downlink applies backpressure; UDP drops
   under queue pressure. Session ids are never reused, and all pool tasks are
   tracked and cancelled with the instance.
 - **Direct UDP replies.** Direct sockets are wildcard-bound for multi-target
@@ -213,7 +231,7 @@ support matrix).
 | XHTTP XMUX | Keep `transport.xmux` outbound-only, enforce the 16-connection and 256-session caps, and re-check Xray defaults and retirement behavior when the reference changes. Packet-up POST migration is bounded by `maxConnections + maxMigrations`; only the no-slot fallback keeps the request budget soft (ADR-0055). |
 | HTTP/1 | Keep the request/forward/CONNECT parser fuzzed and bounded as it evolves. |
 | Cancellation | Audit every `select!` branch and keep drop-mid-await tests for protocol state machines. |
-| Resource bounds | Re-check every queue, table, and cache on new features; no unbounded per-peer state. |
+| Resource bounds | Re-check every queue, table, cache, and buffer on new features; keep the ledger in [limits.md](limits.md) reconciled with code and tests; no unbounded per-peer state. |
 | Injected providers | Audit each `DomainSet`/`IpSet`/`ProcessResolver` implementation for the declared contract: in-memory, non-blocking, allocation-free, bounded, and panic-free. |
 | Process identity | Treat process matching as policy convenience, not authorization; do not log names or paths. |
 | DNS | Review the `hickory-resolver` dependency on upgrades; keep the cache, deadline, and in-flight bounds; verify that no query name reaches logs or metrics. |

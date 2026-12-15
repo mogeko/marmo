@@ -11,6 +11,7 @@ authors.workspace = true
 
 [features]
 default = ["tls", "ws", "http2", "quic", "http3"]
+session-memory = ["marmo-transport/session-memory"]
 tls = ["marmo-transport/tls"]
 ws = ["marmo-transport/ws"]
 http2 = ["marmo-transport/http2"]
@@ -23,7 +24,7 @@ dns = [
     "dep:rustls-pki-types",
     "dep:rustls-platform-verifier",
 ]
-full = ["tls", "ws", "http2", "quic", "http3", "dns"]
+full = ["tls", "ws", "http2", "quic", "http3", "dns", "session-memory"]
 
 [dependencies]
 aho-corasick.workspace = true

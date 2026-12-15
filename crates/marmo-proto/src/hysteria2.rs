@@ -17,11 +17,11 @@ pub const TCP_STATUS_OK: u8 = 0x00;
 /// Failed TCP response status.
 pub const TCP_STATUS_ERROR: u8 = 0x01;
 /// Maximum UTF-8 address string length.
-pub const MAX_ADDRESS_LEN: usize = 512;
+pub const MAX_ADDRESS_LEN: usize = 2048;
 /// Maximum TCP request/response padding.
-pub const MAX_PADDING: usize = 1024;
+pub const MAX_PADDING: usize = 4096;
 /// Maximum TCP response message.
-pub const MAX_MESSAGE: usize = 1024;
+pub const MAX_MESSAGE: usize = 2048;
 /// Maximum UDP fragments in one datagram.
 pub const MAX_FRAGMENTS: u8 = 64;
 /// Maximum reassembled UDP payload.

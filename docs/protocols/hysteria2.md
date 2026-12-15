@@ -82,7 +82,7 @@ status u8 | varint message length | message | varint padding length | padding
 ```
 
 Status `0x00` means OK and is followed by relayed bytes; `0x01` is an error.
-Address and padding are bounded at 512 and 1024 bytes; messages at 1024 bytes.
+Address and padding are bounded at 2048 and 4096 bytes; messages at 2048 bytes (matching Hysteria v2.14).
 
 ## UDP
 
@@ -152,9 +152,9 @@ segment-aware GSO/GRO batching with buffered salts.
 
 | Bound | Value |
 | --- | --- |
-| Address string | 512 bytes |
-| TCP padding | 1024 bytes |
-| TCP response message | 1024 bytes |
+| Address string | 2048 bytes |
+| TCP padding | 4096 bytes |
+| TCP response message | 2048 bytes |
 | UDP sessions | 128 per connection |
 | UDP fragments | 64 |
 | Reassembled UDP payload | 65,535 bytes |

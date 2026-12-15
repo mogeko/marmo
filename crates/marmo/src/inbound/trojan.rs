@@ -12,7 +12,7 @@ use marmo_proto::trojan::{
     AUTH_PREFIX_LEN, AuthState, COMMAND_CONNECT, COMMAND_UDP_ASSOCIATE, MAX_UDP_PAYLOAD,
     PasswordHash, REQUEST_HEADER_MAX, RequestProgress, auth_state, request_progress,
 };
-use marmo_transport::stream::BoxStream;
+use marmo_transport::stream::{BoxStream, BufferLease};
 use marmo_transport::tls::TlsServer;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, WriteHalf};
 use tokio::net::TcpStream;
@@ -32,6 +32,13 @@ use crate::wire::trojan::{FrameReader, write_frame};
 
 /// Bounded queue between the frame reader and the outbound reply task.
 const UDP_QUEUE: usize = 16;
+
+struct QueuedDatagram {
+    action: Action,
+    destination: Endpoint,
+    payload: Vec<u8>,
+    _lease: BufferLease,
+}
 
 /// Handles one accepted Trojan connection.
 pub(crate) async fn handle(
@@ -195,7 +202,7 @@ async fn handle_udp(stream: BoxStream, env: InboundEnv, leftover: Vec<u8>) {
         return;
     };
     let activity = Arc::new(Notify::new());
-    let (sender, receiver) = mpsc::channel(UDP_QUEUE);
+    let (sender, receiver) = mpsc::channel::<QueuedDatagram>(UDP_QUEUE);
     let mut reply = tokio::spawn(reply_loop(
         writer,
         receiver,
@@ -233,7 +240,20 @@ async fn handle_udp(stream: BoxStream, env: InboundEnv, leftover: Vec<u8>) {
         else {
             continue;
         };
-        match sender.try_send((action, destination, payload)) {
+        let Some(lease) = env
+            .context
+            .supervisor
+            .session_memory()
+            .try_reserve(payload.capacity())
+        else {
+            continue;
+        };
+        match sender.try_send(QueuedDatagram {
+            action,
+            destination,
+            payload,
+            _lease: lease,
+        }) {
             Ok(()) => {}
             Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => continue,
             Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => break,
@@ -252,7 +272,7 @@ async fn handle_udp(stream: BoxStream, env: InboundEnv, leftover: Vec<u8>) {
 }
 
 async fn reply_loop(
-    mut writer: WriteHalf<BoxStream>, mut receiver: mpsc::Receiver<(Action, Endpoint, Vec<u8>)>,
+    mut writer: WriteHalf<BoxStream>, mut receiver: mpsc::Receiver<QueuedDatagram>,
     context: Arc<Context>, ipv4: bool, token: CancellationToken, activity: Arc<Notify>,
 ) {
     let mut outbound: Option<(Action, BoxDatagram)> = None;
@@ -261,28 +281,28 @@ async fn reply_loop(
         tokio::select! {
             _ = token.cancelled() => break,
             message = receiver.recv() => {
-                let Some((action, target, payload)) = message else {
+                let Some(message) = message else {
                     break;
                 };
                 if outbound
                     .as_ref()
-                    .is_some_and(|(current, _)| *current != action)
+                    .is_some_and(|(current, _)| *current != message.action)
                 {
                     continue;
                 }
                 if outbound.is_none() {
                     match timeout(
                         context.limits.handshake_timeout,
-                        context.udp_outbound(action, ipv4, &target),
+                        context.udp_outbound(message.action, ipv4, &message.destination),
                     )
                     .await
                     {
-                        Ok(Ok(Some(connection))) => outbound = Some((action, connection)),
+                        Ok(Ok(Some(connection))) => outbound = Some((message.action, connection)),
                         _ => continue,
                     }
                 }
                 if let Some((_, connection)) = outbound.as_mut()
-                    && connection.send_to(&target, &payload).await.is_err() {
+                    && connection.send_to(&message.destination, &message.payload).await.is_err() {
                         break;
                     }
             }

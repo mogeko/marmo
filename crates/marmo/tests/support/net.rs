@@ -9,7 +9,7 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::time::timeout_at;
 
 #[cfg(feature = "quic")]
-use marmo_transport::quic::{QuicClientEndpoint, QuicClientOptions};
+use marmo_transport::quic::{QuicClientEndpoint, QuicClientOptions, QuicProfile};
 
 use super::reference::binary;
 use super::task::TestTask;
@@ -50,7 +50,7 @@ pub async fn wait_for_quic(address: SocketAddr, alpn: &[String]) {
                 congestion: None,
                 brutal_rate: None,
                 obfs: None,
-                max_streams: 64,
+                profile: QuicProfile::Tuic,
                 keep_alive: None,
             },
         )

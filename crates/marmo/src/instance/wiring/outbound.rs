@@ -16,7 +16,7 @@ use marmo_transport::h2::H2ClientOptions;
 use marmo_transport::h3::H3ClientOptions;
 #[cfg(feature = "quic")]
 use marmo_transport::quic::QuicCongestion;
-use marmo_transport::stream::Layer;
+use marmo_transport::stream::{ByteBudget, Layer};
 #[cfg(feature = "ws")]
 use marmo_transport::ws::{WsClient, WsClientOptions};
 
@@ -30,7 +30,7 @@ use crate::config::{SecretString, UdpRelayMode};
 use crate::connection::pool::SessionPoolConfig;
 use crate::metrics::Metrics;
 use crate::outbound::{self, Outbound, http_connect};
-use crate::runtime::Dialer;
+use crate::runtime::{Dialer, OutboundBudget, Supervisor};
 
 use super::tls::OutboundTlsConfig;
 #[cfg(feature = "tls")]
@@ -168,8 +168,10 @@ impl OutboundSpec {
     }
 
     pub(crate) fn build_node(
-        self, metrics: &Arc<Metrics>, dialer: &Dialer,
+        self, metrics: &Arc<Metrics>, dialer: &Dialer, supervisor: &Supervisor,
     ) -> Result<Arc<dyn Outbound>, BindError> {
+        let budgets: OutboundBudget = supervisor.outbound_budget();
+        let memory: ByteBudget = supervisor.session_memory();
         #[cfg(not(any(
             feature = "tls",
             feature = "http2",
@@ -179,12 +181,14 @@ impl OutboundSpec {
         let _ = metrics;
         let Self { tag, config } = self;
         Ok(match config {
-            OutboundConfig::Direct => {
-                Arc::new(crate::outbound::direct::DirectOutbound::new(dialer.clone()))
-            }
+            OutboundConfig::Direct => Arc::new(crate::outbound::direct::DirectOutbound::new(
+                dialer.clone(),
+                budgets,
+            )),
             OutboundConfig::Http { server } => Arc::new(http_connect::HttpOutbound {
                 server,
                 dialer: dialer.clone(),
+                budgets,
             }),
             OutboundConfig::Shadowsocks {
                 server,
@@ -195,6 +199,7 @@ impl OutboundSpec {
                 method,
                 key,
                 dialer: dialer.clone(),
+                budgets,
             }),
             #[cfg(feature = "tls")]
             OutboundConfig::Trojan {
@@ -206,6 +211,7 @@ impl OutboundSpec {
                 password,
                 tls: build_tls_client(&tls, &tag, metrics)?,
                 dialer: dialer.clone(),
+                budgets,
             }),
             #[cfg(feature = "quic")]
             OutboundConfig::Tuic {
@@ -230,6 +236,8 @@ impl OutboundSpec {
                 dialer: dialer.clone(),
                 metrics: Arc::clone(metrics),
                 shutdown_grace,
+                budgets: budgets.clone(),
+                memory: memory.clone(),
                 pool: OnceLock::new(),
             }),
             #[cfg(feature = "http3")]
@@ -253,6 +261,8 @@ impl OutboundSpec {
                 dialer: dialer.clone(),
                 metrics: Arc::clone(metrics),
                 shutdown_grace,
+                budgets: budgets.clone(),
+                memory: memory.clone(),
                 pool: OnceLock::new(),
             }),
             OutboundConfig::Vless {
@@ -311,6 +321,8 @@ impl OutboundSpec {
                     #[cfg(any(feature = "http2", feature = "http3"))]
                     metrics: Arc::clone(metrics),
                     dialer: dialer.clone(),
+                    budgets: budgets.clone(),
+                    memory: memory.clone(),
                 })
             }
             OutboundConfig::Vmess {
@@ -371,6 +383,8 @@ impl OutboundSpec {
                     #[cfg(any(feature = "http2", feature = "http3"))]
                     metrics: Arc::clone(metrics),
                     dialer: dialer.clone(),
+                    budgets: budgets.clone(),
+                    memory: memory.clone(),
                 })
             }
             OutboundConfig::Selector { .. } => {

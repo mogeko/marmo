@@ -90,4 +90,10 @@ pub struct MetricsSnapshot {
     pub dns_fallbacks: u64,
     /// DNS lookups that failed.
     pub dns_failures: u64,
+    /// Dynamic session-memory reservations rejected by the byte budget.
+    pub session_memory_rejections: u64,
+    /// Outbound physical connection attempts rejected by the instance budget.
+    pub outbound_connection_rejections: u64,
+    /// Outbound logical session attempts rejected by the instance budget.
+    pub outbound_session_rejections: u64,
 }

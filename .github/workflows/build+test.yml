@@ -54,7 +54,7 @@ jobs:
       - name: Check single capability features
         run: |
           set -euo pipefail
-          for feature in dns tls ws http2 quic http3; do
+          for feature in dns session-memory tls ws http2 quic http3; do
             cargo check -p marmo --all-targets --locked --no-default-features --features "$feature"
           done
       - run: cargo clippy --workspace --all-targets --locked --no-default-features -- -D warnings

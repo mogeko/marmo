@@ -14,8 +14,8 @@ use marmo_proto::hysteria2::{
     decode_udp_message, encode_tcp_request, encode_udp_message,
 };
 use marmo_transport::h3::{self, H3ClientGuard};
-use marmo_transport::quic::{QuicClientEndpoint, QuicConnection};
-use marmo_transport::stream::{BoxFuture, BoxStream, ConnectionLifecycle};
+use marmo_transport::quic::{QuicClientEndpoint, QuicConnection, QuicProfile};
+use marmo_transport::stream::{BoxFuture, BoxStream, BufferLease, ByteBudget, ConnectionLifecycle};
 use tokio::io::AsyncWriteExt;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
@@ -30,7 +30,7 @@ use crate::connection::pool::{
 use crate::instance::QuicSettings;
 use crate::metrics::{MetricEvent, Metrics};
 use crate::outbound::Outbound;
-use crate::runtime::Dialer;
+use crate::runtime::{Dialer, OutboundBudget};
 use crate::session::Connected;
 use crate::session::{BoxDatagram, Datagram, DatagramError};
 use crate::wire::hysteria2::read_tcp_response;
@@ -52,6 +52,8 @@ pub(crate) struct Hysteria2Outbound {
     pub(crate) dialer: Dialer,
     pub(crate) metrics: Arc<Metrics>,
     pub(crate) shutdown_grace: std::time::Duration,
+    pub(crate) budgets: OutboundBudget,
+    pub(crate) memory: ByteBudget,
     pub(crate) pool: OnceLock<Arc<Hysteria2Pool>>,
 }
 
@@ -93,7 +95,7 @@ impl Outbound for Hysteria2Outbound {
             Some(Arc::clone(&rate)),
             None,
             self.obfs.as_ref().map(Obfs::transport_options),
-            64,
+            QuicProfile::Hysteria2,
         ));
         let endpoint = QuicClientEndpoint::bind(SocketAddr::from(([0_u16; 8], 0)), options)
             .or_else(|_| {
@@ -103,7 +105,7 @@ impl Outbound for Hysteria2Outbound {
                     Some(Arc::clone(&rate)),
                     None,
                     self.obfs.as_ref().map(Obfs::transport_options),
-                    64,
+                    QuicProfile::Hysteria2,
                 ));
                 QuicClientEndpoint::bind(SocketAddr::from(([0, 0, 0, 0], 0)), options)
             });
@@ -118,6 +120,7 @@ impl Outbound for Hysteria2Outbound {
             bandwidth: self.bandwidth,
             rate,
             metrics: Arc::clone(&self.metrics),
+            memory: self.memory.clone(),
             runtime: runtime.clone(),
             token: token.child_token(),
         });
@@ -126,11 +129,12 @@ impl Outbound for Hysteria2Outbound {
         } else {
             1
         };
-        let pool = Hysteria2Pool::new(
+        let pool = Hysteria2Pool::new_with_budgets(
             runtime.clone(),
             token.clone(),
             dialer,
             pool_config(connections, self.shutdown_grace),
+            Some(self.budgets.clone()),
         );
         let pool_supervisor = pool.supervisor();
         let _ = self.pool.set(pool);
@@ -176,6 +180,7 @@ struct Hysteria2Dialer {
     bandwidth: Bandwidth,
     rate: Arc<AtomicU64>,
     metrics: Arc<Metrics>,
+    memory: ByteBudget,
     runtime: Handle,
     token: CancellationToken,
 }
@@ -230,6 +235,7 @@ impl SessionDialer<Arc<Hysteria2Connection>> for Hysteria2Dialer {
                 self.runtime.clone(),
                 self.token.child_token(),
                 Arc::clone(&self.metrics),
+                self.memory.clone(),
             ))
         })
     }
@@ -240,17 +246,24 @@ pub(crate) struct Hysteria2Connection {
     _h3: H3ClientGuard,
     udp: bool,
     token: CancellationToken,
-    associations: Mutex<HashMap<u32, mpsc::Sender<(Endpoint, Bytes)>>>,
+    associations: Mutex<HashMap<u32, mpsc::Sender<QueuedReply>>>,
     next_session: AtomicU32,
     next_packet: AtomicU16,
     reassemblies: Mutex<HashMap<(u32, u16), Reassembly>>,
+    memory: ByteBudget,
     metrics: Arc<Metrics>,
+}
+
+struct QueuedReply {
+    source: Endpoint,
+    payload: Bytes,
+    _lease: BufferLease,
 }
 
 impl Hysteria2Connection {
     fn new(
         connection: QuicConnection, h3: H3ClientGuard, udp: bool, runtime: Handle,
-        token: CancellationToken, metrics: Arc<Metrics>,
+        token: CancellationToken, metrics: Arc<Metrics>, memory: ByteBudget,
     ) -> Arc<Self> {
         metrics.record(MetricEvent::Hysteria2ConnectionOpened);
         let this = Arc::new(Self {
@@ -262,6 +275,7 @@ impl Hysteria2Connection {
             next_session: AtomicU32::new(1),
             next_packet: AtomicU16::new(1),
             reassemblies: Mutex::new(HashMap::new()),
+            memory,
             metrics,
         });
         let dispatcher = Arc::clone(&this);
@@ -307,7 +321,7 @@ impl Hysteria2Connection {
                 "Hysteria2 server has UDP disabled",
             ));
         }
-        let (sender, receiver) = mpsc::channel(ASSOCIATION_QUEUE);
+        let (sender, receiver) = mpsc::channel::<QueuedReply>(ASSOCIATION_QUEUE);
         let session = {
             let mut associations = self
                 .associations
@@ -354,7 +368,7 @@ impl Hysteria2Connection {
             return;
         };
         let session = message.session_id;
-        let Some((address, payload)) = self.reassemble(message) else {
+        let Some((address, payload)) = self.reassemble(message, &self.memory) else {
             return;
         };
         let associations = self
@@ -362,11 +376,18 @@ impl Hysteria2Connection {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(sender) = associations.get(&session) {
-            let _ = sender.try_send((address, Bytes::from(payload)));
+            let Some(lease) = self.memory.try_reserve(payload.capacity()) else {
+                return;
+            };
+            let _ = sender.try_send(QueuedReply {
+                source: address,
+                payload: Bytes::from(payload),
+                _lease: lease,
+            });
         }
     }
 
-    fn reassemble(&self, message: UdpMessage) -> Option<(Endpoint, Vec<u8>)> {
+    fn reassemble(&self, message: UdpMessage, budget: &ByteBudget) -> Option<(Endpoint, Vec<u8>)> {
         if message.fragment_count == 1 {
             return Some((message.address, message.payload));
         }
@@ -376,13 +397,24 @@ impl Hysteria2Connection {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         reassemblies.retain(|_, value| value.created.elapsed() < REASSEMBLY_TIMEOUT);
-        let entry = reassemblies.entry(key).or_insert_with(|| Reassembly {
-            address: Some(message.address.clone()),
-            total: message.fragment_count,
-            parts: vec![None; usize::from(message.fragment_count)],
-            bytes: 0,
-            created: Instant::now(),
-        });
+        if !reassemblies.contains_key(&key) {
+            if reassemblies.len() >= MAX_INCOMPLETE {
+                return None;
+            }
+            let lease = budget.try_reserve(0)?;
+            reassemblies.insert(
+                key,
+                Reassembly {
+                    address: Some(message.address.clone()),
+                    total: message.fragment_count,
+                    parts: vec![None; usize::from(message.fragment_count)],
+                    bytes: 0,
+                    created: Instant::now(),
+                    lease,
+                },
+            );
+        }
+        let entry = reassemblies.get_mut(&key)?;
         if entry.total != message.fragment_count || message.fragment_id >= entry.total {
             return None;
         }
@@ -390,20 +422,21 @@ impl Hysteria2Connection {
         if entry.parts[index].is_some() {
             return None;
         }
-        entry.bytes += message.payload.len();
-        if entry.bytes > MAX_UDP_PAYLOAD {
+        entry.bytes = entry.bytes.checked_add(message.payload.len())?;
+        if entry.bytes > MAX_UDP_PAYLOAD || !entry.lease.try_grow(message.payload.len()) {
             reassemblies.remove(&key);
             return None;
         }
         entry.parts[index] = Some(message.payload);
         if entry.parts.iter().any(Option::is_none) {
-            if reassemblies.len() > MAX_INCOMPLETE {
-                reassemblies.remove(&key);
-            }
             return None;
         }
-        let entry = reassemblies.remove(&key)?;
+        let mut entry = reassemblies.remove(&key)?;
         let address = entry.address?;
+        if !entry.lease.try_grow(entry.bytes) {
+            return None;
+        }
+        let _lease = entry.lease;
         let mut payload = Vec::with_capacity(entry.bytes);
         for part in entry.parts {
             payload.extend_from_slice(part.as_deref().unwrap_or_default());
@@ -472,12 +505,13 @@ struct Reassembly {
     parts: Vec<Option<Vec<u8>>>,
     bytes: usize,
     created: Instant,
+    lease: BufferLease,
 }
 
 struct Hysteria2Datagram {
     connection: Arc<Hysteria2Connection>,
     session: u32,
-    receiver: mpsc::Receiver<(Endpoint, Bytes)>,
+    receiver: mpsc::Receiver<QueuedReply>,
 }
 
 impl Datagram for Hysteria2Datagram {
@@ -497,15 +531,15 @@ impl Datagram for Hysteria2Datagram {
         &'a mut self, buffer: &'a mut [u8],
     ) -> BoxFuture<'a, Result<(usize, Endpoint), DatagramError>> {
         Box::pin(async move {
-            let (source, payload) = self.receiver.recv().await.ok_or_else(|| {
+            let reply = self.receiver.recv().await.ok_or_else(|| {
                 DatagramError::Io(io::Error::new(
                     io::ErrorKind::NotConnected,
                     "Hysteria2 association is closed",
                 ))
             })?;
-            let length = payload.len().min(buffer.len());
-            buffer[..length].copy_from_slice(&payload[..length]);
-            Ok((length, source))
+            let length = reply.payload.len().min(buffer.len());
+            buffer[..length].copy_from_slice(&reply.payload[..length]);
+            Ok((length, reply.source))
         })
     }
 

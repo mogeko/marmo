@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use super::config::{IDLE, KEEPALIVE, READ_BUFFER};
 use super::connection::{ConnectionState, FrameData, SessionEntry, Sessions, WriteCommand};
 use crate::connection::{Frame, MuxReader, MuxWriter};
-use marmo_transport::stream::BoxStream;
+use marmo_transport::stream::{BoxStream, ByteBudget};
 
 pub(super) async fn driver(
     mut read: ReadHalf<BoxStream>, handshake: usize, writer: mpsc::Sender<WriteCommand>,
@@ -22,6 +22,7 @@ pub(super) async fn driver(
         sessions,
         count,
         memory,
+        budget,
         closed,
     } = state;
     if handshake > 0 {
@@ -66,7 +67,7 @@ pub(super) async fn driver(
                     break;
                 };
                 last = Instant::now();
-                if !dispatch(frame, &sessions, &count, &memory, &token).await {
+                if !dispatch(frame, &sessions, &count, &memory, &budget, &token).await {
                     break;
                 }
             }
@@ -86,7 +87,7 @@ pub(super) async fn driver(
 
 async fn dispatch(
     frame: Frame, sessions: &Sessions, count: &AtomicUsize, memory: &Arc<Semaphore>,
-    token: &CancellationToken,
+    budget: &ByteBudget, token: &CancellationToken,
 ) -> bool {
     let id = frame.meta.session;
     match frame.meta.status {
@@ -113,10 +114,15 @@ async fn dispatch(
                             Err(_) => return false,
                         },
                     };
+                    let Some(lease) = budget.try_reserve(frame.data.capacity()) else {
+                        remove_session(sessions, count, id);
+                        return true;
+                    };
                     let frame = FrameData {
                         data: frame.data,
                         source: None,
                         _permit: permit,
+                        _lease: lease,
                     };
                     let sent = tokio::select! {
                         _ = token.cancelled() => return false,
@@ -127,11 +133,14 @@ async fn dispatch(
                     }
                 }
                 Entry::Udp(down) => {
-                    if let Ok(permit) = Arc::clone(memory).try_acquire_owned() {
+                    if let Ok(permit) = Arc::clone(memory).try_acquire_owned()
+                        && let Some(lease) = budget.try_reserve(frame.data.capacity())
+                    {
                         let frame = FrameData {
                             data: frame.data,
                             source: frame.meta.target,
                             _permit: permit,
+                            _lease: lease,
                         };
                         let _ = down.try_send(frame);
                     }
@@ -199,9 +208,12 @@ pub(super) async fn writer_loop(
                     target,
                     network,
                 } => writer.new_session(id, &target, network, &[]).await,
-                WriteCommand::Keep { id, target, data } => {
-                    writer.keep(id, target.as_ref(), &data).await
-                }
+                WriteCommand::Keep {
+                    id,
+                    target,
+                    data,
+                    _lease,
+                } => writer.keep(id, target.as_ref(), &data).await,
                 WriteCommand::End { id } => writer.end(id).await,
                 WriteCommand::KeepAlive => writer.keepalive().await,
             }
@@ -220,6 +232,7 @@ pub(super) async fn writer_loop(
 pub(super) async fn tcp_session(
     id: u16, mut server: DuplexStream, mut down: mpsc::Receiver<FrameData>,
     writer: mpsc::Sender<WriteCommand>, sessions: Sessions, count: Arc<AtomicUsize>,
+    budget: ByteBudget,
 ) {
     let mut buffer = vec![0_u8; READ_BUFFER];
     loop {
@@ -228,10 +241,14 @@ pub(super) async fn tcp_session(
                 Ok(0) => break,
                 Ok(read) => {
                     let data = buffer[..read].to_vec();
+                    let Some(lease) = budget.try_reserve(data.capacity()) else {
+                        break;
+                    };
                     if writer.send(WriteCommand::Keep {
                         id,
                         target: None,
                         data,
+                        _lease: lease,
                     }).await.is_err() {
                         break;
                     }

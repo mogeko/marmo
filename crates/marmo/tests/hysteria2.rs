@@ -20,7 +20,7 @@ use marmo::{
     },
 };
 use marmo_transport::h3;
-use marmo_transport::quic::{QuicClientEndpoint, QuicClientOptions, QuicConnection};
+use marmo_transport::quic::{QuicClientEndpoint, QuicClientOptions, QuicConnection, QuicProfile};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
@@ -201,7 +201,7 @@ async fn auth_client(server: SocketAddr) -> (QuicClientEndpoint, QuicConnection)
             congestion: None,
             brutal_rate: None,
             obfs: None,
-            max_streams: 64,
+            profile: QuicProfile::Hysteria2,
             keep_alive: None,
         },
     )

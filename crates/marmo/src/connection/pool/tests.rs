@@ -753,3 +753,65 @@ async fn shutdown_reaps_a_slot_that_finishes_dialing_after_cancel() {
     assert_eq!(counters.wait_closed.load(Ordering::SeqCst), 1);
     assert_eq!(counters.abort.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn enforces_instance_outbound_session_budget() {
+    let supervisor = crate::runtime::Supervisor::new(4, 64 * 1024 * 1024, 4, 2);
+    let budgets = supervisor.outbound_budget();
+    let dialer = Arc::new(MockDialer {
+        dials: AtomicUsize::new(0),
+    });
+    let mut cfg = config(1, 2);
+    cfg.backpressure = Backpressure::Reject;
+    let pool = SessionPool::new_with_budgets(
+        Handle::current(),
+        CancellationToken::new(),
+        dialer as Arc<dyn SessionDialer<MockConnection>>,
+        cfg,
+        Some(budgets),
+    );
+    let first = pool.open_stream(None).await.expect("first");
+    let second = pool.open_stream(None).await.expect("second");
+    let error = match pool.open_stream(None).await {
+        Ok(_) => panic!("third stream must be rejected"),
+        Err(error) => error,
+    };
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    drop(first);
+    let _third = pool.open_stream(None).await.expect("released");
+    drop(second);
+}
+
+#[tokio::test]
+async fn enforces_instance_outbound_connection_budget_across_pools() {
+    let supervisor = crate::runtime::Supervisor::new(4, 64 * 1024 * 1024, 1, 4);
+    let budgets = supervisor.outbound_budget();
+    let dialer_a = Arc::new(MockDialer {
+        dials: AtomicUsize::new(0),
+    });
+    let dialer_b = Arc::new(MockDialer {
+        dials: AtomicUsize::new(0),
+    });
+    let mut cfg = config(2, 1);
+    cfg.backpressure = Backpressure::Reject;
+    let first = SessionPool::new_with_budgets(
+        Handle::current(),
+        CancellationToken::new(),
+        dialer_a as Arc<dyn SessionDialer<MockConnection>>,
+        cfg,
+        Some(budgets.clone()),
+    );
+    let second = SessionPool::new_with_budgets(
+        Handle::current(),
+        CancellationToken::new(),
+        dialer_b as Arc<dyn SessionDialer<MockConnection>>,
+        cfg,
+        Some(budgets),
+    );
+    let _stream = first.open_stream(None).await.expect("first slot");
+    let error = match second.open_stream(None).await {
+        Ok(_) => panic!("global slot cap must reject"),
+        Err(error) => error,
+    };
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+}

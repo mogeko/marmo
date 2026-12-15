@@ -84,7 +84,7 @@ fn xhttp_server(path: &str) -> H2Server {
     H2Server::new(H2ServerOptions {
         path: options.path().to_owned(),
         mode: H2Mode::Xhttp(options),
-        max_streams: 128,
+        max_streams: 256,
         sessions: None,
         packets: None,
         auto: None,
@@ -107,7 +107,7 @@ fn xhttp_up_server(path: &str) -> H2Server {
     H2Server::new(H2ServerOptions {
         path: options.path().to_owned(),
         mode: H2Mode::Xhttp(options),
-        max_streams: 128,
+        max_streams: 256,
         sessions: Some(Arc::new(XhttpSessionTable::new())),
         packets: None,
         auto: None,
@@ -130,7 +130,7 @@ fn xhttp_packet_server(path: &str) -> H2Server {
     H2Server::new(H2ServerOptions {
         path: options.path().to_owned(),
         mode: H2Mode::Xhttp(options),
-        max_streams: 128,
+        max_streams: 256,
         sessions: None,
         packets: Some(Arc::new(XhttpPacketTable::new())),
         auto: None,
@@ -153,7 +153,7 @@ fn xhttp_auto_server(path: &str) -> H2Server {
     H2Server::new(H2ServerOptions {
         path: options.path().to_owned(),
         mode: H2Mode::Xhttp(options),
-        max_streams: 128,
+        max_streams: 256,
         sessions: None,
         packets: None,
         auto: Some(Arc::new(XhttpAutoTable::new())),

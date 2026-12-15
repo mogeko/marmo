@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -10,11 +11,11 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, Rea
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::stream::BoxStream;
+use crate::stream::{BoxStream, BufferLease, ByteBudget};
 
 use super::options::{
-    MAX_BUFFERED_BYTES, MAX_BUFFERED_POSTS, MAX_POST_BYTES, MAX_SESSIONS, PACKET_BUFFER,
-    SESSION_TTL, XhttpError, XhttpSessionRole,
+    DEFAULT_MEMORY_BYTES, MAX_BUFFERED_BYTES, MAX_BUFFERED_POSTS, MAX_POST_BYTES, MAX_SESSIONS,
+    PACKET_BUFFER, SESSION_TTL, XhttpError, XhttpSessionRole,
 };
 use super::request::{padding, valid_session_id};
 
@@ -269,74 +270,173 @@ impl AsyncWrite for XhttpSessionStream {
 /// Reorder state shared by the explicit and automatic packet tables.
 struct PacketState {
     expected: u64,
-    pending: BTreeMap<u64, Vec<u8>>,
+    pending: BTreeMap<u64, BufferedPost>,
     buffered_bytes: usize,
+    queued_bytes: Arc<AtomicUsize>,
     paired: bool,
-    data: Option<mpsc::Sender<Vec<u8>>>,
+    data: Option<mpsc::Sender<QueuedPost>>,
+    budget: ByteBudget,
+}
+
+struct BufferedPost {
+    data: Vec<u8>,
+    lease: BufferLease,
+}
+
+struct QueuedPost {
+    data: Vec<u8>,
+    lease: BufferLease,
+    queued_bytes: Arc<AtomicUsize>,
+}
+
+impl Drop for QueuedPost {
+    fn drop(&mut self) {
+        self.queued_bytes
+            .fetch_sub(self.lease.bytes(), Ordering::AcqRel);
+    }
 }
 
 impl PacketState {
-    fn new() -> Self {
+    fn new(budget: ByteBudget) -> Self {
         Self {
             expected: 0,
             pending: BTreeMap::new(),
             buffered_bytes: 0,
+            queued_bytes: Arc::new(AtomicUsize::new(0)),
             paired: false,
             data: None,
+            budget,
         }
     }
 
+    fn total_bytes(&self) -> usize {
+        self.buffered_bytes + self.queued_bytes.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
     fn insert(&mut self, sequence: u64, data: Vec<u8>) -> Result<(), XhttpError> {
+        self.insert_inner(sequence, data, None)
+    }
+
+    fn insert_reserved(
+        &mut self, sequence: u64, data: Vec<u8>, lease: BufferLease,
+    ) -> Result<(), XhttpError> {
+        self.insert_inner(sequence, data, Some(lease))
+    }
+
+    fn insert_inner(
+        &mut self, sequence: u64, data: Vec<u8>, mut lease: Option<BufferLease>,
+    ) -> Result<(), XhttpError> {
         if data.len() > MAX_POST_BYTES {
             return Err(XhttpError::InvalidRequest);
         }
         if sequence < self.expected || self.pending.contains_key(&sequence) {
             return Err(XhttpError::DuplicateSession);
         }
+        if let Some(lease) = lease.as_mut() {
+            let needed = data.capacity().saturating_sub(lease.bytes());
+            if needed > 0 && !lease.try_grow(needed) {
+                return Err(XhttpError::SessionTableFull);
+            }
+        }
         if sequence > self.expected {
-            self.buffer(sequence, data)?;
+            self.buffer_inner(sequence, data, lease)?;
             return Ok(());
         }
-        if let Some(tx) = self.data.as_ref() {
-            tx.try_send(data)
-                .map_err(|_| XhttpError::SessionTableFull)?;
+        if let Some(tx) = self.data.as_ref().cloned() {
+            self.enqueue_inner(&tx, data, lease)?;
             self.expected += 1;
-            while let Some(data) = self.pending.remove(&self.expected) {
-                tx.try_send(data)
-                    .map_err(|_| XhttpError::SessionTableFull)?;
+            while let Some(post) = self.pending.remove(&self.expected) {
+                let bytes = post.lease.bytes();
+                self.buffered_bytes = self.buffered_bytes.saturating_sub(bytes);
+                self.enqueue_post(&tx, post)?;
                 self.expected += 1;
             }
         } else {
-            self.buffer(sequence, data)?;
+            self.buffer_inner(sequence, data, lease)?;
         }
         Ok(())
     }
 
-    fn buffer(&mut self, sequence: u64, data: Vec<u8>) -> Result<(), XhttpError> {
+    fn reserve(&self, capacity: usize) -> Result<BufferLease, XhttpError> {
+        self.budget
+            .try_reserve(capacity)
+            .ok_or(XhttpError::SessionTableFull)
+    }
+
+    fn enqueue_inner(
+        &mut self, tx: &mpsc::Sender<QueuedPost>, data: Vec<u8>, lease: Option<BufferLease>,
+    ) -> Result<(), XhttpError> {
+        let bytes = data.capacity();
+        if self.total_bytes() + bytes > MAX_BUFFERED_BYTES {
+            return Err(XhttpError::SessionTableFull);
+        }
+        let lease = match lease {
+            Some(lease) => lease,
+            None => self.reserve(bytes)?,
+        };
+        let post = QueuedPost {
+            data,
+            lease,
+            queued_bytes: Arc::clone(&self.queued_bytes),
+        };
+        self.queued_bytes.fetch_add(bytes, Ordering::AcqRel);
+        tx.try_send(post).map_err(|_| XhttpError::SessionTableFull)
+    }
+
+    fn enqueue_post(
+        &mut self, tx: &mpsc::Sender<QueuedPost>, post: BufferedPost,
+    ) -> Result<(), XhttpError> {
+        let bytes = post.lease.bytes();
+        if self.total_bytes() + bytes > MAX_BUFFERED_BYTES {
+            return Err(XhttpError::SessionTableFull);
+        }
+        let queued = QueuedPost {
+            data: post.data,
+            lease: post.lease,
+            queued_bytes: Arc::clone(&self.queued_bytes),
+        };
+        self.queued_bytes.fetch_add(bytes, Ordering::AcqRel);
+        tx.try_send(queued)
+            .map_err(|_| XhttpError::SessionTableFull)
+    }
+
+    fn buffer_inner(
+        &mut self, sequence: u64, data: Vec<u8>, lease: Option<BufferLease>,
+    ) -> Result<(), XhttpError> {
+        let bytes = data.capacity();
         if self.pending.len() >= MAX_BUFFERED_POSTS
-            || self.buffered_bytes + data.len() > MAX_BUFFERED_BYTES
+            || self.total_bytes() + bytes > MAX_BUFFERED_BYTES
         {
             return Err(XhttpError::SessionTableFull);
         }
-        self.buffered_bytes += data.len();
-        self.pending.insert(sequence, data);
+        let lease = match lease {
+            Some(lease) => lease,
+            None => self.reserve(bytes)?,
+        };
+        self.buffered_bytes += bytes;
+        self.pending.insert(sequence, BufferedPost { data, lease });
         Ok(())
     }
 
-    fn pair(&mut self) -> (Vec<Vec<u8>>, mpsc::Receiver<Vec<u8>>) {
+    fn pair(&mut self) -> (Vec<QueuedPost>, mpsc::Receiver<QueuedPost>) {
         debug_assert!(!self.paired, "packet session paired twice");
         self.paired = true;
-        // The server writes accepted POST bodies into this channel. Size it
-        // by the per-session byte bound, not by a tiny constant: a burst that
-        // outpaces the download writer must not close the session.
-        let (tx, rx) = mpsc::channel(MAX_BUFFERED_BYTES / MAX_POST_BYTES);
+        let (tx, rx) = mpsc::channel(MAX_BUFFERED_POSTS);
         self.data = Some(tx);
         let mut initial = Vec::new();
-        while let Some(data) = self.pending.remove(&self.expected) {
-            initial.push(data);
+        while let Some(post) = self.pending.remove(&self.expected) {
+            let bytes = post.lease.bytes();
+            self.buffered_bytes = self.buffered_bytes.saturating_sub(bytes);
+            self.queued_bytes.fetch_add(bytes, Ordering::AcqRel);
+            initial.push(QueuedPost {
+                data: post.data,
+                lease: post.lease,
+                queued_bytes: Arc::clone(&self.queued_bytes),
+            });
             self.expected += 1;
         }
-        self.buffered_bytes = 0;
+        self.buffered_bytes = self.pending.values().map(|post| post.lease.bytes()).sum();
         (initial, rx)
     }
 }
@@ -344,6 +444,7 @@ impl PacketState {
 /// A bounded table of packet-up sessions.
 pub struct XhttpPacketTable {
     pub(super) sessions: Arc<Mutex<HashMap<String, PacketPending>>>,
+    budget: ByteBudget,
 }
 
 pub(super) struct PacketPending {
@@ -381,12 +482,23 @@ impl Default for XhttpPacketTable {
 }
 
 impl XhttpPacketTable {
-    /// Builds an empty table.
+    /// Builds an empty table with a standalone default budget.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_budget(ByteBudget::new(DEFAULT_MEMORY_BYTES))
+    }
+
+    /// Builds an empty table charged to `budget`.
+    #[must_use]
+    pub fn with_budget(budget: ByteBudget) -> Self {
         Self {
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            budget,
         }
+    }
+
+    pub(crate) fn memory_budget(&self) -> ByteBudget {
+        self.budget.clone()
     }
 
     /// Inserts a download half and returns the paired stream when possible.
@@ -408,7 +520,7 @@ impl XhttpPacketTable {
                 session.to_owned(),
                 PacketPending {
                     created: Instant::now(),
-                    state: PacketState::new(),
+                    state: PacketState::new(self.budget.clone()),
                 },
             );
         }
@@ -425,6 +537,7 @@ impl XhttpPacketTable {
     }
 
     /// Inserts one bounded upload POST.
+    #[cfg(test)]
     pub(crate) fn insert_upload(
         &self, session: &str, sequence: u64, data: Vec<u8>,
     ) -> Result<(), XhttpError> {
@@ -446,12 +559,42 @@ impl XhttpPacketTable {
                 session.to_owned(),
                 PacketPending {
                     created: Instant::now(),
-                    state: PacketState::new(),
+                    state: PacketState::new(self.budget.clone()),
                 },
             );
         }
         let pending = sessions.get_mut(session).expect("session exists");
         pending.state.insert(sequence, data)
+    }
+
+    /// Inserts one POST whose body buffer already holds a budget lease.
+    pub(crate) fn insert_upload_reserved(
+        &self, session: &str, sequence: u64, data: Vec<u8>, lease: BufferLease,
+    ) -> Result<(), XhttpError> {
+        if !valid_session_id(session) {
+            return Err(XhttpError::InvalidSession);
+        }
+        if data.len() > MAX_POST_BYTES {
+            return Err(XhttpError::InvalidRequest);
+        }
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !sessions.contains_key(session) {
+            if sessions.len() >= MAX_SESSIONS {
+                return Err(XhttpError::SessionTableFull);
+            }
+            sessions.insert(
+                session.to_owned(),
+                PacketPending {
+                    created: Instant::now(),
+                    state: PacketState::new(self.budget.clone()),
+                },
+            );
+        }
+        let pending = sessions.get_mut(session).expect("session exists");
+        pending.state.insert_reserved(sequence, data, lease)
     }
 
     /// Removes sessions that have waited longer than [`SESSION_TTL`].
@@ -473,6 +616,7 @@ impl XhttpPacketTable {
 /// half may arrive first and is parked until the kind is known.
 pub struct XhttpAutoTable {
     pub(super) sessions: Arc<Mutex<HashMap<String, AutoPending>>>,
+    budget: ByteBudget,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -524,12 +668,23 @@ impl Default for XhttpAutoTable {
 }
 
 impl XhttpAutoTable {
-    /// Builds an empty table.
+    /// Builds an empty table with a standalone default budget.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_budget(ByteBudget::new(DEFAULT_MEMORY_BYTES))
+    }
+
+    /// Builds an empty table charged to `budget`.
+    #[must_use]
+    pub fn with_budget(budget: ByteBudget) -> Self {
         Self {
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            budget,
         }
+    }
+
+    pub(crate) fn memory_budget(&self) -> ByteBudget {
+        self.budget.clone()
     }
 
     /// Inserts a kind-neutral download half and returns the paired stream when
@@ -615,6 +770,7 @@ impl XhttpAutoTable {
 
     /// Inserts one packet-up POST and returns the paired stream when the
     /// download half is already present.
+    #[cfg(test)]
     pub(crate) fn insert_packet(
         &self, session: &str, sequence: u64, data: Vec<u8>,
     ) -> Result<Option<BoxStream>, XhttpError> {
@@ -634,8 +790,52 @@ impl XhttpAutoTable {
             return Err(XhttpError::SessionKind);
         }
         pending.kind = Some(AutoKind::PacketUp);
-        let packet = pending.packet.get_or_insert_with(PacketState::new);
+        let budget = self.budget.clone();
+        let packet = pending
+            .packet
+            .get_or_insert_with(|| PacketState::new(budget));
         if let Err(error) = packet.insert(sequence, data) {
+            sessions.remove(session);
+            return Err(error);
+        }
+        if packet.paired || pending.download.is_none() {
+            return Ok(None);
+        }
+        let (initial, rx) = packet.pair();
+        let download = pending.download.take().expect("download half");
+        let guard = Box::new(AutoSessionGuard {
+            sessions: Arc::clone(&self.sessions),
+            session: session.to_owned(),
+            token: Arc::clone(&pending.token),
+        });
+        Ok(Some(packet_stream(download, initial, rx, Some(guard))))
+    }
+
+    /// Inserts one packet-up POST whose body buffer already holds a lease.
+    pub(crate) fn insert_packet_reserved(
+        &self, session: &str, sequence: u64, data: Vec<u8>, lease: BufferLease,
+    ) -> Result<Option<BoxStream>, XhttpError> {
+        if !valid_session_id(session) {
+            return Err(XhttpError::InvalidSession);
+        }
+        if data.len() > MAX_POST_BYTES {
+            return Err(XhttpError::InvalidRequest);
+        }
+        let budget = self.budget.clone();
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let pending = auto_session(&mut sessions, session)?;
+        if pending.kind == Some(AutoKind::StreamUp) {
+            sessions.remove(session);
+            return Err(XhttpError::SessionKind);
+        }
+        pending.kind = Some(AutoKind::PacketUp);
+        let packet = pending
+            .packet
+            .get_or_insert_with(|| PacketState::new(budget));
+        if let Err(error) = packet.insert_reserved(sequence, data, lease) {
             sessions.remove(session);
             return Err(error);
         }
@@ -690,7 +890,7 @@ fn auto_session<'a>(
 }
 
 fn packet_stream(
-    download: BoxStream, initial: Vec<Vec<u8>>, mut data: mpsc::Receiver<Vec<u8>>,
+    download: BoxStream, initial: Vec<QueuedPost>, mut data: mpsc::Receiver<QueuedPost>,
     guard: Option<Box<dyn SessionGuard>>,
 ) -> BoxStream {
     let (read, mut writer) = tokio::io::duplex(PACKET_BUFFER);
@@ -698,12 +898,12 @@ fn packet_stream(
     let (read, _) = tokio::io::split(Box::new(read) as BoxStream);
     let task = tokio::spawn(async move {
         for chunk in initial {
-            if writer.write_all(&chunk).await.is_err() {
+            if writer.write_all(&chunk.data).await.is_err() {
                 return;
             }
         }
         while let Some(chunk) = data.recv().await {
-            if writer.write_all(&chunk).await.is_err() {
+            if writer.write_all(&chunk.data).await.is_err() {
                 return;
             }
         }

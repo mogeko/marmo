@@ -11,7 +11,7 @@ use marmo_net::{Endpoint, Network};
 use marmo_proto::mux::{
     NETWORK_TCP, NETWORK_UDP, STATUS_END, STATUS_KEEP, STATUS_KEEPALIVE, STATUS_NEW,
 };
-use marmo_transport::stream::BoxStream;
+use marmo_transport::stream::{BoxStream, BufferLease};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, WriteHalf};
 use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, mpsc};
 use tokio::task::{AbortHandle, JoinSet};
@@ -36,7 +36,7 @@ type Writer = Arc<Mutex<MuxWriter<WriteHalf<BoxStream>>>>;
 struct Uplink {
     target: Option<Endpoint>,
     data: Vec<u8>,
-    _memory: OwnedSemaphorePermit,
+    _memory: BufferLease,
 }
 
 struct Session {
@@ -200,7 +200,13 @@ impl State {
             },
         );
         if !frame.data.is_empty() {
-            let Some(memory) = self.context.supervisor.try_acquire_session_memory() else {
+            let data = frame.data.clone();
+            let Some(memory) = self
+                .context
+                .supervisor
+                .session_memory()
+                .try_reserve(data.capacity())
+            else {
                 let _ = self
                     .writer
                     .lock()
@@ -215,7 +221,7 @@ impl State {
             };
             let _ = uplink.try_send(Uplink {
                 target: None,
-                data: frame.data.clone(),
+                data,
                 _memory: memory,
             });
         }
@@ -230,7 +236,12 @@ impl State {
         if frame.data.is_empty() {
             return true;
         }
-        let Some(memory) = self.context.supervisor.try_acquire_session_memory() else {
+        let Some(memory) = self
+            .context
+            .supervisor
+            .session_memory()
+            .try_reserve(frame.data.capacity())
+        else {
             if let Some(session) = self.sessions.remove(&id) {
                 session.cancel.cancel();
                 session.abort.abort();

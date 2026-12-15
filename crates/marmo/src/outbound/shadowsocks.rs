@@ -7,7 +7,8 @@ use marmo_net::Endpoint;
 use marmo_proto::shadowsocks::{Key, Method};
 use tokio::net::TcpStream;
 
-use crate::runtime::Dialer;
+use crate::outbound::{acquire_outbound_permits, guard_outbound_datagram};
+use crate::runtime::{Dialer, OutboundBudget};
 
 use crate::wire::shadowsocks::SsStream;
 
@@ -27,6 +28,7 @@ pub(crate) struct ShadowsocksOutbound {
     pub(crate) method: Method,
     pub(crate) key: Arc<Key>,
     pub(crate) dialer: Dialer,
+    pub(crate) budgets: OutboundBudget,
 }
 
 impl crate::outbound::Outbound for ShadowsocksOutbound {
@@ -34,6 +36,7 @@ impl crate::outbound::Outbound for ShadowsocksOutbound {
         &'a self, target: &'a Endpoint,
     ) -> marmo_transport::stream::BoxFuture<'a, io::Result<crate::session::Connected>> {
         Box::pin(async move {
+            let (connection, session) = acquire_outbound_permits(&self.budgets)?;
             let (stream, bound) = connect(
                 &self.dialer,
                 &self.server,
@@ -45,7 +48,8 @@ impl crate::outbound::Outbound for ShadowsocksOutbound {
             Ok(crate::session::Connected::with_bound(
                 Box::new(stream) as marmo_transport::stream::BoxStream,
                 bound,
-            ))
+            )
+            .with_outbound_permits(connection, session))
         })
     }
 
@@ -54,6 +58,7 @@ impl crate::outbound::Outbound for ShadowsocksOutbound {
     ) -> marmo_transport::stream::BoxFuture<'a, io::Result<Option<crate::session::BoxDatagram>>>
     {
         Box::pin(async move {
+            let (connection, session) = acquire_outbound_permits(&self.budgets)?;
             let client = crate::wire::shadowsocks::SsUdpClient::connect(
                 &self.dialer,
                 &self.server,
@@ -61,7 +66,11 @@ impl crate::outbound::Outbound for ShadowsocksOutbound {
                 Arc::clone(&self.key),
             )
             .await?;
-            Ok(Some(Box::new(client) as crate::session::BoxDatagram))
+            Ok(Some(guard_outbound_datagram(
+                Box::new(client) as crate::session::BoxDatagram,
+                connection,
+                session,
+            )))
         })
     }
 }

@@ -160,6 +160,24 @@ fn validate_limits(limits: &ConfigLimits) -> Result<(), ConfigError> {
     if limits.downlink_only_s > 86_400 {
         return Err(fail("limits.downlink_only_s", "must be at most 86400"));
     }
+    if !(4 * 1024 * 1024..=1024 * 1024 * 1024).contains(&limits.session_memory_bytes) {
+        return Err(fail(
+            "limits.session_memory_bytes",
+            "must be between 4194304 and 1073741824",
+        ));
+    }
+    if limits.max_outbound_connections > 65_535 {
+        return Err(fail(
+            "limits.max_outbound_connections",
+            "must be at most 65535",
+        ));
+    }
+    if limits.max_outbound_sessions > 65_535 {
+        return Err(fail(
+            "limits.max_outbound_sessions",
+            "must be at most 65535",
+        ));
+    }
     Ok(())
 }
 

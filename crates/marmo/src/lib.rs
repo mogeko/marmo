@@ -30,8 +30,8 @@
 //!
 //! Capabilities are additive features; no feature selects a backend or changes
 //! the behavior of another (ADR-0057). The default is
-//! `["tls", "ws", "http2", "quic", "http3"]`; `dns` is opt-in and `full`
-//! enables all transports plus `dns`.
+//! `["tls", "ws", "http2", "quic", "http3"]`; `dns` and `session-memory` are
+//! opt-in and `full` enables all features.
 //!
 //! | Feature | Enables | Implies |
 //! | --- | --- | --- |
@@ -41,7 +41,11 @@
 //! | `quic` | TUIC, QUIC carrier | `tls` |
 //! | `http3` | Hysteria2, H3 transport, XHTTP over H3 | `quic` |
 //! | `dns` | bounded resolver, DoH/DoT | — |
+//! | `session-memory` | instance-wide byte budget for dynamic payloads | — |
 //! | `full` | all of the above including `dns` | all |
+//!
+//! Without `session-memory`, `limits.session_memory_bytes` is validated but
+//! not enforced; per-session structural limits still apply.
 //!
 //! The configuration model stays compiled in every build. A document that
 //! requires a disabled capability is rejected at validation with a path-aware

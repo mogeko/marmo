@@ -362,6 +362,9 @@ fn parses_defaults() {
     let config = Config::from_json("{}").expect("parse");
     assert_eq!(config.version(), 3);
     assert_eq!(config.limits().max_connections, 1024);
+    assert_eq!(config.limits().session_memory_bytes, 64 * 1024 * 1024);
+    assert_eq!(config.limits().max_outbound_connections, 1024);
+    assert_eq!(config.limits().max_outbound_sessions, 2048);
     assert_eq!(config.process(), &Process::default());
     assert!(config.dns().is_none());
     assert!(config.inbounds().is_empty());

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
 use marmo_net::Endpoint;
+use marmo_transport::stream::ByteBudget;
 use tokio::sync::mpsc;
 
 use super::connection::{FrameData, Sessions, WriteCommand};
@@ -19,6 +20,7 @@ pub(crate) struct MuxDatagram {
     pub(super) down: mpsc::Receiver<FrameData>,
     pub(super) sessions: Sessions,
     pub(super) count: Arc<AtomicUsize>,
+    pub(super) budget: ByteBudget,
 }
 
 impl MuxDatagram {
@@ -28,11 +30,16 @@ impl MuxDatagram {
             return Ok(());
         }
         let changed = target != &self.last_target;
+        let data = payload.to_vec();
+        let lease = self.budget.try_reserve(data.capacity()).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::WouldBlock, "mux memory budget exhausted")
+        })?;
         self.writer
             .send(WriteCommand::Keep {
                 id: self.id,
                 target: changed.then(|| target.clone()),
-                data: payload.to_vec(),
+                data,
+                _lease: lease,
             })
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "mux connection closed"))?;

@@ -26,7 +26,7 @@ use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::grpc::{self, GrpcRole, GrpcStream, HunkMode};
 use crate::lifecycle::Lifecycle;
-use crate::stream::{BoxFuture, BoxStream, ConnectionLifecycle};
+use crate::stream::{BoxFuture, BoxStream, BufferLease, ByteBudget, ConnectionLifecycle};
 use crate::xhttp::{
     self, XhttpAutoTable, XhttpMode, XhttpPacketTable, XhttpRequestKind, XhttpSessionRole,
     XhttpSessionTable,
@@ -372,8 +372,9 @@ impl DriveConfig {
                 let autos = Arc::clone(&self.autos);
                 let streams = self.streams.clone();
                 tokio::spawn(async move {
-                    let (mut stream, data) = read_packet_body(stream).await;
-                    let data = match data {
+                    let budget = autos.memory_budget();
+                    let (mut stream, data) = read_packet_body(stream, budget).await;
+                    let (data, lease) = match data {
                         Ok(data) => data,
                         Err(()) => {
                             let _ = stream.shutdown().await;
@@ -381,7 +382,7 @@ impl DriveConfig {
                             return;
                         }
                     };
-                    let result = autos.insert_packet(&session, sequence, data);
+                    let result = autos.insert_packet_reserved(&session, sequence, data, lease);
                     let _ = stream.shutdown().await;
                     match result {
                         Ok(Some(stream)) => {
@@ -411,9 +412,12 @@ impl DriveConfig {
                 let packets = Arc::clone(&self.packets);
                 let streams = self.streams.clone();
                 tokio::spawn(async move {
-                    let (mut stream, data) = read_packet_body(stream).await;
+                    let budget = packets.memory_budget();
+                    let (mut stream, data) = read_packet_body(stream, budget).await;
                     let result = match data {
-                        Ok(data) => packets.insert_upload(&session, sequence, data),
+                        Ok((data, lease)) => {
+                            packets.insert_upload_reserved(&session, sequence, data, lease)
+                        }
                         Err(()) => Err(xhttp::XhttpError::InvalidRequest),
                     };
                     let _ = stream.shutdown().await;
@@ -427,8 +431,11 @@ impl DriveConfig {
     }
 }
 
-async fn read_packet_body(mut stream: BoxStream) -> (BoxStream, Result<Vec<u8>, ()>) {
+async fn read_packet_body(
+    mut stream: BoxStream, budget: ByteBudget,
+) -> (BoxStream, Result<(Vec<u8>, BufferLease), ()>) {
     let mut data = Vec::new();
+    let mut lease = budget.try_reserve(0).expect("zero-byte lease");
     let mut buffer = [0_u8; 16 * 1024];
     loop {
         match stream.read(&mut buffer).await {
@@ -437,12 +444,15 @@ async fn read_packet_body(mut stream: BoxStream) -> (BoxStream, Result<Vec<u8>, 
                 if data.len() + length > xhttp::MAX_POST_BYTES {
                     return (stream, Err(()));
                 }
+                if !lease.try_grow(length) {
+                    return (stream, Err(()));
+                }
                 data.extend_from_slice(&buffer[..length]);
             }
             Err(_) => return (stream, Err(())),
         }
     }
-    (stream, Ok(data))
+    (stream, Ok((data, lease)))
 }
 
 struct RequestParts {

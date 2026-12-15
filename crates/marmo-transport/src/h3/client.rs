@@ -199,7 +199,7 @@ impl H3ClientConnection {
         let (local_read, local_write) = tokio::io::duplex(16 * 1024);
         let task = tokio::spawn(async move {
             let mut local_read = local_read;
-            let mut buffer = vec![0_u8; xhttp::MAX_POST_BYTES];
+            let mut buffer = vec![0_u8; 64 * 1024];
             let mut sequence = 0_u64;
             while let Ok(length) = local_read.read(&mut buffer).await {
                 if length == 0 {

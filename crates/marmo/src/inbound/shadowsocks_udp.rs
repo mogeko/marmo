@@ -10,6 +10,7 @@ use marmo_proto::shadowsocks::{
     Direction, Key, Method, UdpPacket, Window, decode_udp_packet, next_counter, validate_timestamp,
 };
 use tokio::net::UdpSocket;
+use tokio::sync::OwnedSemaphorePermit;
 use tokio::task::JoinHandle;
 use tokio::time::interval;
 
@@ -19,7 +20,7 @@ use crate::runtime::Dialer;
 use crate::wire::shadowsocks::{random_bytes, unix_now};
 
 /// Fixed session-table capacity.
-const MAX_SESSIONS: usize = 128;
+const MAX_SESSIONS: usize = 512;
 /// Maximum distinct destinations whose replies one session accepts.
 const MAX_TARGETS: usize = 128;
 /// Largest plaintext payload carried by one packet.
@@ -42,7 +43,8 @@ pub(crate) async fn serve(
     let idle = context
         .limits
         .idle_timeout
-        .map(|idle| idle.max(Duration::from_secs(60)));
+        .unwrap_or(Duration::from_secs(300))
+        .max(Duration::from_secs(60));
 
     loop {
         tokio::select! {
@@ -78,6 +80,9 @@ pub(crate) async fn serve(
                     if sessions.len() >= MAX_SESSIONS {
                         continue;
                     }
+                    let Some(permit) = context.supervisor.try_acquire_session() else {
+                        continue;
+                    };
                     let Some(session) = Session::create(
                         &listener,
                         method,
@@ -85,6 +90,7 @@ pub(crate) async fn serve(
                         client_session,
                         source,
                         context.dialer.clone(),
+                        permit,
                     )
                     .await
                     else {
@@ -146,6 +152,7 @@ struct Session {
     window: Window,
     ipv4: bool,
     dialer: Dialer,
+    _permit: OwnedSemaphorePermit,
     task: JoinHandle<()>,
 }
 
@@ -161,7 +168,7 @@ impl Drop for Session {
 impl Session {
     async fn create(
         listener: &Arc<UdpSocket>, _method: Method, key: &Arc<Key>, client_session_id: [u8; 8],
-        source: SocketAddr, dialer: Dialer,
+        source: SocketAddr, dialer: Dialer, permit: OwnedSemaphorePermit,
     ) -> Option<Self> {
         let ipv4 = source.is_ipv4();
         let bind = if ipv4 {
@@ -239,6 +246,7 @@ impl Session {
             window: Window::default(),
             ipv4,
             dialer,
+            _permit: permit,
             task,
         })
     }
@@ -276,7 +284,7 @@ impl Session {
     }
 }
 
-fn reap_sessions(sessions: &mut HashMap<[u8; 8], Session>, idle: Option<Duration>) {
+fn reap_sessions(sessions: &mut HashMap<[u8; 8], Session>, idle: Duration) {
     let finished: Vec<[u8; 8]> = sessions
         .iter()
         .filter(|(_, session)| session.task.is_finished())
@@ -287,9 +295,6 @@ fn reap_sessions(sessions: &mut HashMap<[u8; 8], Session>, idle: Option<Duration
             session.task.abort();
         }
     }
-    let Some(idle) = idle else {
-        return;
-    };
     let now = Instant::now();
     let expired: Vec<[u8; 8]> = sessions
         .iter()

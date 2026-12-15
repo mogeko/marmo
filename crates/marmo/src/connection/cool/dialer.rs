@@ -3,7 +3,7 @@
 use std::io;
 use std::sync::Arc;
 
-use marmo_transport::stream::{BoxFuture, BoxStream};
+use marmo_transport::stream::{BoxFuture, BoxStream, ByteBudget};
 use tokio_util::sync::CancellationToken;
 
 use super::super::pool::SessionDialer;
@@ -24,11 +24,18 @@ pub(crate) trait MuxDialer: Send + Sync + 'static {
 pub(crate) struct MuxCoolSessionDialer {
     dialer: Arc<dyn MuxDialer>,
     token: CancellationToken,
+    memory: ByteBudget,
 }
 
 impl MuxCoolSessionDialer {
-    pub(crate) fn new(dialer: Arc<dyn MuxDialer>, token: CancellationToken) -> Self {
-        Self { dialer, token }
+    pub(crate) fn new(
+        dialer: Arc<dyn MuxDialer>, token: CancellationToken, memory: ByteBudget,
+    ) -> Self {
+        Self {
+            dialer,
+            token,
+            memory,
+        }
     }
 }
 
@@ -36,7 +43,12 @@ impl SessionDialer<MuxCoolConnection> for MuxCoolSessionDialer {
     fn dial(&self) -> BoxFuture<'_, io::Result<MuxCoolConnection>> {
         Box::pin(async move {
             let stream = self.dialer.dial().await?;
-            MuxCoolConnection::start(stream, self.token.clone(), self.dialer.handshake_len())
+            MuxCoolConnection::start_with_budget(
+                stream,
+                self.token.clone(),
+                self.dialer.handshake_len(),
+                self.memory.clone(),
+            )
         })
     }
 }
