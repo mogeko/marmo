@@ -9,6 +9,8 @@
   ADR-0020 (license), ADR-0028 (injected rule sets), ADR-0029 (process
   identity injection), ADR-0030 (DNS resolver), ADR-0035 (QUIC endpoint),
   ADR-0036 (TUIC v5), ADR-0037 (Hysteria2).
+- Resource limits ledger: [limits.md](limits.md) records the normative bounds,
+  aggregate formulas, enforcement points, and lifecycle rules.
 
 ## 1. Threat model
 
@@ -64,7 +66,9 @@ support matrix).
   resolver calls run on `spawn_blocking`; a lookup timeout detaches the
   blocking call and relies on the provider's own bound.
 - **Limits.** `max_connections`, handshake deadline, idle deadline, and
-  half-close grace are enforced by the instance (ADR-0015). Multiplexed HTTP/2
+  half-close grace are enforced by the instance (ADR-0015); see
+  [limits.md](limits.md) for the normative ledger and aggregate formulas.
+  Multiplexed HTTP/2
   adds fixed bounds: one connection serves at most 16 streams, the outbound
   pool holds four connections and 64 streams in flight, and inbound streams
   have a separate `max_connections` budget so a single TCP connection cannot
@@ -213,7 +217,7 @@ support matrix).
 | XHTTP XMUX | Keep `transport.xmux` outbound-only, enforce the 16-connection and 256-session caps, and re-check Xray defaults and retirement behavior when the reference changes. Packet-up POST migration is bounded by `maxConnections + maxMigrations`; only the no-slot fallback keeps the request budget soft (ADR-0055). |
 | HTTP/1 | Keep the request/forward/CONNECT parser fuzzed and bounded as it evolves. |
 | Cancellation | Audit every `select!` branch and keep drop-mid-await tests for protocol state machines. |
-| Resource bounds | Re-check every queue, table, and cache on new features; no unbounded per-peer state. |
+| Resource bounds | Re-check every queue, table, cache, and buffer on new features; keep the ledger in [limits.md](limits.md) reconciled with code and tests; no unbounded per-peer state. |
 | Injected providers | Audit each `DomainSet`/`IpSet`/`ProcessResolver` implementation for the declared contract: in-memory, non-blocking, allocation-free, bounded, and panic-free. |
 | Process identity | Treat process matching as policy convenience, not authorization; do not log names or paths. |
 | DNS | Review the `hickory-resolver` dependency on upgrades; keep the cache, deadline, and in-flight bounds; verify that no query name reaches logs or metrics. |

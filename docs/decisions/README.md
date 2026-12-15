@@ -82,6 +82,7 @@ ADR-0017 onward.
 | [0056](0056-module-concept-paths.md) | Module concept paths and facades | Accepted (2026-12-14) | concept tree with thin facades; dependency direction; public concept paths only; no compatibility shims; no new crate |
 | [0057](0057-capability-features.md) | Capability features for optional transports | Accepted (2026-12-14) | additive `tls`/`ws`/`http2`/`quic`/`http3` gates; default transports; DNS still opt-in; no backend selection |
 | [0058](0058-graceful-stream-completion.md) | Graceful stream completion and connection retirement | Accepted (2026-12-15) | lifecycle boundary for current/future transports: operation leases, owner retire/drain/close, graceful adapter shutdown |
+| [0059](0059-resource-limits-baseline.md) | Resource limits baseline and accounting | Accepted (2026-12-15) | reference-compatible per-protocol profiles; configurable byte budget; XHTTP/reassembly charging; UDP expiry; per-protocol QUIC windows/streams/idle; outbound budgets 1024/2048; masquerade defaults retained; Hysteria2 2048/4096/2048; H2/XHTTP/SS UDP caps widened |
 
 ADR-0001, 0003, 0007, 0010, 0013, and 0014 are superseded. ADR-0009 is
 superseded only in its license half; its clean-room protocol rule remains in

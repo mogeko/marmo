@@ -66,7 +66,10 @@ handling, and configuration storage.
   best-effort.
 - **Bounded state**: every queue, session table, cache, buffer, and
   library-owned index has an upper bound fixed at initialization; injected
-  provider data is bounded by the embedder contract.
+  provider data is bounded by the embedder contract. The normative bounds,
+  aggregate formulas, and enforcement points are recorded in
+  [limits.md](security/limits.md); the current limits baseline is
+  [ADR-0059](decisions/0059-resource-limits-baseline.md).
 - **No global state**: no global allocator, logger, runtime, or process signal
   handler in the library.
 
@@ -642,7 +645,8 @@ handshake, so an overloaded instance rejects instead of queueing. The shared
 `sessions` budget bounds logical sessions across HTTP/2 and H3 streams,
 Mux.Cool sessions, XHTTP request streams, and TUIC/Hysteria2 streams and
 associations; `session_memory` bounds queued frames and datagrams. Idle and
-half-close deadlines are per-connection timers, not a shared scan.
+half-close deadlines are per-connection timers, not a shared scan. The
+normative limit ledger is [security/limits.md](security/limits.md).
 
 An HTTP/2 inbound still counts one accepted TCP connection against
 `max_connections`, but each stream is a separate logical session: it takes a
@@ -1240,7 +1244,8 @@ crate-private. `tower` compatibility is not promised.
   in-memory budget of the same size as `max_connections` across HTTP/2 and H3
   streams, Mux.Cool sessions, XHTTP request streams (a stream-up pair consumes
   two), and TUIC/Hysteria2 streams and associations (ADR-0043); the pool's
-  fixed bounds are not configurable.
+  fixed bounds are not configurable. See [security/limits.md](security/limits.md)
+  for the full ledger of fixed and configured bounds.
 - A top-level `dns` object is optional. It is accepted only when the `dns`
   Cargo feature is enabled; without it the same document fails validation with
   a clear feature error naming `dns`. Transport and protocol fields follow the

@@ -129,7 +129,9 @@ all decoder targets.
 
 ## Review checklist
 
-- Bounds on every loop, queue, buffer, and session table.
+- Bounds on every loop, queue, buffer, and session table; every new or changed
+  limit is recorded in `docs/security/limits.md` with scope, aggregate formula,
+  enforcement point, over-limit behavior, and lifecycle.
 - No allocation or panic on the packet path.
 - Input validation uses errors; invariants use assertions.
 - Endianness and casts explicit; secrets zeroized and constant-time compared.
