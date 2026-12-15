@@ -5,7 +5,7 @@ Four crates, one dependency direction, additive capability features only.
 | Crate | Purpose | Published |
 | --- | --- | --- |
 | `marmo` | `Instance`, config, routing, inbounds, outbounds, metrics, public API | yes |
-| `marmo-proto` | HTTP/1, SOCKS5, SS2022, Trojan, VLESS, VMess, Mux.Cool codecs; no I/O, no tokio | yes |
+| `marmo-proto` | HTTP/1, SOCKS5, SS2022, Trojan, TUIC v5, Hysteria2, VLESS, VMess, Mux.Cool, sniff codecs; no I/O, no tokio | yes |
 | `marmo-net` | `Endpoint`, CIDR, `Network`; no protocols | yes |
 | `marmo-transport` | stream traits, capability-gated TLS/WS/H2/gRPC/H3/QUIC/XHTTP adapters, relay | yes |
 
@@ -21,19 +21,24 @@ URLs because crates.io renders only the package tarball.
 ## Commands
 
 ```sh
-cargo test --workspace
+cargo test --workspace --locked
+cargo test --workspace --locked --no-default-features
+cargo test --workspace --locked --all-features
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --locked --all-features -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked
 cargo audit
 cargo deny --locked check licenses
 ```
 
-CI runs the first three on Linux, macOS, and Windows, and the doc check on Linux.
-The license allowlist check and `cargo audit` run in a separate `Dependencies` workflow,
-only when a manifest or `Cargo.lock` changes; Dependabot alerts cover advisories
-for unchanged dependencies. `cargo-fuzz` runs on nightly only. Pushing a `vX.Y.Z`
-tag runs the `Release` workflow.
+CI runs formatting, default/all clippy, and default/minimal/all-feature tests on
+Linux, macOS, and Windows. Linux also runs single-feature compile checks and
+minimal clippy; the MSRV job tests minimal and all features, and the Linux docs
+job builds all features and minimal docs. The license allowlist check and
+`cargo audit` run in a separate `Dependencies` workflow, only when a manifest or
+`Cargo.lock` changes; Dependabot alerts cover advisories for unchanged
+dependencies. `cargo-fuzz` runs on nightly only. Pushing a `vX.Y.Z` tag runs the
+`Release` workflow.
 
 ## Rules
 

@@ -73,7 +73,16 @@ a path-aware error naming the feature, for example
 | `marmo`           | Public facade: `Instance`, config, routing, inbounds, outbounds, metrics |
 | `marmo-proto`     | HTTP/1, SOCKS5, SS2022, Trojan, TUIC v5, Hysteria2, VLESS, VMess, Mux; no I/O |
 | `marmo-net`       | `Endpoint`, CIDR, and `Network`                                          |
-| `marmo-transport` | Stream layers, HTTP/2, HTTP/3 auth, QUIC adapters, and the relay          |
+| `marmo-transport` | Capability-gated stream layers, HTTP/2, HTTP/3, gRPC, QUIC, TLS, WebSocket, XHTTP adapters, and the relay |
+
+## Public paths
+
+The public API is grouped by concept with no crate-root re-export layer:
+
+- `marmo::{config, instance, routing, provider, metrics, protocol, net, dns}`
+- `marmo_proto::{id, address}` plus one module per codec
+- `marmo_transport::{stream, relay}` plus the capability-gated adapter modules
+  `tls`, `ws`, `h2`, `h3`, `grpc`, `quic`, and `xhttp`
 
 ## Example
 
