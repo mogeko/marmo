@@ -463,6 +463,7 @@ fn response_headers_match_the_reference_shape() {
     assert_eq!(headers.get("x-padding").expect("padding"), "XXX");
 }
 
+#[cfg(feature = "session-memory")]
 #[tokio::test]
 async fn packet_table_charges_the_byte_budget() {
     let options = XhttpOptions::with_mode("/xhttp", XhttpMode::PacketUp).expect("options");
@@ -483,6 +484,20 @@ async fn packet_table_charges_the_byte_budget() {
     drop(stream);
     assert!(table.sessions.lock().expect("sessions").is_empty());
     assert_eq!(budget.available(), 16);
+    assert_eq!(budget.denials(), 1);
+}
+
+#[cfg(not(feature = "session-memory"))]
+#[tokio::test]
+async fn packet_table_skips_the_global_budget_without_the_feature() {
+    let options = XhttpOptions::with_mode("/xhttp", XhttpMode::PacketUp).expect("options");
+    assert_eq!(options.packet_parts("/xhttp/s/0"), Some(("s", 0)));
+    let budget = ByteBudget::new(16);
+    let table = XhttpPacketTable::with_budget(budget.clone());
+    assert!(table.insert_upload("session", 1, vec![1; 8]).is_ok());
+    assert_eq!(budget.available(), 16);
+    assert!(table.insert_upload("session", 2, vec![2; 16]).is_ok());
+    assert_eq!(budget.denials(), 0);
 }
 
 #[tokio::test]
