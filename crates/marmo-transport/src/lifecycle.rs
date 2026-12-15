@@ -1,21 +1,20 @@
 //! Connection activity leases and graceful close tracking.
 
 use std::any::Any;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tokio::sync::Notify;
 
-const ACTIVE: u8 = 0;
-const RETIRED: u8 = 1;
-const CLOSED: u8 = 2;
-
-struct Inner {
-    state: u8,
-    active: usize,
-}
+const STATE_SHIFT: u32 = usize::BITS - 2;
+const RETIRED: usize = 1usize << STATE_SHIFT;
+const CLOSED: usize = 2usize << STATE_SHIFT;
+const STATE_MASK: usize = 3usize << STATE_SHIFT;
+const MAX_ACTIVE: usize = !STATE_MASK;
 
 pub(crate) struct Lifecycle {
-    inner: Mutex<Inner>,
+    /// Active lease count in the low bits and lifecycle state in the top two.
+    state: AtomicUsize,
     drained: Notify,
     closed: Notify,
 }
@@ -23,37 +22,55 @@ pub(crate) struct Lifecycle {
 impl Lifecycle {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
-            inner: Mutex::new(Inner {
-                state: ACTIVE,
-                active: 0,
-            }),
+            state: AtomicUsize::new(0),
             drained: Notify::new(),
             closed: Notify::new(),
         })
     }
 
     pub(crate) fn is_closed(&self) -> bool {
-        self.inner.lock().expect("lifecycle lock").state == CLOSED
+        self.state.load(Ordering::Acquire) & STATE_MASK == CLOSED
     }
 
     pub(crate) fn active(&self) -> usize {
-        self.inner.lock().expect("lifecycle lock").active
+        self.state.load(Ordering::Acquire) & !STATE_MASK
     }
 
     pub(crate) fn retire(&self) {
-        let mut inner = self.inner.lock().expect("lifecycle lock");
-        if inner.state == ACTIVE {
-            inner.state = RETIRED;
+        let mut current = self.state.load(Ordering::Acquire);
+        loop {
+            if current & STATE_MASK != 0 {
+                return;
+            }
+            match self.state.compare_exchange_weak(
+                current,
+                current | RETIRED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return,
+                Err(actual) => current = actual,
+            }
         }
-        drop(inner);
-        self.drained.notify_waiters();
-        self.closed.notify_waiters();
     }
 
     pub(crate) fn close(&self) {
-        let mut inner = self.inner.lock().expect("lifecycle lock");
-        inner.state = CLOSED;
-        drop(inner);
+        let mut current = self.state.load(Ordering::Acquire);
+        loop {
+            let next = (current & !STATE_MASK) | CLOSED;
+            if current == next {
+                return;
+            }
+            match self.state.compare_exchange_weak(
+                current,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(actual) => current = actual,
+            }
+        }
         self.drained.notify_waiters();
         self.closed.notify_waiters();
     }
@@ -72,16 +89,30 @@ impl Lifecycle {
     fn acquire_with(
         self: &Arc<Self>, keepalive: Option<Arc<dyn Any + Send + Sync>>,
     ) -> Option<ActivityGuard> {
-        let mut inner = self.inner.lock().expect("lifecycle lock");
-        if inner.state != ACTIVE {
-            return None;
+        let mut current = self.state.load(Ordering::Acquire);
+        loop {
+            if current & STATE_MASK != 0 {
+                return None;
+            }
+            let active = current & !STATE_MASK;
+            if active >= MAX_ACTIVE {
+                return None;
+            }
+            match self.state.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    return Some(ActivityGuard {
+                        lifecycle: Arc::clone(self),
+                        _keepalive: keepalive,
+                    });
+                }
+                Err(actual) => current = actual,
+            }
         }
-        inner.active += 1;
-        drop(inner);
-        Some(ActivityGuard {
-            lifecycle: Arc::clone(self),
-            _keepalive: keepalive,
-        })
     }
 
     pub(crate) async fn wait_drained(self: &Arc<Self>) {
@@ -117,9 +148,43 @@ pub(crate) struct ActivityGuard {
 
 impl Drop for ActivityGuard {
     fn drop(&mut self) {
-        let mut inner = self.lifecycle.inner.lock().expect("lifecycle lock");
-        inner.active = inner.active.saturating_sub(1);
-        drop(inner);
-        self.lifecycle.drained.notify_waiters();
+        let previous = self.lifecycle.state.fetch_sub(1, Ordering::AcqRel);
+        if previous & !STATE_MASK == 1 {
+            self.lifecycle.drained.notify_waiters();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn retire_rejects_new_leases_while_active_lease_drains() {
+        let lifecycle = Lifecycle::new();
+        let guard = lifecycle.try_acquire_keeping(Arc::new(())).expect("lease");
+        assert_eq!(lifecycle.active(), 1);
+        lifecycle.retire();
+        assert!(lifecycle.try_acquire_keeping(Arc::new(())).is_none());
+        let drained = lifecycle.drained.notified();
+        tokio::pin!(drained);
+        drained.as_mut().enable();
+        drop(guard);
+        assert_eq!(lifecycle.active(), 0);
+        drained.await;
+    }
+
+    #[cfg(any(feature = "http2", feature = "http3"))]
+    #[tokio::test]
+    async fn close_wakes_wait_closed() {
+        let lifecycle = Lifecycle::new();
+        let waiting = tokio::spawn({
+            let lifecycle = Arc::clone(&lifecycle);
+            async move { lifecycle.wait_closed().await }
+        });
+        tokio::task::yield_now().await;
+        lifecycle.close();
+        waiting.await.expect("wait_closed");
+        assert!(lifecycle.is_closed());
     }
 }
