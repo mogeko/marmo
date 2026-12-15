@@ -45,8 +45,10 @@ Source: [SIP022 AEAD-2022 Ciphers](https://github.com/shadowsocks/shadowsocks-or
 - The UDP client tracks one current server session; packets from older server
   sessions are not retained.
 - UDP padding is zero; the spec allows configurable padding policies.
-- The UDP server session table is capped at 128 sessions and drops new sessions
-  when full rather than evicting active ones.
+- The UDP server session table is capped at 512 sessions (matching the
+  shadowsocks-rust example; finite library safety ceiling where the reference
+  default is unlimited), consumes the instance logical-session budget, and
+  drops new sessions when full rather than evicting active ones.
 
 ## Tests
 

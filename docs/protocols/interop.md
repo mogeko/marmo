@@ -437,7 +437,7 @@ ECDSA certificate over loopback and `mode: "auto"` on both sides:
 - marmo VMess XHTTP auto outbound -> Xray server: H2 and H3 TCP passed.
 - Xray resolves auto to packet-up; the marmo inbound accepts stream-one,
   stream-up, and packet-up and keeps one upload kind per session.
-- The inbound uses one bounded auto table per inbound (128 sessions total),
+- The inbound uses one bounded auto table per inbound (1024 sessions total),
   parks a download until the first upload claims the kind, and expires
   unpaired sessions after 30 seconds.
 

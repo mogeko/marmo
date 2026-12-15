@@ -22,7 +22,7 @@ and gRPC framing (ADR-0018, ADR-0021, ADR-0038).
   client sends no `content-type`; the server accepts `PUT` and `POST` and
   ignores the header (ADR-0022). One HTTP/2 connection carries many VLESS
   streams in both directions (ADR-0031): the inbound serves every accepted
-  stream, and the outbound pools up to four connections with 16 streams each.
+  stream, and the outbound pools up to four connections with 64 streams each.
 - gRPC uses `POST /{service_name}/Tun` (or `/Tun` when the name is empty) with
   `content-type: application/grpc` and `te: trailers`. Each gRPC message has
   the standard five-byte header and a protobuf `Hunk { bytes data = 1; }`
@@ -180,8 +180,8 @@ single-target UDP subset and cannot be combined with protocol mux.
   options. gRPC supports gun and `multi_mode` (`TunMulti`/`MultiHunk`)
   framing under ADR-0053. XHTTP supports `auto`, `stream-one`, `stream-up`,
   and `packet-up` over H2 and H3; XMUX is implemented under ADR-0047.
-- HTTP/2 transport pooling (non-XHTTP) is fixed at four connections, 16
-  streams per connection, and 64 streams in flight. XHTTP H2 uses the XMUX
+- HTTP/2 transport pooling (non-XHTTP) is fixed at four connections, 64
+  streams per connection, and 256 streams in flight. XHTTP H2 uses the XMUX
   policy instead. There is no idle-close timer; a
   connection error fails every stream on that connection, and the next dial
   replaces it. Connection-level flow control can still cause head-of-line

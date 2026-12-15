@@ -20,7 +20,7 @@ resolved against a local Xray 26.11.9 peer and is marked "observed" below.
   `transport` object. The inbound requires TLS for ws/h2/grpc; plain TCP is
   allowed. One HTTP/2 connection carries many VMess streams: the inbound
   serves every accepted stream, and the outbound pools up to four connections
-  with 16 streams each (ADR-0031). gRPC uses `POST /{service_name}/Tun` with
+  with 64 streams each (ADR-0031). gRPC uses `POST /{service_name}/Tun` with
   `content-type: application/grpc`, five-byte gRPC messages carrying a
   protobuf `Hunk { bytes data = 1; }`, and trailers; `transport.multi_mode`
   switches the outbound to `/TunMulti` and `MultiHunk`, whose repeated `data`
@@ -209,8 +209,8 @@ on Keep; replies carry the source address.
   Over HTTP/2 each mux physical connection is one pooled HTTP/2 stream; over
   TCP/WS the outbound otherwise opens one connection per stream or UDP
   association.
-- HTTP/2 outbound pooling is fixed at four connections, 16 streams per
-  connection, and 64 streams in flight. There is no idle-close timer; a
+- HTTP/2 outbound pooling is fixed at four connections, 64 streams per
+  connection, and 256 streams in flight. There is no idle-close timer; a
   connection error fails every stream on that connection, and the next dial
   replaces it.
 - One UUID per listener. No multi-user, alterId, dynamic port, or request

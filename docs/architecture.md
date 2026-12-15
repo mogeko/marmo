@@ -437,13 +437,15 @@ trailers, and the resulting `BoxStream` is unchanged for the protocol layer.
 QUIC follows the same root-connection shape (ADR-0035):
 `marmo-transport::quic` owns one UDP endpoint per outbound node or inbound
 listener, and each connection multiplexes bidirectional streams,
-unidirectional streams, and datagrams. The adapter applies fixed bounds rather
-than `quinn`'s defaults: four client connections per endpoint by default (an
-explicit XHTTP pool may raise the endpoint limit to its pool cap, never above
-64), 64 streams per direction per connection, 30 s idle, 256 KiB stream and
-1 MiB connection windows, 256 KiB datagram buffers, and a 64-entry server
-incoming queue with a 1 MiB total handshake buffer. TUIC implements its
-protocol framing in `marmo` over these primitives; Hysteria2 does the same.
+unidirectional streams, and datagrams. The adapter applies per-protocol
+profiles (ADR-0059) rather than `quinn`'s defaults: XHTTP H3 uses 128 streams,
+2/4/4 MiB stream/connection/send windows, 256 KiB datagram buffers, and 300 s
+idle; TUIC and Hysteria2 use 1024 streams, 8/20/20 MiB windows, 1 MiB datagram
+buffers, and 30 s idle. A client endpoint allows four connections by default
+(an explicit XHTTP pool may raise the endpoint limit to its pool cap, never
+above 64), and a server endpoint uses a 64-entry incoming queue with a 1 MiB
+total handshake buffer. TUIC implements its protocol framing in `marmo` over
+these primitives; Hysteria2 does the same.
 TUIC and Hysteria2 use one `SessionPool` per outbound (ADR-0046): `mux.mode = "off"` keeps one
 connection, `auto`/`transport` allow four, and selection is least-loaded. Each
 carrier owns its authentication, UDP association namespace, reply dispatcher,
@@ -643,10 +645,15 @@ never panics, and never allocates based on an unvalidated length.
 `limits.max_connections` is enforced by `try_acquire_owned` before the
 handshake, so an overloaded instance rejects instead of queueing. The shared
 `sessions` budget bounds logical sessions across HTTP/2 and H3 streams,
-Mux.Cool sessions, XHTTP request streams, and TUIC/Hysteria2 streams and
-associations; `session_memory` bounds queued frames and datagrams. Idle and
-half-close deadlines are per-connection timers, not a shared scan. The
-normative limit ledger is [security/limits.md](security/limits.md).
+Mux.Cool sessions, XHTTP request streams, Shadowsocks UDP sessions, and
+TUIC/Hysteria2 streams and associations. `limits.session_memory_bytes`
+(default 64 MiB, configurable at build time) is a shared byte budget that
+charges dynamic payload buffers across protocols and transports. Separate
+instance-wide `limits.max_outbound_connections` and
+`limits.max_outbound_sessions` budgets bound outbound fan-out in addition to
+per-node pool caps. Idle and half-close deadlines are per-connection timers,
+not a shared scan. The normative limit ledger is
+[security/limits.md](security/limits.md).
 
 An HTTP/2 inbound still counts one accepted TCP connection against
 `max_connections`, but each stream is a separate logical session: it takes a
@@ -657,7 +664,8 @@ stream is reset without closing the shared connection (ADR-0031).
 ### 9.2 UDP
 
 - Shadowsocks 2022 has a per-listener session table keyed by client session ID,
-  capped at 128 sessions. Each session owns one wildcard UDP socket, one reply
+  capped at 512 sessions; each session consumes the shared logical-session
+  budget. Each session owns one wildcard UDP socket, one reply
   task, a sliding replay window, and a bounded set of destinations whose
   replies it accepts. Sessions expire on an idle period that is never shorter
   than 60 seconds; when the table is full a new session is dropped rather than
@@ -677,7 +685,8 @@ stream is reset without closing the shared connection (ADR-0031).
   bounded table, which is immutable for the instance lifetime.
 - Hysteria2 uses a per-connection UDP session table capped at 128 sessions.
   Each association takes a session permit and an operation lease from the
-  shared budget. With
+  shared budget and expires after its activity-based idle period (falling back
+  to 300 s when relay idle is disabled). With
   `mux.mode = "auto"` or `"transport"`, up to four authenticated connections
   share the instance session budget; a server with UDP disabled returns
   `Unsupported` without pruning the carrier. Session IDs are 32-bit and
@@ -867,7 +876,7 @@ terminates full Mux.Cool for TCP and UDP sessions (ADR-0026);
 `mux.mode = "protocol"` pools outbound TCP and UDP sessions over up to four
 physical connections (ADR-0027, ADR-0044). The inbound serves every stream on
 one HTTP/2 connection under the shared session budget; the outbound `H2Pool`
-keeps up to four connections with 16 streams each and 64 streams in flight, so
+keeps up to four connections with 64 streams each and 256 streams in flight, so
 protocol mux can nest over pooled HTTP/2 streams when forced (ADR-0031). gRPC
 is in-tree framing over the same HTTP/2 manager under ADR-0038: gun mode uses
 `POST /{serviceName}/Tun` with protobuf `Hunk` messages, and `multi_mode` uses
@@ -880,8 +889,8 @@ XHTTP `stream-up` is implemented over both H2 and H3 under ADR-0041: an upload P
 and download GET pair by a path session ID, with a bounded per-inbound session
 table, 30-second unpaired TTL, and POST keep-alive padding. XHTTP `packet-up`
 is implemented over both transports under ADR-0042: sequential POSTs are
-bounded to 1,000,000 bytes and reordered with a 30-post / 8 MiB per-session
-limit. XHTTP `auto` is implemented under ADR-0054: clients resolve `auto` to
+bounded to 1,000,000 bytes and reordered with a 30-post / 32 MiB per-session
+limit, charged to the shared session byte budget. XHTTP `auto` is implemented under ADR-0054: clients resolve `auto` to
 `packet-up` on H2 and H3, and servers accept stream-one, stream-up, and
 packet-up with one kind per session and a single bounded session table. XMUX is
 implemented for XHTTP outbounds under
@@ -891,8 +900,8 @@ implemented under ADR-0055: a POST whose connection has exhausted
 `hMaxRequestTimes` or `hMaxReusableSecs` moves to a bounded migration
 connection while the GET stays on the original connection. The total physical
 connection count is `maxConnections + maxMigrations <= 32`, and the XHTTP
-H2/H3 stream budget is 128 so the 64-session XMUX target can hold a GET and one
-in-flight POST per session.
+H2 stream budget is 256 and H3 stream profile is 128 so the 64-session XMUX
+target can hold a GET and one in-flight POST per session.
 VMess implements
 the AEAD header only; legacy CFB is not planned. Its inbound terminates
 Mux.Cool for TCP and UDP sessions; the outbound uses direct UDP by default and
@@ -1238,14 +1247,19 @@ crate-private. `tower` compatibility is not promised.
   the field. `multi_mode` is rejected on every other transport and does not
   change `mux.mode`, pooling, or session admission (ADR-0053).
 - Global `limits` (`max_connections`, `handshake_timeout_s`,
-  `idle_timeout_s`, `uplink_only_s`, `downlink_only_s`) are validated when the
-  `Config` is built and exposed as `RuntimeLimits` with `Duration` values. UDP
+  `idle_timeout_s`, `uplink_only_s`, `downlink_only_s`,
+  `session_memory_bytes`, `max_outbound_connections`,
+  `max_outbound_sessions`) are validated when the `Config` is built and
+  exposed as `RuntimeLimits` (durations) plus runtime admission budgets. UDP
   session caps remain per-inbound fixed bounds. Logical sessions use one
   in-memory budget of the same size as `max_connections` across HTTP/2 and H3
   streams, Mux.Cool sessions, XHTTP request streams (a stream-up pair consumes
-  two), and TUIC/Hysteria2 streams and associations (ADR-0043); the pool's
-  fixed bounds are not configurable. See [security/limits.md](security/limits.md)
-  for the full ledger of fixed and configured bounds.
+  two), Shadowsocks UDP sessions, and TUIC/Hysteria2 streams and associations
+  (ADR-0043); dynamic payload buffers share the configurable
+  `session_memory_bytes` byte budget (ADR-0059); outbound fan-out is bounded
+  by the two outbound budgets in addition to per-node pool caps. See
+  [security/limits.md](security/limits.md) for the full ledger of fixed and
+  configured bounds.
 - A top-level `dns` object is optional. It is accepted only when the `dns`
   Cargo feature is enabled; without it the same document fails validation with
   a clear feature error naming `dns`. Transport and protocol fields follow the
