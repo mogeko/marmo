@@ -44,6 +44,8 @@ use crate::wire::vmess::{ChunkReader, ChunkStream, ChunkWriter, now_unix, random
 
 /// A VMess outbound node.
 pub(crate) struct VmessOutbound {
+    #[allow(dead_code)]
+    pub(crate) tag: Arc<str>,
     pub(crate) server: Endpoint,
     pub(crate) cmd_key: Arc<CmdKey>,
     pub(crate) security: Security,
@@ -186,6 +188,7 @@ impl crate::outbound::Outbound for VmessOutbound {
                     runtime.clone(),
                     token.clone(),
                     H3TransportConfig {
+                        tag: Arc::clone(&self.tag),
                         server: self.server.clone(),
                         options: options.clone(),
                         tls,
@@ -209,6 +212,7 @@ impl crate::outbound::Outbound for VmessOutbound {
             && self.h2_pool.get().is_none()
         {
             let dialer: Arc<dyn SessionDialer<H2Connection>> = Arc::new(H2Dialer {
+                tag: Arc::clone(&self.tag),
                 server: self.server.clone(),
                 options: options.clone(),
                 layers: self.layers.clone(),

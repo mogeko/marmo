@@ -68,6 +68,7 @@ sha2 = { version = "0.11", default-features = false, features = ["zeroize"] }
 shake = { version = "0.1", default-features = false, features = ["zeroize"] }
 subtle = "2.6"
 thiserror = "2.0"
+tracing = { version = "0.1", default-features = false, features = ["std"] }
 tokio = { version = "1.54", default-features = false, features = [
     "io-util",
     "macros",

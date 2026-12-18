@@ -73,11 +73,18 @@ impl Instance {
             ready,
         } = self;
         let dialer = Dialer::new(dns);
+        let outbound_tags = outbounds.iter().map(|spec| Arc::clone(&spec.tag)).collect();
+        let outbound_protocols = outbounds.iter().map(OutboundSpec::protocol_kind).collect();
         let kinds = build_outbounds(outbounds, &metrics, &dialer, &supervisor)?;
         let mut bound = Vec::with_capacity(inbounds.len());
         for spec in inbounds {
             bound.push(bind_inbound(spec, limits, &metrics).await?);
         }
+        crate::observability::log_info!(
+            target: "marmo::instance",
+            phase = "bind",
+            inbound_count = bound.len(),
+        );
         Ok(BoundInstance {
             runtime,
             limits,
@@ -87,6 +94,8 @@ impl Instance {
             process,
             dialer,
             outbounds: kinds,
+            outbound_tags,
+            outbound_protocols,
             inbounds: bound,
             ready,
         })

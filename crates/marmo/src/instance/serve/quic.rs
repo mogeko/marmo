@@ -11,8 +11,10 @@ use tokio::time::{interval, timeout};
 use tokio_util::sync::CancellationToken;
 
 use crate::inbound::{self, InboundEnv, Policy};
-use crate::metrics::MetricEvent;
+use crate::metrics::{MetricEvent, RejectReason, TaskScope};
+use crate::observability::{InstrumentFuture, debug_span, log_debug};
 use crate::runtime::Context;
+use marmo_net::Network;
 
 use super::super::ServeError;
 use super::super::wiring::InboundKind;
@@ -49,10 +51,15 @@ impl QuicInbound {
         // abort a handshake that is in progress.
         let mut accept = Box::pin(endpoint.accept());
         let fatal = loop {
-            reap_finished(&mut connections, &self.context.metrics);
+            reap_finished(
+                &mut connections,
+                &self.context.metrics,
+                TaskScope::Connection,
+                Some(&self.tag),
+            );
             tokio::select! {
                 _ = token.cancelled() => break None,
-                _ = reap.tick() => reap_finished(&mut connections, &self.context.metrics),
+                _ = reap.tick() => reap_finished(&mut connections, &self.context.metrics, TaskScope::Connection, Some(&self.tag)),
                 accepted = accept.as_mut() => {
                     match self.on_accept(accepted, &mut connections, &token) {
                         Ok(()) => {}
@@ -75,10 +82,26 @@ impl QuicInbound {
         &self, accepted: Result<marmo_transport::quic::QuicConnection, QuicError>,
         connections: &mut JoinSet<()>, token: &CancellationToken,
     ) -> Result<(), Option<ServeError>> {
+        let protocol = self.kind.protocol_kind();
         let connection = match accepted {
             Ok(connection) => connection,
             Err(QuicError::ConnectionLimit) => {
-                self.context.metrics.record(MetricEvent::ConnectionRejected);
+                self.context
+                    .metrics
+                    .record(MetricEvent::ConnectionRejected {
+                        inbound: &self.tag,
+                        network: Network::Udp,
+                        protocol,
+                        reason: RejectReason::MaxConnections,
+                    });
+                log_debug!(
+                    target: "marmo::inbound",
+                    inbound = %self.tag,
+                    network = ?Network::Udp,
+                    protocol = ?protocol,
+                    outcome = "rejected",
+                    reason = "connection_limit",
+                );
                 return Ok(());
             }
             Err(QuicError::Closed) => return Err(None),
@@ -90,11 +113,46 @@ impl QuicInbound {
             }
         };
         let Some(permit) = self.context.supervisor.try_acquire() else {
-            self.context.metrics.record(MetricEvent::ConnectionRejected);
+            self.context
+                .metrics
+                .record(MetricEvent::ConnectionRejected {
+                    inbound: &self.tag,
+                    network: Network::Udp,
+                    protocol,
+                    reason: RejectReason::MaxConnections,
+                });
+            log_debug!(
+                target: "marmo::inbound",
+                inbound = %self.tag,
+                network = ?Network::Udp,
+                protocol = ?protocol,
+                outcome = "rejected",
+                reason = "max_connections",
+            );
             connection.close(0, b"connection limit");
             return Ok(());
         };
-        self.context.metrics.record(MetricEvent::ConnectionAccepted);
+        self.context
+            .metrics
+            .record(MetricEvent::ConnectionAccepted {
+                inbound: &self.tag,
+                network: Network::Udp,
+                protocol,
+            });
+        log_debug!(
+            target: "marmo::inbound",
+            inbound = %self.tag,
+            network = ?Network::Udp,
+            protocol = ?protocol,
+            outcome = "accepted",
+        );
+        let span = debug_span!(
+            target: "marmo::connection",
+            "connection",
+            inbound = %self.tag,
+            network = ?Network::Udp,
+            protocol = ?protocol,
+        );
         let env = InboundEnv {
             source: Endpoint::from(connection.remote_address()),
             context: Arc::clone(&self.context),
@@ -106,14 +164,21 @@ impl QuicInbound {
             ),
             token: token.child_token(),
         };
-        let guard = ConnectionGuard(Arc::clone(&self.context.metrics));
+        let guard = ConnectionGuard::new(
+            Arc::clone(&self.context.metrics),
+            Arc::clone(&self.tag),
+            Network::Udp,
+            protocol,
+        );
         let kind = self.kind.clone();
         let runtime = self.context.runtime.clone();
         let _ = connections.spawn_on(
             async move {
                 let _permit = permit;
                 let _guard = guard;
-                dispatch_connection(kind, connection, env).await;
+                dispatch_connection(kind, connection, env)
+                    .instrument_with(span)
+                    .await;
             },
             &runtime,
         );

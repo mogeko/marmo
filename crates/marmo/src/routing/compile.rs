@@ -110,10 +110,16 @@ impl Router {
     /// Returns the first matching action, or the final action.
     #[must_use]
     pub fn route(&self, metadata: &Metadata<'_>) -> Action {
+        self.route_with_match(metadata).0
+    }
+
+    /// Returns the selected action and whether a configured rule matched.
+    #[must_use]
+    pub(crate) fn route_with_match(&self, metadata: &Metadata<'_>) -> (Action, bool) {
         self.rules
             .iter()
             .find(|rule| rule.matches(metadata))
-            .map_or(self.final_action, |rule| rule.action)
+            .map_or((self.final_action, false), |rule| (rule.action, true))
     }
 }
 

@@ -11,6 +11,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, Rea
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use crate::observe::{DropReason, SessionKind, TransportEvent, TransportObserver};
 use crate::stream::{BoxStream, BufferLease, ByteBudget};
 
 use super::options::{
@@ -19,9 +20,16 @@ use super::options::{
 };
 use super::request::{padding, valid_session_id};
 
+fn notify(observer: &Option<Arc<dyn TransportObserver>>, event: TransportEvent<'_>) {
+    if let Some(observer) = observer {
+        observer.record(&event);
+    }
+}
+
 /// A bounded table of half-open stream-up sessions.
 pub struct XhttpSessionTable {
     sessions: Mutex<HashMap<String, PendingSession>>,
+    observer: Option<Arc<dyn TransportObserver>>,
 }
 
 struct PendingSession {
@@ -48,7 +56,15 @@ impl XhttpSessionTable {
     pub fn new() -> Self {
         Self {
             sessions: Mutex::new(HashMap::new()),
+            observer: None,
         }
+    }
+
+    /// Installs an aggregate transport observer.
+    #[must_use]
+    pub fn with_observer(mut self, observer: Arc<dyn TransportObserver>) -> Self {
+        self.observer = Some(observer);
+        self
     }
 
     /// Inserts one half and returns the paired stream when both halves exist.
@@ -68,6 +84,12 @@ impl XhttpSessionTable {
                 XhttpSessionRole::Download => &mut pending.download,
             };
             if half.is_some() {
+                notify(
+                    &self.observer,
+                    TransportEvent::XhttpDrop {
+                        reason: DropReason::Other,
+                    },
+                );
                 return Err(XhttpError::DuplicateSession);
             }
             *half = Some(stream);
@@ -80,6 +102,12 @@ impl XhttpSessionTable {
             return Ok(Some(pair_server(upload, download)));
         }
         if sessions.len() >= MAX_SESSIONS {
+            notify(
+                &self.observer,
+                TransportEvent::XhttpDrop {
+                    reason: DropReason::SessionCap,
+                },
+            );
             return Err(XhttpError::SessionTableFull);
         }
         let (upload, download) = match role {
@@ -104,7 +132,16 @@ impl XhttpSessionTable {
             .sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = sessions.len();
         sessions.retain(|_, pending| now.duration_since(pending.created) < SESSION_TTL);
+        if before.saturating_sub(sessions.len()) > 0 {
+            notify(
+                &self.observer,
+                TransportEvent::XhttpExpired {
+                    kind: SessionKind::Stream,
+                },
+            );
+        }
     }
 }
 
@@ -445,6 +482,7 @@ impl PacketState {
 pub struct XhttpPacketTable {
     pub(super) sessions: Arc<Mutex<HashMap<String, PacketPending>>>,
     budget: ByteBudget,
+    observer: Option<Arc<dyn TransportObserver>>,
 }
 
 pub(super) struct PacketPending {
@@ -494,7 +532,15 @@ impl XhttpPacketTable {
         Self {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             budget,
+            observer: None,
         }
+    }
+
+    /// Installs an aggregate transport observer.
+    #[must_use]
+    pub fn with_observer(mut self, observer: Arc<dyn TransportObserver>) -> Self {
+        self.observer = Some(observer);
+        self
     }
 
     pub(crate) fn memory_budget(&self) -> ByteBudget {
@@ -604,9 +650,25 @@ impl XhttpPacketTable {
             .sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = sessions.len();
         sessions.retain(|_, pending| {
             pending.state.paired || now.duration_since(pending.created) < SESSION_TTL
         });
+        let expired = before.saturating_sub(sessions.len());
+        if expired > 0 {
+            crate::observability::log_debug!(
+                target: "marmo_transport::xhttp",
+                carrier = "xhttp",
+                kind = "session",
+                reason = "unpaired_expired",
+            );
+            notify(
+                &self.observer,
+                TransportEvent::XhttpExpired {
+                    kind: SessionKind::Stream,
+                },
+            );
+        }
     }
 }
 
@@ -617,6 +679,7 @@ impl XhttpPacketTable {
 pub struct XhttpAutoTable {
     pub(super) sessions: Arc<Mutex<HashMap<String, AutoPending>>>,
     budget: ByteBudget,
+    observer: Option<Arc<dyn TransportObserver>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -680,7 +743,15 @@ impl XhttpAutoTable {
         Self {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             budget,
+            observer: None,
         }
+    }
+
+    /// Installs an aggregate transport observer.
+    #[must_use]
+    pub fn with_observer(mut self, observer: Arc<dyn TransportObserver>) -> Self {
+        self.observer = Some(observer);
+        self
     }
 
     pub(crate) fn memory_budget(&self) -> ByteBudget {
@@ -859,11 +930,20 @@ impl XhttpAutoTable {
             .sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = sessions.len();
         sessions.retain(|_, pending| {
             let paired = pending.kind == Some(AutoKind::PacketUp)
                 && pending.packet.as_ref().is_some_and(|packet| packet.paired);
             paired || now.duration_since(pending.created) < SESSION_TTL
         });
+        if before.saturating_sub(sessions.len()) > 0 {
+            notify(
+                &self.observer,
+                TransportEvent::XhttpExpired {
+                    kind: SessionKind::Stream,
+                },
+            );
+        }
     }
 }
 
@@ -872,6 +952,12 @@ fn auto_session<'a>(
 ) -> Result<&'a mut AutoPending, XhttpError> {
     if !sessions.contains_key(session) {
         if sessions.len() >= MAX_SESSIONS {
+            crate::observability::log_debug!(
+                target: "marmo_transport::xhttp",
+                carrier = "xhttp",
+                kind = "session",
+                reason = "session_cap",
+            );
             return Err(XhttpError::SessionTableFull);
         }
         sessions.insert(

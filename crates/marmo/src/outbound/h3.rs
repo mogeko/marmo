@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use crate::connection::pool::{SessionConnection, SessionDialer, SessionPool, SessionPoolConfig};
 use crate::instance::OutboundTlsConfig;
 use crate::instance::QuicSettings;
-use crate::metrics::{MetricEvent, Metrics};
+use crate::metrics::{Carrier, CloseOutcome, MetricEvent, Metrics, ProtocolKind};
 use crate::runtime::{Dialer, OutboundBudget};
 
 /// The H3 outbound pool.
@@ -25,13 +25,19 @@ pub(crate) type H3Pool = SessionPool<H3Connection>;
 /// One H3 physical connection adapted to the session carrier boundary.
 pub(crate) struct H3Connection {
     inner: H3ClientConnection,
+    tag: Arc<str>,
     metrics: Arc<Metrics>,
     packet: bool,
 }
 
 impl Drop for H3Connection {
     fn drop(&mut self) {
-        self.metrics.record(MetricEvent::XhttpConnectionClosed);
+        self.metrics.record(MetricEvent::PoolConnectionClosed {
+            outbound: Some(&self.tag),
+            protocol: Some(ProtocolKind::Xhttp),
+            carrier: Carrier::Http3,
+            outcome: CloseOutcome::Normal,
+        });
     }
 }
 
@@ -106,6 +112,7 @@ impl SessionConnection for H3Connection {
 
 /// Dials QUIC and performs the H3 handshake for one pool slot.
 pub(crate) struct H3Dialer {
+    tag: Arc<str>,
     endpoint: QuicClientEndpoint,
     server: Endpoint,
     options: H3ClientOptions,
@@ -130,9 +137,14 @@ impl SessionDialer<H3Connection> for H3Dialer {
                 .connect(quic)
                 .await
                 .map_err(|error| io::Error::other(error.to_string()))?;
-            self.metrics.record(MetricEvent::XhttpConnectionOpened);
+            self.metrics.record(MetricEvent::PoolConnectionOpened {
+                outbound: Some(&self.tag),
+                protocol: Some(ProtocolKind::Xhttp),
+                carrier: Carrier::Http3,
+            });
             Ok(H3Connection {
                 inner: connection,
+                tag: Arc::clone(&self.tag),
                 metrics: Arc::clone(&self.metrics),
                 packet: self.options.is_packet_up(),
             })
@@ -149,6 +161,7 @@ pub(crate) struct H3Transport {
 
 /// Inputs for building one H3 transport.
 pub(crate) struct H3TransportConfig<'a> {
+    pub(crate) tag: Arc<str>,
     pub(crate) server: Endpoint,
     pub(crate) options: H3ClientOptions,
     pub(crate) tls: &'a OutboundTlsConfig,
@@ -165,6 +178,7 @@ impl H3Transport {
         runtime: Handle, token: CancellationToken, config: H3TransportConfig<'_>,
     ) -> io::Result<Arc<Self>> {
         let H3TransportConfig {
+            tag,
             server,
             options,
             tls,
@@ -202,6 +216,7 @@ impl H3Transport {
                 })
                 .map_err(|error| io::Error::other(error.to_string()))?;
         let pool_dialer = Arc::new(H3Dialer {
+            tag,
             endpoint: endpoint.clone(),
             server,
             options,

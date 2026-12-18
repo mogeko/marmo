@@ -96,4 +96,24 @@ pub struct MetricsSnapshot {
     pub outbound_connection_rejections: u64,
     /// Outbound logical session attempts rejected by the instance budget.
     pub outbound_session_rejections: u64,
+    /// Routing decisions observed.
+    pub route_decisions: u64,
+    /// Routing decisions that used a fallback path.
+    pub route_fallbacks: u64,
+    /// Datagrams dropped after admission.
+    pub dropped_datagrams: u64,
+    /// Outbound dial attempts that failed.
+    pub outbound_dial_failures: u64,
+    /// Selector health state transitions.
+    pub health_state_changes: u64,
+    /// Pooled connections opened.
+    pub pool_connections_opened: u64,
+    /// Pooled connections closed.
+    pub pool_connections_closed: u64,
+    /// Pooled connections retired.
+    pub pool_connections_retired: u64,
+    /// XHTTP migration attempts.
+    pub xhttp_migrations: u64,
+    /// Bounded resource denials reported through the transport observer.
+    pub budget_denials: u64,
 }

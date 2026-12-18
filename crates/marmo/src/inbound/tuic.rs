@@ -25,7 +25,8 @@ use crate::config::SecretString;
 use crate::config::UdpRelayMode;
 use crate::inbound::InboundEnv;
 use crate::inbound::sniff;
-use crate::metrics::MetricEvent;
+use crate::metrics::{Carrier, CloseOutcome, MetricEvent, ProtocolKind, RejectReason, SessionKind};
+use crate::observability::log_debug;
 use crate::routing::{Action, Metadata};
 use crate::runtime::Deadline;
 use crate::runtime::DirectDatagram;
@@ -74,7 +75,7 @@ pub(crate) async fn serve_connection(
     auth_timeout: Duration,
 ) {
     let context = Arc::clone(&env.context);
-    let _inbound = Arc::clone(&env.inbound);
+    let inbound = Arc::clone(&env.inbound);
     let token = env.token.clone();
     let _source = env.source.clone();
     let pending = match timeout(auth_timeout, authenticate(&connection, &credentials)).await {
@@ -84,9 +85,11 @@ pub(crate) async fn serve_connection(
             return;
         }
         Err(_) => {
-            context
-                .metrics
-                .record(crate::metrics::MetricEvent::HandshakeTimeout);
+            context.metrics.record(MetricEvent::HandshakeTimeout {
+                inbound: Some(&inbound),
+                network: Some(Network::Udp),
+                protocol: Some(ProtocolKind::Tuic),
+            });
             connection.close(0, b"authentication timeout");
             return;
         }
@@ -109,11 +112,39 @@ pub(crate) async fn serve_connection(
             stream = connection.accept_bi() => {
                 let Ok(stream) = stream else { break };
                 let Some(permit) = env.context.supervisor.try_acquire_session() else {
-                    context.metrics.record(MetricEvent::TuicStreamRejected);
+                    context.metrics.record(MetricEvent::SessionRejected {
+                        inbound: Some(&inbound),
+                        outbound: None,
+                        protocol: Some(ProtocolKind::Tuic),
+                        carrier: Carrier::Quic,
+                        kind: SessionKind::Stream,
+                        reason: RejectReason::SessionBudget,
+                    });
+                    log_debug!(
+                        target: "marmo::session",
+                        inbound = %inbound,
+                        carrier = "quic",
+                        kind = "stream",
+                        outcome = "rejected",
+                        reason = "session_budget",
+                    );
                     continue;
                 };
-                context.metrics.record(MetricEvent::TuicStreamAccepted);
-                let guard = TuicStreamGuard(Arc::clone(&context.metrics));
+                context.metrics.record(MetricEvent::SessionAccepted {
+                    inbound: Some(&inbound),
+                    outbound: None,
+                    protocol: Some(ProtocolKind::Tuic),
+                    carrier: Carrier::Quic,
+                    kind: SessionKind::Stream,
+                });
+                log_debug!(
+                    target: "marmo::session",
+                    inbound = %inbound,
+                    carrier = "quic",
+                    kind = "stream",
+                    outcome = "accepted",
+                );
+                let guard = TuicStreamGuard::new(Arc::clone(&context.metrics), Arc::clone(&inbound));
                 let mut task_env = env.clone();
                 task_env.token = token.child_token();
                 let deadline = Deadline::after(
@@ -448,9 +479,13 @@ impl ConnectionState {
                 },
             );
         }
-        env.context
-            .metrics
-            .record(MetricEvent::TuicAssociationOpened);
+        env.context.metrics.record(MetricEvent::SessionAccepted {
+            inbound: Some(&env.inbound),
+            outbound: None,
+            protocol: Some(ProtocolKind::Tuic),
+            carrier: Carrier::Quic,
+            kind: SessionKind::Association,
+        });
         let connection = connection.clone();
         let token = env.token.child_token();
         let sender_state = Arc::clone(self);
@@ -675,10 +710,32 @@ struct Reassembly {
     lease: BufferLease,
 }
 
-struct TuicStreamGuard(Arc<crate::metrics::Metrics>);
+struct TuicStreamGuard {
+    metrics: Arc<crate::metrics::Metrics>,
+    inbound: Arc<str>,
+    started: std::time::Instant,
+}
+
+impl TuicStreamGuard {
+    fn new(metrics: Arc<crate::metrics::Metrics>, inbound: Arc<str>) -> Self {
+        Self {
+            metrics,
+            inbound,
+            started: std::time::Instant::now(),
+        }
+    }
+}
 
 impl Drop for TuicStreamGuard {
     fn drop(&mut self) {
-        self.0.record(MetricEvent::TuicStreamClosed);
+        self.metrics.record(MetricEvent::SessionClosed {
+            inbound: Some(&self.inbound),
+            outbound: None,
+            protocol: Some(ProtocolKind::Tuic),
+            carrier: Carrier::Quic,
+            kind: SessionKind::Stream,
+            outcome: CloseOutcome::Normal,
+            duration: self.started.elapsed(),
+        });
     }
 }

@@ -28,7 +28,7 @@ use crate::config::{HealthCheck, Mux, Strategy};
 use crate::config::{SecretString, UdpRelayMode};
 #[cfg(any(feature = "http2", feature = "http3"))]
 use crate::connection::pool::SessionPoolConfig;
-use crate::metrics::Metrics;
+use crate::metrics::{Metrics, ProtocolKind};
 use crate::outbound::{self, Outbound, http_connect};
 use crate::runtime::{Dialer, OutboundBudget, Supervisor};
 
@@ -162,9 +162,32 @@ fn vless_layers(
     })
 }
 
+impl OutboundConfig {
+    pub(crate) fn protocol_kind(&self) -> ProtocolKind {
+        match self {
+            Self::Direct => ProtocolKind::Direct,
+            Self::Http { .. } => ProtocolKind::Http,
+            Self::Shadowsocks { .. } => ProtocolKind::Shadowsocks,
+            #[cfg(feature = "tls")]
+            Self::Trojan { .. } => ProtocolKind::Trojan,
+            #[cfg(feature = "quic")]
+            Self::Tuic { .. } => ProtocolKind::Tuic,
+            #[cfg(feature = "http3")]
+            Self::Hysteria2 { .. } => ProtocolKind::Hysteria2,
+            Self::Vless { .. } => ProtocolKind::Vless,
+            Self::Vmess { .. } => ProtocolKind::Vmess,
+            Self::Selector { .. } => ProtocolKind::Selector,
+        }
+    }
+}
+
 impl OutboundSpec {
     pub(crate) fn is_selector(&self) -> bool {
         matches!(self.config, OutboundConfig::Selector { .. })
+    }
+
+    pub(crate) fn protocol_kind(&self) -> ProtocolKind {
+        self.config.protocol_kind()
     }
 
     pub(crate) fn build_node(
@@ -225,6 +248,7 @@ impl OutboundSpec {
                 mux,
                 shutdown_grace,
             } => Arc::new(outbound::tuic::TuicOutbound {
+                tag: Arc::clone(&tag),
                 server,
                 uuid,
                 password,
@@ -251,6 +275,7 @@ impl OutboundSpec {
                 obfs,
                 shutdown_grace,
             } => Arc::new(outbound::hysteria2::Hysteria2Outbound {
+                tag: Arc::clone(&tag),
                 server,
                 password,
                 tls,
@@ -297,6 +322,7 @@ impl OutboundSpec {
                 #[cfg(not(feature = "http3"))]
                 let _ = &h3_tls;
                 Arc::new(outbound::vless::VlessOutbound {
+                    tag: Arc::clone(&tag),
                     server,
                     uuid,
                     mux,
@@ -358,6 +384,7 @@ impl OutboundSpec {
                 #[cfg(not(feature = "http3"))]
                 let _ = &h3_tls;
                 Arc::new(outbound::vmess::VmessOutbound {
+                    tag: Arc::clone(&tag),
                     server,
                     cmd_key,
                     security,
@@ -405,6 +432,7 @@ impl OutboundSpec {
         else {
             unreachable!("non-selectors are built in the first pass");
         };
+        let node_tags = nodes.clone();
         let mut resolved = Vec::with_capacity(nodes.len());
         for node in nodes {
             let Some(outbound) = built.get(&node) else {
@@ -421,6 +449,7 @@ impl OutboundSpec {
             resolved,
             strategy,
             health_check,
+            node_tags,
         )))
     }
 }

@@ -12,6 +12,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, split};
 use tokio::sync::Notify;
 use tokio::time::{Instant, sleep};
 
+use crate::observability::{InstrumentFuture, debug_span, log_debug, log_warn};
 use crate::stream::BoxStream;
 
 /// Default buffer size for each relay direction.
@@ -48,7 +49,30 @@ pub struct RelayWithCounters {
 impl RelayWithCounters {
     /// Copies bytes in both directions, updating the attached counters.
     pub async fn run(self, client: BoxStream, remote: BoxStream) -> Result<RelayStats, RelayError> {
-        relay_impl(client, remote, self.options, self.counters).await
+        let span = debug_span!(target: "marmo_transport::relay", "relay");
+        let result = relay_impl(client, remote, self.options, self.counters)
+            .instrument_with(span)
+            .await;
+        match &result {
+            Ok(stats) => {
+                log_debug!(
+                    target: "marmo_transport::relay",
+                    outcome = "normal",
+                    client_to_remote = stats.client_to_remote,
+                    remote_to_client = stats.remote_to_client,
+                );
+                let _ = stats;
+            }
+            Err(error) => {
+                let kind = relay_error_kind(error);
+                if kind == "timeout" {
+                    log_warn!(target: "marmo_transport::relay", outcome = "timeout", error_kind = kind);
+                } else {
+                    log_debug!(target: "marmo_transport::relay", outcome = "error", error_kind = kind);
+                }
+            }
+        }
+        result
     }
 }
 
@@ -124,6 +148,14 @@ pub enum RelayError {
     HalfClose,
 }
 
+fn relay_error_kind(error: &RelayError) -> &'static str {
+    match error {
+        RelayError::Idle | RelayError::HalfClose => "timeout",
+        RelayError::Read(_) => "io_read",
+        RelayError::Write(_) => "io_write",
+    }
+}
+
 /// Copies bytes in both directions until both sides close.
 ///
 /// The first direction to finish propagates a half-close to its peer, then the
@@ -136,7 +168,16 @@ pub async fn relay(
     client: BoxStream, remote: BoxStream, options: RelayOptions,
 ) -> Result<RelayStats, RelayError> {
     let counters = Arc::new(RelayCounters::default());
-    relay_impl(client, remote, options, Arc::clone(&counters)).await?;
+    let result = relay_impl(client, remote, options, Arc::clone(&counters)).await;
+    if let Err(error) = &result {
+        let kind = relay_error_kind(error);
+        if kind == "timeout" {
+            log_warn!(target: "marmo_transport::relay", outcome = "timeout", error_kind = kind);
+        } else {
+            log_debug!(target: "marmo_transport::relay", outcome = "error", error_kind = kind);
+        }
+    }
+    result?;
     Ok(counters.snapshot())
 }
 

@@ -15,7 +15,8 @@ use marmo_net::DomainName;
 use super::api::{DnsAnswer, DnsBuildError, DnsError, DnsResolver};
 use super::hickory::build_hickory;
 use crate::config::Dns as DnsConfig;
-use crate::metrics::{MetricEvent, Metrics};
+use crate::metrics::{DnsFailureReason, DnsTier, MetricEvent, Metrics};
+use crate::observability::log_debug;
 
 /// Maximum address records returned for one name.
 const MAX_ADDRESSES: usize = 16;
@@ -194,7 +195,24 @@ impl DnsRuntime {
                 Err(DnsError::NotFound)
             }
             Err(error) => {
-                self.metrics.record(MetricEvent::DnsFailure);
+                let reason = match error {
+                    DnsError::Timeout => DnsFailureReason::Timeout,
+                    DnsError::NotFound => DnsFailureReason::NoRecords,
+                    DnsError::Unavailable | DnsError::Busy => DnsFailureReason::Io,
+                    DnsError::InvalidName => DnsFailureReason::Protocol,
+                };
+                self.metrics.record(MetricEvent::DnsFailure {
+                    tier: DnsTier::Primary,
+                    reason,
+                });
+                log_debug!(
+                    target: "marmo::dns",
+                    tier = "primary",
+                    cache_hit = false,
+                    fallback = false,
+                    outcome = "failure",
+                    reason = ?reason,
+                );
                 Err(error)
             }
         }
@@ -268,7 +286,16 @@ impl Plan {
                         let Some(fallback) = fallback.as_ref() else {
                             return Err(error);
                         };
-                        metrics.record(MetricEvent::DnsFallback);
+                        metrics.record(MetricEvent::DnsFallback {
+                            tier: DnsTier::Fallback,
+                        });
+                        log_debug!(
+                            target: "marmo::dns",
+                            tier = "fallback",
+                            cache_hit = false,
+                            fallback = true,
+                            outcome = "fallback",
+                        );
                         resolve_with_deadline(fallback, name, deadline).await
                     }
                     result => result,

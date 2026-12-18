@@ -1,7 +1,7 @@
 //! Selector outbounds: ordered node lists with health-aware strategies.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use marmo_net::Endpoint;
@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::{HealthCheck, Strategy};
 use crate::metrics::{MetricEvent, Metrics};
+use crate::observability::{log_debug, log_warn};
 use crate::outbound::Outbound;
 use crate::session::BoxDatagram;
 use crate::session::Connected;
@@ -22,6 +23,7 @@ pub(crate) struct SelectorOutbound {
     tag: String,
     metrics: Arc<Metrics>,
     nodes: Vec<Arc<dyn Outbound>>,
+    node_tags: Arc<Vec<String>>,
     strategy: Strategy,
     health: Arc<Vec<NodeHealth>>,
     cursor: AtomicU64,
@@ -31,12 +33,14 @@ pub(crate) struct SelectorOutbound {
 
 struct NodeHealth {
     ewma_ms: AtomicU32,
+    healthy: AtomicBool,
 }
 
 impl NodeHealth {
     fn new() -> Self {
         Self {
             ewma_ms: AtomicU32::new(0),
+            healthy: AtomicBool::new(true),
         }
     }
 
@@ -59,13 +63,14 @@ impl NodeHealth {
 impl SelectorOutbound {
     pub(crate) fn new(
         tag: String, metrics: Arc<Metrics>, nodes: Vec<Arc<dyn Outbound>>, strategy: Strategy,
-        health_check: Option<HealthCheck>,
+        health_check: Option<HealthCheck>, node_tags: Vec<String>,
     ) -> Self {
         let health = Arc::new((0..nodes.len()).map(|_| NodeHealth::new()).collect());
         Self {
             tag,
             metrics,
             nodes,
+            node_tags: Arc::new(node_tags),
             strategy,
             health,
             cursor: AtomicU64::new(0),
@@ -104,6 +109,15 @@ impl SelectorOutbound {
         }
     }
 
+    fn record_selected(&self, index: usize) {
+        if let Some(outbound) = self.node_tags.get(index) {
+            self.metrics.record(MetricEvent::OutboundSelected {
+                selector: &self.tag,
+                outbound,
+            });
+        }
+    }
+
     fn start(&self) -> usize {
         match self.strategy {
             Strategy::Fallback => (self.sticky.load(Ordering::Relaxed) as usize) % self.nodes.len(),
@@ -117,7 +131,11 @@ impl Outbound for SelectorOutbound {
         Box::pin(async move {
             let start = self.start();
             if !matches!(self.strategy, Strategy::Fallback) {
-                return self.nodes[start].connect(target).await;
+                let result = self.nodes[start].connect(target).await;
+                if result.is_ok() {
+                    self.record_selected(start);
+                }
+                return result;
             }
             let mut last = None;
             for offset in 0..self.nodes.len() {
@@ -125,6 +143,7 @@ impl Outbound for SelectorOutbound {
                 match self.nodes[index].connect(target).await {
                     Ok(connected) => {
                         self.mark(index);
+                        self.record_selected(index);
                         return Ok(connected);
                     }
                     Err(error) => last = Some(error),
@@ -142,7 +161,11 @@ impl Outbound for SelectorOutbound {
         Box::pin(async move {
             let start = self.start();
             if !matches!(self.strategy, Strategy::Fallback) {
-                return self.nodes[start].connect_datagram(target, ipv4).await;
+                let result = self.nodes[start].connect_datagram(target, ipv4).await;
+                if matches!(result, Ok(Some(_))) {
+                    self.record_selected(start);
+                }
+                return result;
             }
             let mut last = None;
             for offset in 0..self.nodes.len() {
@@ -150,6 +173,7 @@ impl Outbound for SelectorOutbound {
                 match self.nodes[index].connect_datagram(target, ipv4).await {
                     Ok(Some(connection)) => {
                         self.mark(index);
+                        self.record_selected(index);
                         return Ok(Some(connection));
                     }
                     Ok(None) => {}
@@ -194,6 +218,7 @@ impl Outbound for SelectorOutbound {
         let nodes = self.nodes.clone();
         let health = Arc::clone(&self.health);
         let tag = self.tag.clone();
+        let node_tags = Arc::clone(&self.node_tags);
         let metrics = Arc::clone(&self.metrics);
         let token = token.clone();
         Some(runtime.spawn(async move {
@@ -203,7 +228,7 @@ impl Outbound for SelectorOutbound {
                     _ = token.cancelled() => break,
                     _ = ticker.tick() => {}
                 }
-                for (node, health) in nodes.iter().zip(health.iter()) {
+                for (index, (node, health)) in nodes.iter().zip(health.iter()).enumerate() {
                     let start = Instant::now();
                     let probe = timeout(
                         Duration::from_secs(u64::from(check.timeout_s)),
@@ -212,6 +237,7 @@ impl Outbound for SelectorOutbound {
                     .await;
                     let latency = start.elapsed();
                     let ok = matches!(probe, Ok(Ok(_)));
+                    let was_healthy = health.healthy.swap(ok, Ordering::Relaxed);
                     match probe {
                         Ok(Ok(stream)) => {
                             drop(stream);
@@ -219,11 +245,42 @@ impl Outbound for SelectorOutbound {
                         }
                         _ => health.record_failure(),
                     }
+                    let node_tag = node_tags.get(index).map(String::as_str).unwrap_or(&tag);
                     metrics.record(MetricEvent::HealthProbe {
-                        outbound: &tag,
+                        selector: Some(&tag),
+                        outbound: node_tag,
                         latency,
                         ok,
                     });
+                    log_debug!(
+                        target: "marmo::selector",
+                        selector = %tag,
+                        outbound = node_tag,
+                        latency_ms = u64::try_from(latency.as_millis()).unwrap_or(u64::MAX),
+                        ok,
+                    );
+                    if was_healthy != ok {
+                        metrics.record(MetricEvent::HealthStateChanged {
+                            selector: &tag,
+                            outbound: node_tag,
+                            healthy: ok,
+                        });
+                        if ok {
+                            log_warn!(
+                                target: "marmo::selector",
+                                selector = %tag,
+                                outbound = node_tag,
+                                healthy = true,
+                            );
+                        } else {
+                            log_warn!(
+                                target: "marmo::selector",
+                                selector = %tag,
+                                outbound = node_tag,
+                                healthy = false,
+                            );
+                        }
+                    }
                 }
             }
         }))
@@ -287,6 +344,7 @@ mod tests {
             ],
             Strategy::RoundRobin,
             None,
+            vec!["0".into(), "1".into(), "2".into()],
         );
         for _ in 0..4 {
             selector.connect(&target()).await.expect("connect");
@@ -303,6 +361,7 @@ mod tests {
             vec![fake(0, true, &seen), fake(1, false, &seen)],
             Strategy::Fallback,
             None,
+            vec!["0".into(), "1".into()],
         );
         selector.connect(&target()).await.expect("first");
         selector.connect(&target()).await.expect("second");
@@ -318,6 +377,7 @@ mod tests {
             vec![fake(0, false, &seen), fake(1, false, &seen)],
             Strategy::LeastLatency,
             None,
+            vec!["0".into(), "1".into()],
         );
         selector.health[0].ewma_ms.store(40, Ordering::Relaxed);
         selector.health[1].ewma_ms.store(5, Ordering::Relaxed);

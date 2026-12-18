@@ -15,7 +15,10 @@ use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use crate::metrics::{MetricEvent, Metrics};
+use crate::metrics::{
+    Carrier, CloseOutcome, MetricEvent, Metrics, RejectReason, SessionKind, TaskScope,
+};
+use crate::observability::log_debug;
 use crate::runtime::Context;
 use crate::runtime::Deadline;
 
@@ -27,7 +30,7 @@ pub(crate) type StreamHandler = dyn Fn(BoxStream, Endpoint, Deadline, Cancellati
 /// Serves every stream on one HTTP/2 connection.
 pub(crate) async fn serve(
     client: TcpStream, layers: Arc<[Arc<dyn Layer>]>, options: H2ServerOptions,
-    context: Arc<Context>, deadline: Deadline, handler: Arc<StreamHandler>,
+    context: Arc<Context>, deadline: Deadline, handler: Arc<StreamHandler>, inbound: Arc<str>,
 ) {
     let token = context.supervisor.token();
     let Some(source) = client.peer_addr().ok().map(Endpoint::from) else {
@@ -48,7 +51,10 @@ pub(crate) async fn serve(
             if let Err(error) = result
                 && !error.is_cancelled()
             {
-                context.metrics.record(MetricEvent::TaskPanicked);
+                context.metrics.record(MetricEvent::TaskPanicked {
+                    scope: TaskScope::Connection,
+                    inbound: Some(&inbound),
+                });
             }
         }
         let next = tokio::select! {
@@ -57,7 +63,7 @@ pub(crate) async fn serve(
                 if let Err(error) = result
                     && !error.is_cancelled()
                 {
-                    context.metrics.record(MetricEvent::TaskPanicked);
+                    context.metrics.record(MetricEvent::TaskPanicked { scope: TaskScope::Connection, inbound: Some(&inbound) });
                 }
                 continue;
             }
@@ -72,16 +78,44 @@ pub(crate) async fn serve(
             Err(_) => break,
         };
         let Some(permit) = context.supervisor.try_acquire_session() else {
-            context.metrics.record(MetricEvent::H2StreamRejected);
+            context.metrics.record(MetricEvent::SessionRejected {
+                inbound: Some(&inbound),
+                outbound: None,
+                protocol: None,
+                carrier: Carrier::Http2,
+                kind: SessionKind::Stream,
+                reason: RejectReason::SessionBudget,
+            });
+            log_debug!(
+                target: "marmo::session",
+                inbound = %inbound,
+                carrier = "h2",
+                kind = "stream",
+                outcome = "rejected",
+                reason = "session_budget",
+            );
             drop(stream);
             continue;
         };
-        context.metrics.record(MetricEvent::H2StreamAccepted);
+        context.metrics.record(MetricEvent::SessionAccepted {
+            inbound: Some(&inbound),
+            outbound: None,
+            protocol: None,
+            carrier: Carrier::Http2,
+            kind: SessionKind::Stream,
+        });
+        log_debug!(
+            target: "marmo::session",
+            inbound = %inbound,
+            carrier = "h2",
+            kind = "stream",
+            outcome = "accepted",
+        );
         let stream_deadline = Deadline::after(
             context.limits.handshake_timeout,
             Arc::clone(&context.metrics),
         );
-        let guard = StreamGuard(Arc::clone(&context.metrics));
+        let guard = StreamGuard::new(Arc::clone(&context.metrics), Arc::clone(&inbound));
         let handler = Arc::clone(&handler);
         let task_context = Arc::clone(&context);
         let source = source.clone();
@@ -134,10 +168,32 @@ async fn handshake(
 }
 
 /// Records a closed HTTP/2 stream even if its handler future is aborted.
-struct StreamGuard(Arc<Metrics>);
+struct StreamGuard {
+    metrics: Arc<Metrics>,
+    inbound: Arc<str>,
+    started: std::time::Instant,
+}
+
+impl StreamGuard {
+    fn new(metrics: Arc<Metrics>, inbound: Arc<str>) -> Self {
+        Self {
+            metrics,
+            inbound,
+            started: std::time::Instant::now(),
+        }
+    }
+}
 
 impl Drop for StreamGuard {
     fn drop(&mut self) {
-        self.0.record(MetricEvent::H2StreamClosed);
+        self.metrics.record(MetricEvent::SessionClosed {
+            inbound: Some(&self.inbound),
+            outbound: None,
+            protocol: None,
+            carrier: Carrier::Http2,
+            kind: SessionKind::Stream,
+            outcome: CloseOutcome::Normal,
+            duration: self.started.elapsed(),
+        });
     }
 }

@@ -99,7 +99,9 @@ pub(crate) async fn serve(
                     sessions.insert(client_session, session);
                     context
                         .metrics
-                        .record(crate::metrics::MetricEvent::UdpSessionOpened);
+                        .record(crate::metrics::MetricEvent::UdpSessionOpened {
+                            inbound: Some(&inbound),
+                        });
                 }
                 let Some(session) = sessions.get_mut(&client_session) else {
                     continue;

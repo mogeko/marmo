@@ -10,8 +10,9 @@ repository.workspace = true
 authors.workspace = true
 
 [features]
-default = ["tls", "ws", "http2", "quic", "http3"]
+default = ["tls", "ws", "http2", "quic", "http3", "tracing"]
 session-memory = ["marmo-transport/session-memory"]
+tracing = ["dep:tracing", "marmo-transport/tracing"]
 tls = ["marmo-transport/tls"]
 ws = ["marmo-transport/ws"]
 http2 = ["marmo-transport/http2"]
@@ -24,7 +25,7 @@ dns = [
     "dep:rustls-pki-types",
     "dep:rustls-platform-verifier",
 ]
-full = ["tls", "ws", "http2", "quic", "http3", "dns", "session-memory"]
+full = ["tls", "ws", "http2", "quic", "http3", "dns", "session-memory", "tracing"]
 
 [dependencies]
 aho-corasick.workspace = true
@@ -45,6 +46,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde_path_to_error.workspace = true
 thiserror.workspace = true
+tracing = { workspace = true, optional = true }
 tokio.workspace = true
 tokio-util.workspace = true
 zeroize.workspace = true
@@ -52,6 +54,7 @@ zeroize.workspace = true
 [dev-dependencies]
 proptest.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
 [[test]]
 name = "interop"

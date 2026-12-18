@@ -24,6 +24,7 @@ use crate::config::{StreamNetwork, StreamTransport, XhttpMode as ConfigXhttpMode
 use crate::connection::pool::{
     Backpressure, ReusePolicy, SampleRange, Selection, SessionPoolConfig,
 };
+use crate::metrics::{Metrics, TransportObserverAdapter};
 
 pub(super) fn is_h3_alpn(alpn: &[String]) -> bool {
     alpn.len() == 1 && alpn[0] == "h3"
@@ -108,7 +109,9 @@ fn xhttp_mode(mode: Option<ConfigXhttpMode>) -> XhttpMode {
 
 pub(crate) fn server_transport(
     transport: Option<&StreamTransport>, alpn: &[String], tag: &str, memory: &ByteBudget,
+    metrics: &Arc<Metrics>,
 ) -> Result<ServerTransport, BuildError> {
+    let _ = (metrics, tag);
     match transport.map(|transport| transport.network) {
         Some(StreamNetwork::Tcp) | None => Ok(empty_server()),
         #[cfg(feature = "ws")]
@@ -164,13 +167,18 @@ pub(crate) fn server_transport(
         }
         #[cfg(not(feature = "http2"))]
         Some(StreamNetwork::Grpc) => Err(capacity_error("in", tag, "HTTP/2", "http2")),
-        Some(StreamNetwork::Xhttp) => server_xhttp(transport, alpn, tag, memory),
+        Some(StreamNetwork::Xhttp) => server_xhttp(transport, alpn, tag, memory, metrics),
     }
 }
 
 fn server_xhttp(
     transport: Option<&StreamTransport>, alpn: &[String], tag: &str, memory: &ByteBudget,
+    metrics: &Arc<Metrics>,
 ) -> Result<ServerTransport, BuildError> {
+    let _ = metrics;
+    let observer: Arc<dyn marmo_transport::observe::TransportObserver> = Arc::new(
+        TransportObserverAdapter::new(Arc::from(tag), Arc::clone(metrics)),
+    );
     let transport = transport.expect("xhttp transport");
     let mode = xhttp_mode(transport.mode);
     let options = XhttpOptions::with_mode(transport.path.clone(), mode).map_err(|error| {
@@ -179,11 +187,14 @@ fn server_xhttp(
             reason: error.to_string(),
         }
     })?;
-    let sessions = (mode == XhttpMode::StreamUp).then(|| Arc::new(XhttpSessionTable::new()));
-    let packets = (mode == XhttpMode::PacketUp)
-        .then(|| Arc::new(XhttpPacketTable::with_budget(memory.clone())));
-    let auto =
-        (mode == XhttpMode::Auto).then(|| Arc::new(XhttpAutoTable::with_budget(memory.clone())));
+    let sessions = (mode == XhttpMode::StreamUp)
+        .then(|| Arc::new(XhttpSessionTable::new().with_observer(Arc::clone(&observer))));
+    let packets = (mode == XhttpMode::PacketUp).then(|| {
+        Arc::new(XhttpPacketTable::with_budget(memory.clone()).with_observer(Arc::clone(&observer)))
+    });
+    let auto = (mode == XhttpMode::Auto).then(|| {
+        Arc::new(XhttpAutoTable::with_budget(memory.clone()).with_observer(Arc::clone(&observer)))
+    });
     if is_h3_alpn(alpn) {
         #[cfg(feature = "http3")]
         {

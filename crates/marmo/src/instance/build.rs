@@ -216,10 +216,15 @@ impl InstanceBuilder {
             limits.max_outbound_sessions,
         ));
         let session_memory = supervisor.session_memory();
-        let inbounds = compile_inbounds(&self.config, &masquerade_providers, &session_memory)?;
+        let metrics = Arc::new(Metrics::new(self.metrics));
+        let inbounds = compile_inbounds(
+            &self.config,
+            &masquerade_providers,
+            &session_memory,
+            &metrics,
+        )?;
 
         let outbounds = compile_outbounds(&self.config, limits.shutdown_grace, &session_memory)?;
-        let metrics = Arc::new(Metrics::new(self.metrics));
         #[cfg(feature = "dns")]
         let dns = DnsRuntime::build(
             self.config.inner.dns.as_ref(),
@@ -234,6 +239,12 @@ impl InstanceBuilder {
         })?;
         #[cfg(not(feature = "dns"))]
         let dns = None;
+        crate::observability::log_info!(
+            target: "marmo::instance",
+            phase = "build",
+            inbound_count = self.config.inbounds().len(),
+            outbound_count = self.config.outbounds().len(),
+        );
         Ok(Instance {
             runtime,
             limits,
@@ -251,10 +262,10 @@ impl InstanceBuilder {
 
 fn compile_inbounds(
     config: &Config, providers: &HashMap<Arc<str>, Arc<MasqueradeRuntime>>,
-    session_memory: &ByteBudget,
+    session_memory: &ByteBudget, metrics: &Arc<Metrics>,
 ) -> Result<Vec<InboundSpec>, BuildError> {
     #[cfg(not(feature = "http3"))]
-    let _ = (providers, session_memory);
+    let _ = (providers, session_memory, metrics);
     let mut inbounds = Vec::with_capacity(config.inner.inbounds.len());
     for inbound in &config.inner.inbounds {
         let tag = inbound.tag();
@@ -353,7 +364,8 @@ fn compile_inbounds(
                     allow(unused_mut)
                 )]
                 let mut tls = InboundTlsConfig::new(tls);
-                let server = server_transport(transport.as_ref(), &tls.alpn, tag, session_memory)?;
+                let server =
+                    server_transport(transport.as_ref(), &tls.alpn, tag, session_memory, metrics)?;
                 #[cfg(not(any(feature = "ws", feature = "http2", feature = "http3")))]
                 let _ = &server;
                 if tls.alpn.is_empty() {
@@ -396,7 +408,8 @@ fn compile_inbounds(
                     .as_ref()
                     .map(|tls| tls.alpn.as_slice())
                     .unwrap_or_default();
-                let server = server_transport(transport.as_ref(), alpn, tag, session_memory)?;
+                let server =
+                    server_transport(transport.as_ref(), alpn, tag, session_memory, metrics)?;
                 #[cfg(not(any(feature = "ws", feature = "http2", feature = "http3")))]
                 let _ = &server;
                 if let Some(tls) = tls.as_mut()

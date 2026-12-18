@@ -93,7 +93,8 @@ pub(crate) async fn serve_h2(
         });
     let context = env.context;
     let deadline = env.deadline;
-    super::h2::serve(client, layers, options, context, deadline, handler).await;
+    let inbound = env.inbound;
+    super::h2::serve(client, layers, options, context, deadline, handler, inbound).await;
 }
 
 /// Serves every XHTTP stream on one VMess HTTP/3 connection.
@@ -119,7 +120,11 @@ pub(crate) async fn serve_h3(
     let source = env.source;
     let context = env.context;
     let token = env.token;
-    super::h3::serve(connection, options, context, source, handler, token).await;
+    let inbound = env.inbound;
+    super::h3::serve(
+        connection, options, context, source, handler, token, inbound,
+    )
+    .await;
 }
 
 struct Prepared {

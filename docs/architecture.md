@@ -272,8 +272,8 @@ Cross-concept code imports through the concept facade, not a sibling
 implementation file. The public API is the concept path:
 `marmo::{config, instance, routing, provider, metrics, protocol, net, dns}`,
 `marmo_proto::{id, address}` plus one module per codec, and
-`marmo_transport::{stream, relay}` plus the capability-gated adapters `tls`,
-`ws`, `h2`, `h3`, `grpc`, and `quic`, and always-present `xhttp`. The
+`marmo_transport::{stream, relay, observe}` plus the capability-gated adapters
+`tls`, `ws`, `h2`, `h3`, `grpc`, and `quic`, and always-present `xhttp`. The
 crate-private concepts `capability`, `connection`, `inbound`, `outbound`,
 `runtime`, `session`, and `wire` are reached through their facades; the crate
 root is not a second flat surface.
@@ -336,8 +336,8 @@ re-export churn. Public paths follow the concept tree in §6.1: `marmo::config`,
 `marmo::instance`, `marmo::routing`, `marmo::provider`, `marmo::metrics`,
 `marmo::protocol`, `marmo::net`, `marmo::dns`; `marmo_proto::id`,
 `marmo_proto::address`, and one module per codec; `marmo_transport::stream`,
-`marmo_transport::relay`, and the capability-gated adapters `tls`, `ws`, `h2`,
-`h3`, `grpc`, `quic`, and `xhttp`. All crates version together at `0.x` until
+`marmo_transport::relay`, `marmo_transport::observe`, and the capability-gated
+adapters `tls`, `ws`, `h2`, `h3`, `grpc`, `quic`, and `xhttp`. All crates version together at `0.x` until
 the API is stable.
 
 ### 8.2 Streams and datagrams
@@ -957,12 +957,14 @@ or changes the behavior of another.
 | `http3` | yes | yes | `quic` |
 | `dns` | — | yes | — |
 | `session-memory` | yes | yes | — (opt-in) |
+| `tracing` | yes | yes | — (default on) |
 | `full` | yes | yes | all |
 
-`marmo-transport` defaults to `["tls", "ws", "http2", "quic", "http3"]`.
-`marmo` uses the same default; `dns` and `session-memory` are opt-in, and
-`full` includes them (ADR-0059 Amendment). Each transport or optional feature
-on `marmo` forwards to the same-name feature on `marmo-transport`. Disabling
+`marmo-transport` defaults to `["tls", "ws", "http2", "quic", "http3", "tracing"]`.
+`marmo` uses the same default; `dns` and `session-memory` are opt-in, `tracing`
+is on by default, and `full` includes them (ADR-0059 Amendment, ADR-0060). Each
+transport or optional feature on `marmo` forwards to the same-name feature on
+`marmo-transport`. Disabling
 features is an explicit `default-features = false` or feature selection. The
 JSON schema stays revision 3, and the configuration model stays compiled in
 every build so disabled capabilities are reported by validation rather than as
@@ -989,13 +991,16 @@ Rules:
   capability is missing upstream, pin a newer version; do not fork a transport
   into this repository.
 - **Capability features are gates, not backends.** `tls`, `ws`, `http2`,
-  `quic`, `http3`, `dns`, and `session-memory` include or omit a capability and
-  its dependencies; they do not select a backend or transport implementation.
+  `quic`, `http3`, `dns`, `session-memory`, and `tracing` include or omit a
+  capability and its dependencies; they do not select a backend or transport
+  implementation.
   There is no runtime fallback when a transport/DNS capability is disabled:
   configuration that requires it is a validation error naming the feature.
   `session-memory` gates optional byte-budget accounting without rejecting
   configuration; structural and per-item bounds always apply (ADR-0059
-  Amendment).
+  Amendment). `tracing` gates the optional tracing facade in `marmo` and
+  `marmo-transport`; it never selects a subscriber or changes behavior
+  (ADR-0060).
 - **One crypto provider.** `aws-lc-rs` (the `rustls` default) is pinned; it
   requires a C toolchain and assembly. `ring` is not a second supported
   backend. ADR-0018 records the accepted build prerequisite.
@@ -1285,10 +1290,10 @@ crate-private. `tower` compatibility is not promised.
   `bind()` never read files, and `spawn_blocking` is not needed on this path.
 - Secrets are held in ordinary owned strings/arrays with explicit `zeroize` on
   drop and redacted `Debug` for the credential-bearing types. There is no
-  `secrecy` dependency. The library installs no logger; embedders must still
-  avoid logging raw payloads or credentials.
+  `secrecy` dependency. The library emits no payloads, credentials, SNI, or DNS
+  query names through its optional `tracing` events or metrics.
 - The library installs no global tracing subscriber and no signal handler; the
-  embedder owns both.
+  embedder owns both (ADR-0060).
 - No C ABI in v1. Semver applies to the Rust API; until API stability is
   declared, breaking changes may occur between minor versions.
 
@@ -1384,8 +1389,8 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
   `clippy -D warnings`, default/minimal/all-feature `cargo test`, `cargo
   audit`, and the license allowlist check. Linux also runs single-feature
   `cargo check -p marmo --all-targets --no-default-features --features <f>`
-  for `dns`, `session-memory`, `tls`, `ws`, `http2`, `quic`, and `http3`, plus
-  minimal clippy.
+  for `dns`, `session-memory`, `tls`, `ws`, `http2`, `quic`, `http3`, and
+  `tracing`, plus single-feature `marmo-transport` checks and minimal clippy.
   The MSRV job runs the minimal and all-feature tests. A Linux docs job builds
   all features and a minimal docs build with `RUSTDOCFLAGS="-D warnings"` so
   broken intra-doc links and other rustdoc warnings fail CI.
@@ -1394,23 +1399,37 @@ Module boundaries inside `marmo` are enforced by review, not by the compiler.
 
 ## 17. Observability
 
-- The library does not install a tracing subscriber and has no `tracing`
-  dependency. Per-connection spans and structured logs are planned as P5-4.
-- Counters currently cover accepted/active/rejected/closed connections,
-  task panics, per-carrier stream and association counters (HTTP/2, HTTP/3,
-  TUIC, and Hysteria2; all draw from the shared session budget), TUIC,
-  Hysteria2, and XHTTP pooled-connection opened/active/closed counters, bytes per
-  direction, handshake and relay timeouts, UDP sessions, health
-  probes/failures, DNS queries/cache hits/fallbacks/failures, and TUIC and
-  Hysteria2 stream/UDP-session counters. XHTTP stream-up and packet-up
-  sessions are counted by the H2/H3 stream counters after pairing; unpaired
-  halves are not counted. Rule-hit and dropped-datagram counters are planned
-  with P5-4.
-- Optional `MetricsSink` for embedders; no Prometheus dependency in the core.
-- The library records no payloads, credentials, SNI, or DNS query names.
-  Credentials are not metric labels and the credential table is never exposed
-  through metrics. A `MetricsSink` implementation is trusted embedder code and
-  must preserve the same policy.
+The normative tracing directory, metric scenario catalog, redaction policy, and
+embedder examples are in [`docs/observability.md`](observability.md). ADR-0060
+records the boundary: tracing diagnostics and metrics are separate surfaces.
+
+- `tracing` is an optional, default-enabled dependency in `marmo` and
+  `marmo-transport` (never `marmo-proto` or `marmo-net`). The library installs
+  no subscriber, sets no global maximum level, writes no files, and never
+  enables `tracing/log`. `--no-default-features` compiles without marmo's own
+  tracing instrumentation; upstream `h2`, `quinn`, and `hickory` may still emit
+  their own events when those capabilities are enabled.
+- Internal `observability` facades in both crates are no-ops when the feature
+  is off; business code does not scatter `#[cfg(feature = "tracing")]`.
+  Parent spans created in `marmo` carry inbound/outbound tags across
+  `marmo-transport` boundaries via `.instrument()`.
+- `MetricsSnapshot` remains a cheap global `Copy` view covering accepted,
+  active, rejected, and closed connections and sessions; per-carrier streams
+  and associations; pooled connections; bytes; timeouts; UDP sessions; health
+  probes and state changes; DNS queries/cache/fallback/failures; route
+  decisions and fallbacks; dropped datagrams; outbound dial failures; XHTTP
+  migrations; and budget denials.
+- `MetricsSink` receives scenario-based `MetricEvent` values with borrowed
+  configured tags and closed reason/outcome/kind enums. It is not a tracing
+  mirror. `marmo_transport::observe` provides a small aggregate port for
+  transport-internal XHTTP table/expiry/drop observations; `marmo` adapts it
+  to tagged metric events. No Prometheus or OpenTelemetry dependency enters the
+  core.
+- The library records no payloads, credentials, UUIDs, SNI, DNS query names,
+  addresses, or user identities through either surface. Tags are public
+  metadata; cardinality is bounded by configured inbounds, outbounds,
+  selectors, and rules. Metrics-sink and observer implementations are trusted
+  embedder code and must not block or panic.
 
 ## 18. Security
 

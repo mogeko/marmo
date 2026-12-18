@@ -45,9 +45,9 @@ declares API stability.
 ## Cargo features
 
 Capabilities are additive Cargo features; no feature selects a backend or
-changes the behavior of another (ADR-0057). The default feature set is
-`["tls", "ws", "http2", "quic", "http3"]`; `dns` is opt-in, and `full` enables
-all transports plus `dns`.
+changes the behavior of another (ADR-0057, ADR-0060). The default feature set is
+`["tls", "ws", "http2", "quic", "http3", "tracing"]`; `dns` and
+`session-memory` are opt-in, and `full` enables all features.
 
 | Feature | Enables | Implies |
 | --- | --- | --- |
@@ -57,6 +57,8 @@ all transports plus `dns`.
 | `quic` | TUIC, QUIC carrier | `tls` |
 | `http3` | Hysteria2, H3 transport, XHTTP over H3 | `quic` |
 | `dns` | bounded resolver, DoH/DoT | — |
+| `session-memory` | instance-wide byte budget for dynamic payloads | — |
+| `tracing` | structured diagnostics without installing a subscriber | — |
 | `full` | all of the above | all |
 
 Each transport feature forwards to the same capability on `marmo-transport`.

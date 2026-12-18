@@ -257,7 +257,7 @@ criteria. They are tracked here so they do not disappear from the docs.
 | P5-1 | SOCKS5 outbound | Planned | architecture §2 marks it later work |
 | P5-2 | `http_head` health checks, jitter, exponential backoff | Planned | selection/health follow-up |
 | P5-3 | Config reload (`ArcSwap`) | Planned | architecture §5 |
-| P5-4 | `tracing` spans, structured logs, and complete metrics | Planned | architecture §17; add rule-hit, dropped-datagram, failure, and per-node health counters |
+| P5-4 | `tracing` spans, structured logs, and complete metrics | Done | ADR-0060; `docs/observability.md`; optional default-on `tracing` in `marmo`/`marmo-transport`; scenario-based `MetricEvent`; `marmo_transport::observe` port |
 | P5-5 | XUDP per-packet targets, GlobalID/cone NAT | Deferred | one fixed destination per stream today |
 | P5-6 | Shadowsocks 2022 ChaCha20, anti-probing, non-direct UDP, padding policies | Deferred | direct-only UDP today |
 | P5-7 | TLS resumption/0-RTT/ECH/OCSP/CRL | Deferred | depends on `rustls` capability |

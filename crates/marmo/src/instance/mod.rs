@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::Config;
 use crate::dns::DnsRuntime;
-use crate::metrics::{Metrics, MetricsSink, MetricsSnapshot};
+use crate::metrics::{Metrics, MetricsSink, MetricsSnapshot, ProtocolKind};
 use crate::outbound::Outbound;
 use crate::provider::masquerade::{MasqueradeLimits, MasqueradeProvider};
 use crate::provider::process::{ProcessResolver, ProcessRuntime};
@@ -132,6 +132,8 @@ pub struct BoundInstance {
     process: Option<Arc<ProcessRuntime>>,
     dialer: Dialer,
     outbounds: Vec<Arc<dyn Outbound>>,
+    outbound_tags: Vec<Arc<str>>,
+    outbound_protocols: Vec<ProtocolKind>,
     inbounds: Vec<BoundInbound>,
     ready: watch::Sender<bool>,
 }
@@ -148,6 +150,7 @@ pub struct InstanceHandle {
 impl InstanceHandle {
     /// Requests shutdown. Non-blocking and idempotent.
     pub fn shutdown(&self) {
+        crate::observability::log_info!(target: "marmo::instance", phase = "shutdown");
         self.token.cancel();
     }
 

@@ -47,8 +47,8 @@ proxy protocols, rule-based routing, and latency-aware outbound selection.
 
 Transport capabilities are additive Cargo features; no feature selects a
 backend or changes the behavior of another (ADR-0057). `marmo` defaults to
-`["tls", "ws", "http2", "quic", "http3"]`; `dns` and `session-memory` remain
-opt-in. `full` enables every feature.
+`["tls", "ws", "http2", "quic", "http3", "tracing"]`; `dns` and
+`session-memory` remain opt-in. `full` enables every feature.
 
 | Feature | Enables | Implies |
 | --- | --- | --- |
@@ -59,11 +59,12 @@ opt-in. `full` enables every feature.
 | `http3` | Hysteria2, H3 transport, XHTTP over H3 | `quic` |
 | `dns` | bounded resolver, DoH/DoT | — |
 | `session-memory` | instance-wide atomic CAS byte budget for dynamic payloads | — |
+| `tracing` | structured `tracing` diagnostics in `marmo` and `marmo-transport` | — |
 | `full` | all of the above | all |
 
 `marmo-transport` exposes the same transport features and defaults to
-`["tls", "ws", "http2", "quic", "http3"]`; `session-memory` is opt-in and
-included in `full`. Without `session-memory`, `limits.session_memory_bytes` is
+`["tls", "ws", "http2", "quic", "http3", "tracing"]`; `session-memory` is opt-in
+and included in `full`. Without `session-memory`, `limits.session_memory_bytes` is
 still parsed and validated for configuration compatibility, but the global
 byte cap is not enforced and structural per-session limits remain active.
 With `default-features = false`, SOCKS5, HTTP, Shadowsocks, plain TCP
@@ -155,6 +156,7 @@ cargo test --workspace --locked --no-default-features
 cargo test --workspace --locked --all-features
 cargo check -p marmo --all-targets --locked --no-default-features --features dns
 cargo check -p marmo --all-targets --locked --no-default-features --features session-memory
+cargo check -p marmo --all-targets --locked --no-default-features --features tracing
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --all-features -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked
