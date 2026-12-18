@@ -19,97 +19,76 @@ pub(crate) struct Span;
 macro_rules! log_trace {
     ($($arg:tt)*) => { tracing::trace!($($arg)*) };
 }
-#[cfg(feature = "tracing")]
-pub(crate) use log_trace;
 #[cfg(not(feature = "tracing"))]
 macro_rules! log_trace {
     ($($arg:tt)*) => {{}};
 }
-#[cfg(not(feature = "tracing"))]
 pub(crate) use log_trace;
 
 #[cfg(feature = "tracing")]
 macro_rules! log_debug {
     ($($arg:tt)*) => { tracing::debug!($($arg)*) };
 }
-#[cfg(feature = "tracing")]
-pub(crate) use log_debug;
 #[cfg(not(feature = "tracing"))]
 macro_rules! log_debug {
     ($($arg:tt)*) => {{}};
 }
-#[cfg(not(feature = "tracing"))]
 pub(crate) use log_debug;
 
 #[cfg(feature = "tracing")]
 macro_rules! log_info {
     ($($arg:tt)*) => { tracing::info!($($arg)*) };
 }
-#[cfg(feature = "tracing")]
-pub(crate) use log_info;
 #[cfg(not(feature = "tracing"))]
 macro_rules! log_info {
     ($($arg:tt)*) => {{}};
 }
-#[cfg(not(feature = "tracing"))]
 pub(crate) use log_info;
 
 #[cfg(feature = "tracing")]
 macro_rules! log_warn {
     ($($arg:tt)*) => { tracing::warn!($($arg)*) };
 }
-#[cfg(feature = "tracing")]
-pub(crate) use log_warn;
 #[cfg(not(feature = "tracing"))]
 macro_rules! log_warn {
     ($($arg:tt)*) => {{}};
 }
-#[cfg(not(feature = "tracing"))]
 pub(crate) use log_warn;
 
 #[cfg(feature = "tracing")]
 macro_rules! debug_span {
     ($($arg:tt)*) => { tracing::debug_span!($($arg)*) };
 }
-#[cfg(feature = "tracing")]
-pub(crate) use debug_span;
 #[cfg(not(feature = "tracing"))]
 macro_rules! debug_span {
     ($($arg:tt)*) => {
         $crate::observability::Span
     };
 }
-#[cfg(not(feature = "tracing"))]
 pub(crate) use debug_span;
 
 #[cfg(feature = "tracing")]
 macro_rules! info_span {
     ($($arg:tt)*) => { tracing::info_span!($($arg)*) };
 }
-#[cfg(feature = "tracing")]
-pub(crate) use info_span;
 #[cfg(not(feature = "tracing"))]
 macro_rules! info_span {
     ($($arg:tt)*) => {
         $crate::observability::Span
     };
 }
-#[cfg(not(feature = "tracing"))]
 pub(crate) use info_span;
 
 #[cfg(feature = "tracing")]
 macro_rules! trace_span {
     ($($arg:tt)*) => { tracing::trace_span!($($arg)*) };
 }
-#[cfg(feature = "tracing")]
-pub(crate) use trace_span;
 #[cfg(not(feature = "tracing"))]
 macro_rules! trace_span {
     ($($arg:tt)*) => {
         $crate::observability::Span
     };
 }
-#[cfg(not(feature = "tracing"))]
 pub(crate) use trace_span;
 
 pub(crate) fn current_span() -> Span {
