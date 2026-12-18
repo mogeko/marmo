@@ -27,7 +27,8 @@ use crate::config::Masquerade;
 use crate::config::{Hysteria2Auth, SecretString};
 use crate::inbound::InboundEnv;
 use crate::instance::MasqueradeMode;
-use crate::metrics::MetricEvent;
+use crate::metrics::{Carrier, CloseOutcome, MetricEvent, ProtocolKind, RejectReason, SessionKind};
+use crate::observability::log_debug;
 use crate::routing::{Action, Metadata};
 use crate::runtime::Deadline;
 use crate::runtime::DirectDatagram;
@@ -93,7 +94,7 @@ pub(crate) async fn serve_connection(
     masquerade: MasqueradeMode, brutal_rate: Arc<AtomicU64>,
 ) {
     let context = Arc::clone(&env.context);
-    let _inbound = Arc::clone(&env.inbound);
+    let inbound = Arc::clone(&env.inbound);
     let token = env.token.clone();
     let authenticated = Arc::new(AtomicBool::new(false));
     let h3_limits = masquerade.h3_limits(context.limits.handshake_timeout);
@@ -143,7 +144,11 @@ pub(crate) async fn serve_connection(
     let guard = match h3::serve_with(connection.clone(), auth, h3_limits).await {
         Ok(guard) => guard,
         Err(_) => {
-            context.metrics.record(MetricEvent::HandshakeTimeout);
+            context.metrics.record(MetricEvent::HandshakeTimeout {
+                inbound: Some(&inbound),
+                network: Some(Network::Udp),
+                protocol: Some(ProtocolKind::Hysteria2),
+            });
             connection.close(0, b"HTTP/3 authentication failed");
             return;
         }
@@ -165,11 +170,39 @@ pub(crate) async fn serve_connection(
             stream = connection.accept_bi() => {
                 let Ok(stream) = stream else { break };
                 let Some(permit) = context.supervisor.try_acquire_session() else {
-                    context.metrics.record(MetricEvent::Hysteria2StreamRejected);
+                    context.metrics.record(MetricEvent::SessionRejected {
+                        inbound: Some(&inbound),
+                        outbound: None,
+                        protocol: Some(ProtocolKind::Hysteria2),
+                        carrier: Carrier::Quic,
+                        kind: SessionKind::Stream,
+                        reason: RejectReason::SessionBudget,
+                    });
+                    log_debug!(
+                        target: "marmo::session",
+                        inbound = %inbound,
+                        carrier = "quic",
+                        kind = "stream",
+                        outcome = "rejected",
+                        reason = "session_budget",
+                    );
                     continue;
                 };
-                context.metrics.record(MetricEvent::Hysteria2StreamAccepted);
-                let guard = Hysteria2StreamGuard(Arc::clone(&context.metrics));
+                context.metrics.record(MetricEvent::SessionAccepted {
+                    inbound: Some(&inbound),
+                    outbound: None,
+                    protocol: Some(ProtocolKind::Hysteria2),
+                    carrier: Carrier::Quic,
+                    kind: SessionKind::Stream,
+                });
+                log_debug!(
+                    target: "marmo::session",
+                    inbound = %inbound,
+                    carrier = "quic",
+                    kind = "stream",
+                    outcome = "accepted",
+                );
+                let guard = Hysteria2StreamGuard::new(Arc::clone(&context.metrics), Arc::clone(&inbound));
                 let mut task_env = env.clone();
                 task_env.source = source.clone();
                 task_env.token = token.child_token();
@@ -364,9 +397,13 @@ impl ConnectionState {
                 },
             );
         }
-        env.context
-            .metrics
-            .record(MetricEvent::Hysteria2AssociationOpened);
+        env.context.metrics.record(MetricEvent::SessionAccepted {
+            inbound: Some(&env.inbound),
+            outbound: None,
+            protocol: Some(ProtocolKind::Hysteria2),
+            carrier: Carrier::Quic,
+            kind: SessionKind::Association,
+        });
         let connection = connection.clone();
         let token = env.token.child_token();
         let state = Arc::clone(self);
@@ -542,11 +579,33 @@ struct Reassembly {
     lease: BufferLease,
 }
 
-struct Hysteria2StreamGuard(Arc<crate::metrics::Metrics>);
+struct Hysteria2StreamGuard {
+    metrics: Arc<crate::metrics::Metrics>,
+    inbound: Arc<str>,
+    started: std::time::Instant,
+}
+
+impl Hysteria2StreamGuard {
+    fn new(metrics: Arc<crate::metrics::Metrics>, inbound: Arc<str>) -> Self {
+        Self {
+            metrics,
+            inbound,
+            started: std::time::Instant::now(),
+        }
+    }
+}
 
 impl Drop for Hysteria2StreamGuard {
     fn drop(&mut self) {
-        self.0.record(MetricEvent::Hysteria2StreamClosed);
+        self.metrics.record(MetricEvent::SessionClosed {
+            inbound: Some(&self.inbound),
+            outbound: None,
+            protocol: Some(ProtocolKind::Hysteria2),
+            carrier: Carrier::Quic,
+            kind: SessionKind::Stream,
+            outcome: CloseOutcome::Normal,
+            duration: self.started.elapsed(),
+        });
     }
 }
 

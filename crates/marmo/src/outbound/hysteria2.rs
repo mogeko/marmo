@@ -28,7 +28,7 @@ use crate::connection::pool::{
     SessionPoolConfig,
 };
 use crate::instance::QuicSettings;
-use crate::metrics::{MetricEvent, Metrics};
+use crate::metrics::{Carrier, CloseOutcome, MetricEvent, Metrics, ProtocolKind};
 use crate::outbound::Outbound;
 use crate::runtime::{Dialer, OutboundBudget};
 use crate::session::Connected;
@@ -42,6 +42,7 @@ const REASSEMBLY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A Hysteria2 outbound node.
 pub(crate) struct Hysteria2Outbound {
+    pub(crate) tag: Arc<str>,
     pub(crate) server: Endpoint,
     pub(crate) password: Arc<SecretString>,
     pub(crate) tls: crate::instance::OutboundTlsConfig,
@@ -113,6 +114,7 @@ impl Outbound for Hysteria2Outbound {
             return Vec::new();
         };
         let dialer = Arc::new(Hysteria2Dialer {
+            tag: Arc::clone(&self.tag),
             endpoint: endpoint.clone(),
             server: self.server.clone(),
             dialer: self.dialer.clone(),
@@ -173,6 +175,7 @@ fn pool_config(connections: usize, shutdown_grace: std::time::Duration) -> Sessi
 }
 
 struct Hysteria2Dialer {
+    tag: Arc<str>,
     endpoint: QuicClientEndpoint,
     server: Endpoint,
     dialer: Dialer,
@@ -232,10 +235,13 @@ impl SessionDialer<Arc<Hysteria2Connection>> for Hysteria2Dialer {
                 connection,
                 h3_guard,
                 udp,
-                self.runtime.clone(),
-                self.token.child_token(),
-                Arc::clone(&self.metrics),
-                self.memory.clone(),
+                ConnectionShared {
+                    runtime: self.runtime.clone(),
+                    token: self.token.child_token(),
+                    metrics: Arc::clone(&self.metrics),
+                    memory: self.memory.clone(),
+                    outbound: Arc::clone(&self.tag),
+                },
             ))
         })
     }
@@ -252,6 +258,7 @@ pub(crate) struct Hysteria2Connection {
     reassemblies: Mutex<HashMap<(u32, u16), Reassembly>>,
     memory: ByteBudget,
     metrics: Arc<Metrics>,
+    outbound: Arc<str>,
 }
 
 struct QueuedReply {
@@ -260,12 +267,30 @@ struct QueuedReply {
     _lease: BufferLease,
 }
 
+struct ConnectionShared {
+    runtime: Handle,
+    token: CancellationToken,
+    metrics: Arc<Metrics>,
+    memory: ByteBudget,
+    outbound: Arc<str>,
+}
+
 impl Hysteria2Connection {
     fn new(
-        connection: QuicConnection, h3: H3ClientGuard, udp: bool, runtime: Handle,
-        token: CancellationToken, metrics: Arc<Metrics>, memory: ByteBudget,
+        connection: QuicConnection, h3: H3ClientGuard, udp: bool, shared: ConnectionShared,
     ) -> Arc<Self> {
-        metrics.record(MetricEvent::Hysteria2ConnectionOpened);
+        let ConnectionShared {
+            runtime,
+            token,
+            metrics,
+            memory,
+            outbound,
+        } = shared;
+        metrics.record(MetricEvent::PoolConnectionOpened {
+            outbound: Some(&outbound),
+            protocol: Some(ProtocolKind::Hysteria2),
+            carrier: Carrier::Quic,
+        });
         let this = Arc::new(Self {
             connection,
             _h3: h3,
@@ -277,6 +302,7 @@ impl Hysteria2Connection {
             reassemblies: Mutex::new(HashMap::new()),
             memory,
             metrics,
+            outbound,
         });
         let dispatcher = Arc::clone(&this);
         let _dispatcher = runtime.spawn(async move {
@@ -495,7 +521,12 @@ impl Drop for Hysteria2Connection {
     fn drop(&mut self) {
         self.token.cancel();
         ConnectionLifecycle::abort(&self.connection);
-        self.metrics.record(MetricEvent::Hysteria2ConnectionClosed);
+        self.metrics.record(MetricEvent::PoolConnectionClosed {
+            outbound: Some(&self.outbound),
+            protocol: Some(ProtocolKind::Hysteria2),
+            carrier: Carrier::Quic,
+            outcome: CloseOutcome::Normal,
+        });
     }
 }
 

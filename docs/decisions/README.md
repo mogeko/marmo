@@ -84,6 +84,8 @@ ADR-0017 onward.
 | [0058](0058-graceful-stream-completion.md) | Graceful stream completion and connection retirement | Accepted (2026-12-15) | lifecycle boundary for current/future transports: operation leases, owner retire/drain/close, graceful adapter shutdown |
 | [0059](0059-resource-limits-baseline.md) | Resource limits baseline and accounting | Accepted (2026-12-15); amended (2026-12-15) | reference-compatible per-protocol profiles; opt-in `session-memory` atomic byte budget; XHTTP/reassembly charging; UDP expiry; per-protocol QUIC windows/streams/idle; outbound budgets 1024/2048; masquerade defaults retained; Hysteria2 2048/4096/2048; H2/XHTTP/SS UDP caps widened |
 
+| [0060](0060-observability-tracing-metric-events.md) | Observability: tracing feature and metric event contract | Accepted (2026-12-19) | separate tracing and metrics surfaces; optional default-on `tracing` in `marmo` and `marmo-transport`; internal no-op facade; scenario-based `MetricEvent` and `marmo_transport::observe` port; documented span/event directory |
+
 ADR-0001, 0003, 0007, 0010, 0013, and 0014 are superseded. ADR-0009 is
 superseded only in its license half; its clean-room protocol rule remains in
 force. ADR-0002, 0005, 0006, 0008, 0011, 0012, 0015, and 0016 carry over; their

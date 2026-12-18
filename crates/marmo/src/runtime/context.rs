@@ -3,13 +3,14 @@
 use std::io;
 use std::sync::Arc;
 
-use marmo_net::Endpoint;
+use marmo_net::{Endpoint, Network};
 use marmo_transport::relay::{RelayCounters, RelayError, RelayOptions};
 use marmo_transport::stream::BoxStream;
 use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
 
-use crate::metrics::{MetricEvent, Metrics};
+use crate::metrics::{MetricEvent, Metrics, OutboundFailureReason, ProtocolKind, RouteDecision};
+use crate::observability::log_debug;
 use crate::outbound::Outbound;
 use crate::provider::process::{ProcessRequest, ProcessRuntime};
 use crate::routing::{Action, Metadata, Router};
@@ -27,6 +28,8 @@ pub(crate) struct Context {
     pub(crate) direct: Arc<dyn Outbound>,
     pub(crate) dialer: Dialer,
     pub(crate) outbounds: Vec<Arc<dyn Outbound>>,
+    pub(crate) outbound_tags: Vec<Arc<str>>,
+    pub(crate) outbound_protocols: Vec<ProtocolKind>,
     pub(crate) limits: RuntimeLimits,
 }
 
@@ -43,7 +46,45 @@ impl Context {
             };
             metadata.process = process.lookup(&self.runtime, request).await;
         }
-        self.router.route(&metadata)
+        let (action, matched) = self.router.route_with_match(&metadata);
+        let outbound = self.outbound_tag(action);
+        let decision = match action {
+            Action::Reject(_) => RouteDecision::Rejected,
+            _ if matched => RouteDecision::Rule,
+            _ => RouteDecision::Final,
+        };
+        self.metrics.record(MetricEvent::RouteDecision {
+            rule: None,
+            outbound,
+            decision,
+        });
+        log_debug!(
+            target: "marmo::routing",
+            outbound = outbound.unwrap_or("-"),
+            decision = ?decision,
+        );
+        action
+    }
+
+    pub(crate) fn outbound_tag(&self, action: Action) -> Option<&str> {
+        match action {
+            Action::Route(id) => self.outbound_tags.get(id.index() as usize).map(Arc::as_ref),
+            _ => None,
+        }
+    }
+
+    fn outbound_meta(&self, action: Action) -> Option<(Arc<str>, ProtocolKind)> {
+        match action {
+            Action::Route(id) => {
+                let index = id.index() as usize;
+                Some((
+                    Arc::clone(self.outbound_tags.get(index)?),
+                    *self.outbound_protocols.get(index)?,
+                ))
+            }
+            Action::Direct => Some((Arc::from("direct"), ProtocolKind::Direct)),
+            Action::Reject(_) => None,
+        }
     }
 
     pub(crate) fn udp_direct(&self, action: Action) -> bool {
@@ -58,7 +99,8 @@ impl Context {
     }
 
     pub(crate) async fn connect(&self, action: Action, target: &Endpoint) -> io::Result<Connected> {
-        match action {
+        let meta = self.outbound_meta(action);
+        let result = match action {
             Action::Direct => self.direct.connect(target).await,
             Action::Route(id) => match self.outbounds.get(id.index() as usize) {
                 Some(outbound) => outbound.connect(target).await,
@@ -71,7 +113,25 @@ impl Context {
                 io::ErrorKind::PermissionDenied,
                 "route rejected the connection",
             )),
+        };
+        if result.is_err()
+            && let Some((outbound, protocol)) = meta
+        {
+            self.metrics.record(MetricEvent::OutboundDialFailed {
+                outbound: &outbound,
+                protocol,
+                reason: OutboundFailureReason::ConnectFailed,
+            });
+            log_debug!(
+                target: "marmo::outbound",
+                outbound = %outbound,
+                protocol = ?protocol,
+                attempt = "connect",
+                outcome = "failed",
+                error_kind = "connect_failed",
+            );
         }
+        result
     }
 
     /// Relays a TCP pair with the instance limits and cancellation.
@@ -93,12 +153,18 @@ impl Context {
         let stats = counters.snapshot();
         if stats.client_to_remote != 0 || stats.remote_to_client != 0 {
             self.metrics.record(MetricEvent::BytesRelayed {
+                inbound: None,
+                outbound: None,
                 client_to_remote: stats.client_to_remote,
                 remote_to_client: stats.remote_to_client,
             });
         }
         if let Some(Err(RelayError::Idle | RelayError::HalfClose)) = result {
-            self.metrics.record(MetricEvent::RelayTimeout);
+            self.metrics.record(MetricEvent::RelayTimeout {
+                inbound: None,
+                outbound: None,
+                network: Network::Tcp,
+            });
         }
     }
 

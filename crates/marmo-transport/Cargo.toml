@@ -10,7 +10,7 @@ repository.workspace = true
 authors.workspace = true
 
 [features]
-default = ["tls", "ws", "http2", "quic", "http3"]
+default = ["tls", "ws", "http2", "quic", "http3", "tracing"]
 session-memory = []
 tls = [
     "dep:rustls",
@@ -22,7 +22,8 @@ ws = ["dep:ws-net"]
 http2 = ["dep:h2"]
 quic = ["tls", "dep:blake2", "dep:quinn", "dep:quinn-proto", "dep:socket2", "dep:zeroize"]
 http3 = ["quic", "dep:h3", "dep:h3-quinn"]
-full = ["tls", "ws", "http2", "quic", "http3", "session-memory"]
+tracing = ["dep:tracing"]
+full = ["tls", "ws", "http2", "quic", "http3", "session-memory", "tracing"]
 
 [dependencies]
 blake2 = { workspace = true, optional = true }
@@ -39,6 +40,7 @@ rustls-pki-types = { workspace = true, optional = true }
 rustls-platform-verifier = { workspace = true, optional = true }
 socket2 = { workspace = true, optional = true }
 thiserror.workspace = true
+tracing = { workspace = true, optional = true }
 tokio.workspace = true
 ws-net = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }

@@ -45,6 +45,8 @@ use crate::wire::vless::{ClientStream, UotReader, read_response_header, write_ud
 
 /// A VLESS outbound node.
 pub(crate) struct VlessOutbound {
+    #[allow(dead_code)]
+    pub(crate) tag: Arc<str>,
     pub(crate) server: Endpoint,
     pub(crate) uuid: Arc<Uuid>,
     pub(crate) mux: Mux,
@@ -162,6 +164,7 @@ impl crate::outbound::Outbound for VlessOutbound {
                     runtime.clone(),
                     token.clone(),
                     H3TransportConfig {
+                        tag: Arc::clone(&self.tag),
                         server: self.server.clone(),
                         options: options.clone(),
                         tls,
@@ -185,6 +188,7 @@ impl crate::outbound::Outbound for VlessOutbound {
             && self.h2_pool.get().is_none()
         {
             let dialer: Arc<dyn SessionDialer<H2Connection>> = Arc::new(H2Dialer {
+                tag: Arc::clone(&self.tag),
                 server: self.server.clone(),
                 options: options.clone(),
                 layers: self.layers.clone(),

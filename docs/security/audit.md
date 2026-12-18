@@ -146,10 +146,23 @@ support matrix).
   `h3` 0.0.8 and `h3-quinn` 0.0.10 are MIT. They
   contain `unsafe` and build scripts; the review is limited to the adapter
   boundary and the fixed limits above. `quinn` also depends on `tracing`
-  unconditionally, but the library installs no subscriber and logs no payload,
-  credential, or peer identity. `ring` may appear in `Cargo.lock` as an
+  unconditionally. `marmo` and `marmo-transport` now have an optional,
+  default-enabled `tracing` feature (ADR-0060) routed through internal
+  no-op-capable facades, but the library still installs no subscriber and emits
+  no payload, credential, SNI, query name, address, or peer identity. `ring` may appear in `Cargo.lock` as an
   optional `quinn-proto` dependency; the enabled graph must not contain it, so
   `cargo tree -i ring` must stay empty.
+- **Observability (ADR-0060).** Tracing diagnostic events and metric events are
+  separate surfaces. The library installs no subscriber and never enables
+  `tracing/log`; fields are limited to configuration tags, closed
+  classification enums, counts, durations, and bounded pool/session sizes. No
+  payload, password, PSK, token, UUID, key, SNI, DNS query name, raw address,
+  destination host/IP, user ID, or credential-table key is emitted. Tags are
+  documented as public metadata; cardinality is bounded by configuration and
+  never derived from peer traffic. `MetricsSink` and
+  `marmo_transport::observe` implementations are trusted embedder code that
+  must not block or panic; the library adds no metric queue or new runtime
+  resource limit.
 - **Secrets.** Credential-bearing public types (passwords, UUIDs,
   certificates, keys, and Shadowsocks request/response state) have redacted
   `Debug`; owned derived keys are zeroized, and UUID/password comparisons are

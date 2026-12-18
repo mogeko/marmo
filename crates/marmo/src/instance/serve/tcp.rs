@@ -16,8 +16,10 @@ use crate::inbound::trojan;
 use crate::inbound::{
     InboundEnv, Policy, http, shadowsocks, shadowsocks_udp, socks5, vless, vmess,
 };
-use crate::metrics::MetricEvent;
+use crate::metrics::{MetricEvent, RejectReason, TaskScope};
+use crate::observability::{InstrumentFuture, debug_span, log_debug};
 use crate::runtime::{Context, Deadline};
+use marmo_net::Network;
 
 use super::super::ServeError;
 use super::super::wiring::InboundKind;
@@ -52,17 +54,22 @@ impl TcpInbound {
         let mut reap = interval(Duration::from_secs(1));
         self.spawn_udp(&mut shared, udp);
         let fatal = loop {
-            reap_finished(&mut connections, &self.context.metrics);
+            reap_finished(
+                &mut connections,
+                &self.context.metrics,
+                TaskScope::Connection,
+                Some(&self.tag),
+            );
             tokio::select! {
                 _ = token.cancelled() => break None,
                 _ = reap.tick() => {
-                    reap_finished(&mut connections, &self.context.metrics);
+                    reap_finished(&mut connections, &self.context.metrics, TaskScope::Connection, Some(&self.tag));
                 }
                 Some(result) = shared.join_next(), if !shared.is_empty() => {
                     if token.is_cancelled() {
                         break None;
                     }
-                    record_task_result(&result, &self.context.metrics);
+                    record_task_result(&result, &self.context.metrics, TaskScope::SharedListener, Some(&self.tag));
                     break Some(self.shared_error(result));
                 }
                 accepted = listener.accept() => {
@@ -114,13 +121,54 @@ impl TcpInbound {
                 });
             }
         };
+        let protocol = self.kind.protocol_kind();
         let Some(permit) = self.context.supervisor.try_acquire() else {
-            self.context.metrics.record(MetricEvent::ConnectionRejected);
+            self.context
+                .metrics
+                .record(MetricEvent::ConnectionRejected {
+                    inbound: &self.tag,
+                    network: Network::Tcp,
+                    protocol,
+                    reason: RejectReason::MaxConnections,
+                });
+            log_debug!(
+                target: "marmo::inbound",
+                inbound = %self.tag,
+                network = ?Network::Tcp,
+                protocol = ?protocol,
+                outcome = "rejected",
+                reason = "max_connections",
+            );
             drop(stream);
             return None;
         };
-        self.context.metrics.record(MetricEvent::ConnectionAccepted);
-        let guard = ConnectionGuard(Arc::clone(&self.context.metrics));
+        log_debug!(
+            target: "marmo::inbound",
+            inbound = %self.tag,
+            network = ?Network::Tcp,
+            protocol = ?protocol,
+            outcome = "accepted",
+        );
+        let span = debug_span!(
+            target: "marmo::connection",
+            "connection",
+            inbound = %self.tag,
+            network = ?Network::Tcp,
+            protocol = ?protocol,
+        );
+        self.context
+            .metrics
+            .record(MetricEvent::ConnectionAccepted {
+                inbound: &self.tag,
+                network: Network::Tcp,
+                protocol,
+            });
+        let guard = ConnectionGuard::new(
+            Arc::clone(&self.context.metrics),
+            Arc::clone(&self.tag),
+            Network::Tcp,
+            protocol,
+        );
         let env = InboundEnv {
             source: Endpoint::from(peer),
             context: Arc::clone(&self.context),
@@ -138,7 +186,9 @@ impl TcpInbound {
             async move {
                 let _permit = permit;
                 let _guard = guard;
-                dispatch_connection(kind, stream, env).await;
+                dispatch_connection(kind, stream, env)
+                    .instrument_with(span)
+                    .await;
             },
             &runtime,
         );
@@ -148,7 +198,12 @@ impl TcpInbound {
     async fn shutdown(&self, connections: &mut JoinSet<()>, shared: &mut JoinSet<()>) {
         shared.abort_all();
         while let Some(result) = shared.join_next().await {
-            record_task_result(&result, &self.context.metrics);
+            record_task_result(
+                &result,
+                &self.context.metrics,
+                TaskScope::SharedListener,
+                Some(&self.tag),
+            );
         }
         let grace = self.context.limits.shutdown_grace;
         let drain = async { while connections.join_next().await.is_some() {} };

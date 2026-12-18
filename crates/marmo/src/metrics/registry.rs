@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::event::MetricEvent;
+use super::event::{Carrier, MetricEvent, ProtocolKind, RouteDecision, SessionKind};
 use super::sink::MetricsSink;
 use super::snapshot::MetricsSnapshot;
 
@@ -49,6 +49,16 @@ struct Inner {
     dns_cache_hits: AtomicU64,
     dns_fallbacks: AtomicU64,
     dns_failures: AtomicU64,
+    route_decisions: AtomicU64,
+    route_fallbacks: AtomicU64,
+    dropped_datagrams: AtomicU64,
+    outbound_dial_failures: AtomicU64,
+    health_state_changes: AtomicU64,
+    pool_connections_opened: AtomicU64,
+    pool_connections_closed: AtomicU64,
+    pool_connections_retired: AtomicU64,
+    xhttp_migrations: AtomicU64,
+    budget_denials: AtomicU64,
 }
 
 impl Metrics {
@@ -91,63 +101,122 @@ impl Metrics {
                 dns_cache_hits: AtomicU64::new(0),
                 dns_fallbacks: AtomicU64::new(0),
                 dns_failures: AtomicU64::new(0),
+                route_decisions: AtomicU64::new(0),
+                route_fallbacks: AtomicU64::new(0),
+                dropped_datagrams: AtomicU64::new(0),
+                outbound_dial_failures: AtomicU64::new(0),
+                health_state_changes: AtomicU64::new(0),
+                pool_connections_opened: AtomicU64::new(0),
+                pool_connections_closed: AtomicU64::new(0),
+                pool_connections_retired: AtomicU64::new(0),
+                xhttp_migrations: AtomicU64::new(0),
+                budget_denials: AtomicU64::new(0),
             }),
         }
     }
 
     pub(crate) fn record(&self, event: MetricEvent<'_>) {
-        self.record_connection(&event);
-        self.record_protocol(&event);
+        self.update_counters(&event);
         if let Some(sink) = self.inner.sink.as_ref() {
             sink.record(&event);
         }
     }
 
-    fn record_connection(&self, event: &MetricEvent<'_>) {
+    fn update_counters(&self, event: &MetricEvent<'_>) {
         match event {
-            MetricEvent::ConnectionAccepted => {
+            MetricEvent::ConnectionAccepted { .. } => {
                 self.inner.accepted.fetch_add(1, Ordering::Relaxed);
             }
-            MetricEvent::ConnectionClosed => {
-                self.inner.closed.fetch_add(1, Ordering::Relaxed);
-            }
-            MetricEvent::ConnectionRejected => {
+            MetricEvent::ConnectionRejected { .. } => {
                 self.inner.rejected.fetch_add(1, Ordering::Relaxed);
             }
-            MetricEvent::TaskPanicked => {
+            MetricEvent::ConnectionClosed { .. } => {
+                self.inner.closed.fetch_add(1, Ordering::Relaxed);
+            }
+            MetricEvent::TaskPanicked { .. } => {
                 self.inner.task_panics.fetch_add(1, Ordering::Relaxed);
             }
-            MetricEvent::H2StreamAccepted => {
-                self.inner.h2_accepted.fetch_add(1, Ordering::Relaxed);
-            }
-            MetricEvent::H2StreamClosed => {
-                self.inner.h2_closed.fetch_add(1, Ordering::Relaxed);
-            }
-            MetricEvent::H2StreamRejected => {
-                self.inner.h2_rejected.fetch_add(1, Ordering::Relaxed);
-            }
-            MetricEvent::H3StreamAccepted => {
-                self.inner.h3_accepted.fetch_add(1, Ordering::Relaxed);
-            }
-            MetricEvent::H3StreamClosed => {
-                self.inner.h3_closed.fetch_add(1, Ordering::Relaxed);
-            }
-            MetricEvent::H3StreamRejected => {
-                self.inner.h3_rejected.fetch_add(1, Ordering::Relaxed);
-            }
-            MetricEvent::XhttpConnectionOpened => {
+            MetricEvent::SessionAccepted {
+                protocol,
+                carrier,
+                kind,
+                ..
+            } => self.on_session_accepted(*protocol, *carrier, *kind),
+            MetricEvent::SessionClosed {
+                protocol,
+                carrier,
+                kind,
+                ..
+            } => self.on_session_closed(*protocol, *carrier, *kind),
+            MetricEvent::SessionRejected {
+                protocol,
+                carrier,
+                kind,
+                ..
+            } => self.on_session_rejected(*protocol, *carrier, *kind),
+            MetricEvent::SessionReused { .. } => {}
+            MetricEvent::PoolConnectionOpened { protocol, .. } => {
                 self.inner
-                    .xhttp_connections_opened
+                    .pool_connections_opened
+                    .fetch_add(1, Ordering::Relaxed);
+                match protocol {
+                    Some(ProtocolKind::Tuic) => {
+                        self.inner
+                            .tuic_connections_opened
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                    Some(ProtocolKind::Hysteria2) => {
+                        self.inner
+                            .hysteria2_connections_opened
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                    Some(ProtocolKind::Xhttp) => {
+                        self.inner
+                            .xhttp_connections_opened
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                    _ => {}
+                }
+            }
+            MetricEvent::PoolConnectionClosed { protocol, .. } => {
+                self.inner
+                    .pool_connections_closed
+                    .fetch_add(1, Ordering::Relaxed);
+                match protocol {
+                    Some(ProtocolKind::Tuic) => {
+                        self.inner
+                            .tuic_connections_closed
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                    Some(ProtocolKind::Hysteria2) => {
+                        self.inner
+                            .hysteria2_connections_closed
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                    Some(ProtocolKind::Xhttp) => {
+                        self.inner
+                            .xhttp_connections_closed
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                    _ => {}
+                }
+            }
+            MetricEvent::PoolConnectionRetired { .. } => {
+                self.inner
+                    .pool_connections_retired
                     .fetch_add(1, Ordering::Relaxed);
             }
-            MetricEvent::XhttpConnectionClosed => {
-                self.inner
-                    .xhttp_connections_closed
-                    .fetch_add(1, Ordering::Relaxed);
+            MetricEvent::XhttpDrop { .. } => {}
+            MetricEvent::XhttpMigration { .. } => {
+                self.inner.xhttp_migrations.fetch_add(1, Ordering::Relaxed);
+            }
+            MetricEvent::BudgetDenied { .. } => {
+                self.inner.budget_denials.fetch_add(1, Ordering::Relaxed);
             }
             MetricEvent::BytesRelayed {
                 client_to_remote,
                 remote_to_client,
+                ..
             } => {
                 self.inner
                     .client_to_remote
@@ -156,85 +225,135 @@ impl Metrics {
                     .remote_to_client
                     .fetch_add(*remote_to_client, Ordering::Relaxed);
             }
-            _ => {}
-        }
-    }
-
-    fn record_protocol(&self, event: &MetricEvent<'_>) {
-        match event {
-            MetricEvent::TuicStreamAccepted => {
-                self.inner.tuic_accepted.fetch_add(1, Ordering::Relaxed);
+            MetricEvent::RouteDecision { decision, .. } => {
+                self.inner.route_decisions.fetch_add(1, Ordering::Relaxed);
+                if matches!(decision, RouteDecision::Fallback) {
+                    self.inner.route_fallbacks.fetch_add(1, Ordering::Relaxed);
+                }
             }
-            MetricEvent::TuicStreamClosed => {
-                self.inner.tuic_closed.fetch_add(1, Ordering::Relaxed);
+            MetricEvent::DroppedDatagram { .. } => {
+                self.inner.dropped_datagrams.fetch_add(1, Ordering::Relaxed);
             }
-            MetricEvent::TuicStreamRejected => {
-                self.inner.tuic_rejected.fetch_add(1, Ordering::Relaxed);
-            }
-            MetricEvent::TuicAssociationOpened => {
-                self.inner.tuic_associations.fetch_add(1, Ordering::Relaxed);
-            }
-            MetricEvent::TuicConnectionOpened => {
+            MetricEvent::OutboundDialFailed { .. } => {
                 self.inner
-                    .tuic_connections_opened
+                    .outbound_dial_failures
                     .fetch_add(1, Ordering::Relaxed);
             }
-            MetricEvent::TuicConnectionClosed => {
-                self.inner
-                    .tuic_connections_closed
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-            MetricEvent::Hysteria2StreamAccepted => {
-                self.inner
-                    .hysteria2_accepted
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-            MetricEvent::Hysteria2StreamClosed => {
-                self.inner.hysteria2_closed.fetch_add(1, Ordering::Relaxed);
-            }
-            MetricEvent::Hysteria2StreamRejected => {
-                self.inner
-                    .hysteria2_rejected
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-            MetricEvent::Hysteria2AssociationOpened => {
-                self.inner
-                    .hysteria2_associations
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-            MetricEvent::Hysteria2ConnectionOpened => {
-                self.inner
-                    .hysteria2_connections_opened
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-            MetricEvent::Hysteria2ConnectionClosed => {
-                self.inner
-                    .hysteria2_connections_closed
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-            MetricEvent::HandshakeTimeout => {
-                self.inner
-                    .timeouts_handshake
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-            MetricEvent::RelayTimeout => {
-                self.inner.timeouts_idle.fetch_add(1, Ordering::Relaxed);
-            }
-            MetricEvent::UdpSessionOpened => {
-                self.inner.udp_sessions.fetch_add(1, Ordering::Relaxed);
-            }
+            MetricEvent::OutboundSelected { .. } => {}
             MetricEvent::HealthProbe { ok, .. } => {
                 self.inner.health_probes.fetch_add(1, Ordering::Relaxed);
                 if !ok {
                     self.inner.health_failures.fetch_add(1, Ordering::Relaxed);
                 }
             }
-            MetricEvent::DnsFallback => {
+            MetricEvent::HealthStateChanged { .. } => {
+                self.inner
+                    .health_state_changes
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            MetricEvent::HandshakeTimeout { .. } => {
+                self.inner
+                    .timeouts_handshake
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            MetricEvent::RelayTimeout { .. } => {
+                self.inner.timeouts_idle.fetch_add(1, Ordering::Relaxed);
+            }
+            MetricEvent::UdpSessionOpened { .. } => {
+                self.inner.udp_sessions.fetch_add(1, Ordering::Relaxed);
+            }
+            MetricEvent::DnsFallback { .. } => {
                 self.inner.dns_fallbacks.fetch_add(1, Ordering::Relaxed);
             }
-            MetricEvent::DnsFailure => {
+            MetricEvent::DnsFailure { .. } => {
                 self.inner.dns_failures.fetch_add(1, Ordering::Relaxed);
             }
+        }
+    }
+
+    fn on_session_accepted(
+        &self, protocol: Option<ProtocolKind>, carrier: Carrier, kind: SessionKind,
+    ) {
+        match (carrier, kind) {
+            (Carrier::Http2, SessionKind::Stream) => {
+                self.inner.h2_accepted.fetch_add(1, Ordering::Relaxed);
+            }
+            (Carrier::Http3, SessionKind::Stream) => {
+                self.inner.h3_accepted.fetch_add(1, Ordering::Relaxed);
+            }
+            (_, SessionKind::UdpSession) => {
+                self.inner.udp_sessions.fetch_add(1, Ordering::Relaxed);
+            }
+            (_, SessionKind::Association) => match protocol {
+                Some(ProtocolKind::Tuic) => {
+                    self.inner.tuic_associations.fetch_add(1, Ordering::Relaxed);
+                }
+                Some(ProtocolKind::Hysteria2) => {
+                    self.inner
+                        .hysteria2_associations
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                _ => {}
+            },
+            (_, SessionKind::Stream) => match protocol {
+                Some(ProtocolKind::Tuic) => {
+                    self.inner.tuic_accepted.fetch_add(1, Ordering::Relaxed);
+                }
+                Some(ProtocolKind::Hysteria2) => {
+                    self.inner
+                        .hysteria2_accepted
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn on_session_closed(
+        &self, protocol: Option<ProtocolKind>, carrier: Carrier, kind: SessionKind,
+    ) {
+        match (carrier, kind) {
+            (Carrier::Http2, SessionKind::Stream) => {
+                self.inner.h2_closed.fetch_add(1, Ordering::Relaxed);
+            }
+            (Carrier::Http3, SessionKind::Stream) => {
+                self.inner.h3_closed.fetch_add(1, Ordering::Relaxed);
+            }
+            (_, SessionKind::Stream) => match protocol {
+                Some(ProtocolKind::Tuic) => {
+                    self.inner.tuic_closed.fetch_add(1, Ordering::Relaxed);
+                }
+                Some(ProtocolKind::Hysteria2) => {
+                    self.inner.hysteria2_closed.fetch_add(1, Ordering::Relaxed);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn on_session_rejected(
+        &self, protocol: Option<ProtocolKind>, carrier: Carrier, kind: SessionKind,
+    ) {
+        match (carrier, kind) {
+            (Carrier::Http2, SessionKind::Stream) => {
+                self.inner.h2_rejected.fetch_add(1, Ordering::Relaxed);
+            }
+            (Carrier::Http3, SessionKind::Stream) => {
+                self.inner.h3_rejected.fetch_add(1, Ordering::Relaxed);
+            }
+            (_, SessionKind::Stream) => match protocol {
+                Some(ProtocolKind::Tuic) => {
+                    self.inner.tuic_rejected.fetch_add(1, Ordering::Relaxed);
+                }
+                Some(ProtocolKind::Hysteria2) => {
+                    self.inner
+                        .hysteria2_rejected
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -327,6 +446,16 @@ impl Metrics {
             session_memory_rejections: 0,
             outbound_connection_rejections: 0,
             outbound_session_rejections: 0,
+            route_decisions: self.inner.route_decisions.load(Ordering::Relaxed),
+            route_fallbacks: self.inner.route_fallbacks.load(Ordering::Relaxed),
+            dropped_datagrams: self.inner.dropped_datagrams.load(Ordering::Relaxed),
+            outbound_dial_failures: self.inner.outbound_dial_failures.load(Ordering::Relaxed),
+            health_state_changes: self.inner.health_state_changes.load(Ordering::Relaxed),
+            pool_connections_opened: self.inner.pool_connections_opened.load(Ordering::Relaxed),
+            pool_connections_closed: self.inner.pool_connections_closed.load(Ordering::Relaxed),
+            pool_connections_retired: self.inner.pool_connections_retired.load(Ordering::Relaxed),
+            xhttp_migrations: self.inner.xhttp_migrations.load(Ordering::Relaxed),
+            budget_denials: self.inner.budget_denials.load(Ordering::Relaxed),
         }
     }
 }

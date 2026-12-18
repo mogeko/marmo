@@ -3,8 +3,9 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use crate::metrics::{CloseOutcome, ProtocolKind};
 use marmo_net::Network;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::task::JoinSet;
@@ -17,11 +18,47 @@ use super::super::wiring::InboundKind;
 use super::super::{BoundAddr, BoundInstance, InstanceHandle, ServeError};
 use super::dispatch::serve_inbound;
 use crate::runtime::Context;
-pub(super) struct ConnectionGuard(pub(super) Arc<Metrics>);
+pub(super) struct ConnectionGuard {
+    metrics: Arc<Metrics>,
+    inbound: Arc<str>,
+    network: Network,
+    protocol: ProtocolKind,
+    started: Instant,
+}
+
+impl ConnectionGuard {
+    pub(super) fn new(
+        metrics: Arc<Metrics>, inbound: Arc<str>, network: Network, protocol: ProtocolKind,
+    ) -> Self {
+        Self {
+            metrics,
+            inbound,
+            network,
+            protocol,
+            started: Instant::now(),
+        }
+    }
+}
 
 impl Drop for ConnectionGuard {
     fn drop(&mut self) {
-        self.0.record(MetricEvent::ConnectionClosed);
+        let elapsed = self.started.elapsed();
+        self.metrics.record(MetricEvent::ConnectionClosed {
+            inbound: &self.inbound,
+            outbound: None,
+            network: self.network,
+            protocol: self.protocol,
+            outcome: CloseOutcome::Normal,
+            duration: elapsed,
+        });
+        crate::observability::log_debug!(
+            target: "marmo::connection",
+            inbound = %self.inbound,
+            network = ?self.network,
+            protocol = ?self.protocol,
+            outcome = "normal",
+            duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        );
     }
 }
 
@@ -123,6 +160,8 @@ impl BoundInstance {
         let runtime = self.runtime.clone();
         let limits = self.limits;
         let dialer = self.dialer;
+        let outbound_tags = self.outbound_tags;
+        let outbound_protocols = self.outbound_protocols;
         let context = Arc::new(Context {
             runtime: runtime.clone(),
             supervisor: Arc::clone(&supervisor),
@@ -135,6 +174,8 @@ impl BoundInstance {
             )),
             dialer,
             outbounds: self.outbounds,
+            outbound_tags,
+            outbound_protocols,
             limits,
         });
         let token = supervisor.token();
@@ -154,6 +195,7 @@ impl BoundInstance {
             let _ = tasks.spawn_on(serve_inbound(inbound, context), &runtime);
         }
         let _ = self.ready.send_replace(true);
+        crate::observability::log_info!(target: "marmo::instance", phase = "ready");
         tokio::task::yield_now().await;
 
         let mut fatal = None;
@@ -178,13 +220,19 @@ impl BoundInstance {
         }
 
         let grace = limits.shutdown_grace;
+        crate::observability::log_info!(target: "marmo::instance", phase = "drain");
         supervisor.cancel();
         background.shutdown(grace).await;
         let drain = async { while tasks.join_next().await.is_some() {} };
-        if timeout(grace, drain).await.is_err() {
+        let reason = if timeout(grace, drain).await.is_err() {
             tasks.abort_all();
             while tasks.join_next().await.is_some() {}
-        }
+            "grace_expired"
+        } else {
+            "drained"
+        };
+        crate::observability::log_info!(target: "marmo::instance", phase = "stop", reason);
+        let _ = reason;
         match fatal {
             Some(error) => Err(error),
             None => Ok(()),

@@ -209,9 +209,14 @@ pub(super) fn build_tls_server(
         reason: error.to_string(),
     })?;
     let metrics = Arc::clone(metrics);
+    let tag = tag.to_owned();
     Ok(Arc::new(server.with_timeout_observer(Arc::new(
         move || {
-            metrics.record(MetricEvent::HandshakeTimeout);
+            metrics.record(MetricEvent::HandshakeTimeout {
+                inbound: Some(&tag),
+                network: None,
+                protocol: None,
+            });
         },
     ))))
 }
@@ -234,9 +239,14 @@ pub(super) fn build_tls_client(
         reason: error.to_string(),
     })?;
     let metrics = Arc::clone(metrics);
+    let _ = tag;
     Ok(Arc::new(client.with_timeout_observer(Arc::new(
         move || {
-            metrics.record(MetricEvent::HandshakeTimeout);
+            metrics.record(MetricEvent::HandshakeTimeout {
+                inbound: None,
+                network: None,
+                protocol: None,
+            });
         },
     ))))
 }

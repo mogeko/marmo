@@ -60,6 +60,12 @@ impl ByteBudget {
     pub fn try_reserve(&self, bytes: usize) -> Option<BufferLease> {
         if bytes > 0 && !try_charge(&self.inner, bytes) {
             self.inner.denials.fetch_add(1, Ordering::Relaxed);
+            crate::observability::log_debug!(
+                target: "marmo_transport::budget",
+                kind = "session_memory",
+                reason = "buffer_budget",
+                bytes,
+            );
             return None;
         }
         Some(BufferLease {

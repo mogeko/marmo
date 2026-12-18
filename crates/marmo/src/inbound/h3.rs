@@ -13,7 +13,10 @@ use marmo_transport::stream::{BoxFuture, ConnectionLifecycle};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use crate::metrics::{MetricEvent, Metrics};
+use crate::metrics::{
+    Carrier, CloseOutcome, MetricEvent, Metrics, RejectReason, SessionKind, TaskScope,
+};
+use crate::observability::log_debug;
 use crate::runtime::Context;
 use crate::runtime::Deadline;
 
@@ -30,7 +33,7 @@ pub(crate) type StreamHandler = dyn Fn(
 /// Serves every XHTTP stream on one HTTP/3 connection.
 pub(crate) async fn serve(
     connection: QuicConnection, options: H3ServerOptions, context: Arc<Context>, source: Endpoint,
-    handler: Arc<StreamHandler>, token: CancellationToken,
+    handler: Arc<StreamHandler>, token: CancellationToken, inbound: Arc<str>,
 ) {
     let deadline = Deadline::after(
         context.limits.handshake_timeout,
@@ -52,7 +55,10 @@ pub(crate) async fn serve(
             if let Err(error) = result
                 && !error.is_cancelled()
             {
-                context.metrics.record(MetricEvent::TaskPanicked);
+                context.metrics.record(MetricEvent::TaskPanicked {
+                    scope: TaskScope::Connection,
+                    inbound: Some(&inbound),
+                });
             }
         }
         let next = tokio::select! {
@@ -61,7 +67,7 @@ pub(crate) async fn serve(
                 if let Err(error) = result
                     && !error.is_cancelled()
                 {
-                    context.metrics.record(MetricEvent::TaskPanicked);
+                    context.metrics.record(MetricEvent::TaskPanicked { scope: TaskScope::Connection, inbound: Some(&inbound) });
                 }
                 continue;
             }
@@ -76,16 +82,44 @@ pub(crate) async fn serve(
             Err(_) => break,
         };
         let Some(permit) = context.supervisor.try_acquire_session() else {
-            context.metrics.record(MetricEvent::H3StreamRejected);
+            context.metrics.record(MetricEvent::SessionRejected {
+                inbound: Some(&inbound),
+                outbound: None,
+                protocol: None,
+                carrier: Carrier::Http3,
+                kind: SessionKind::Stream,
+                reason: RejectReason::SessionBudget,
+            });
+            log_debug!(
+                target: "marmo::session",
+                inbound = %inbound,
+                carrier = "h3",
+                kind = "stream",
+                outcome = "rejected",
+                reason = "session_budget",
+            );
             drop(stream);
             continue;
         };
-        context.metrics.record(MetricEvent::H3StreamAccepted);
+        context.metrics.record(MetricEvent::SessionAccepted {
+            inbound: Some(&inbound),
+            outbound: None,
+            protocol: None,
+            carrier: Carrier::Http3,
+            kind: SessionKind::Stream,
+        });
+        log_debug!(
+            target: "marmo::session",
+            inbound = %inbound,
+            carrier = "h3",
+            kind = "stream",
+            outcome = "accepted",
+        );
         let stream_deadline = Deadline::after(
             context.limits.handshake_timeout,
             Arc::clone(&context.metrics),
         );
-        let guard = StreamGuard(Arc::clone(&context.metrics));
+        let guard = StreamGuard::new(Arc::clone(&context.metrics), Arc::clone(&inbound));
         let handler = Arc::clone(&handler);
         let task_context = Arc::clone(&context);
         let source = source.clone();
@@ -113,10 +147,32 @@ pub(crate) async fn serve(
 }
 
 /// Records a closed HTTP/3 stream even if its handler future is aborted.
-struct StreamGuard(Arc<Metrics>);
+struct StreamGuard {
+    metrics: Arc<Metrics>,
+    inbound: Arc<str>,
+    started: std::time::Instant,
+}
+
+impl StreamGuard {
+    fn new(metrics: Arc<Metrics>, inbound: Arc<str>) -> Self {
+        Self {
+            metrics,
+            inbound,
+            started: std::time::Instant::now(),
+        }
+    }
+}
 
 impl Drop for StreamGuard {
     fn drop(&mut self) {
-        self.0.record(MetricEvent::H3StreamClosed);
+        self.metrics.record(MetricEvent::SessionClosed {
+            inbound: Some(&self.inbound),
+            outbound: None,
+            protocol: None,
+            carrier: Carrier::Http3,
+            kind: SessionKind::Stream,
+            outcome: CloseOutcome::Normal,
+            duration: self.started.elapsed(),
+        });
     }
 }

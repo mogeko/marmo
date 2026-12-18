@@ -13,7 +13,7 @@ use marmo_transport::stream::{BoxFuture, BoxStream, ConnectionLifecycle, Layer};
 use marmo_transport::xhttp::PacketPost;
 
 use crate::connection::pool::{SessionConnection, SessionDialer, SessionPool};
-use crate::metrics::{MetricEvent, Metrics};
+use crate::metrics::{Carrier, CloseOutcome, MetricEvent, Metrics, ProtocolKind};
 use crate::runtime::Dialer;
 
 /// The HTTP/2 outbound pool.
@@ -21,6 +21,7 @@ pub(crate) type H2Pool = SessionPool<H2Connection>;
 
 /// Dials TCP, applies TLS, and performs the HTTP/2 handshake.
 pub(crate) struct H2Dialer {
+    pub(crate) tag: Arc<str>,
     pub(crate) server: Endpoint,
     pub(crate) options: H2ClientOptions,
     pub(crate) layers: Vec<Arc<dyn Layer>>,
@@ -42,10 +43,15 @@ impl SessionDialer<H2Connection> for H2Dialer {
                 .map_err(io::Error::other)?;
             let counted = matches!(&self.options.mode, H2Mode::Xhttp(_));
             if counted {
-                self.metrics.record(MetricEvent::XhttpConnectionOpened);
+                self.metrics.record(MetricEvent::PoolConnectionOpened {
+                    outbound: Some(&self.tag),
+                    protocol: Some(ProtocolKind::Xhttp),
+                    carrier: Carrier::Http2,
+                });
             }
             Ok(H2Connection {
                 inner: connection,
+                tag: Arc::clone(&self.tag),
                 metrics: counted.then(|| Arc::clone(&self.metrics)),
                 packet: self.options.is_packet_up(),
             })
@@ -56,6 +62,7 @@ impl SessionDialer<H2Connection> for H2Dialer {
 /// An HTTP/2 connection adapted to the session carrier boundary.
 pub(crate) struct H2Connection {
     inner: H2ClientConnection,
+    tag: Arc<str>,
     metrics: Option<Arc<Metrics>>,
     packet: bool,
 }
@@ -63,7 +70,12 @@ pub(crate) struct H2Connection {
 impl Drop for H2Connection {
     fn drop(&mut self) {
         if let Some(metrics) = &self.metrics {
-            metrics.record(MetricEvent::XhttpConnectionClosed);
+            metrics.record(MetricEvent::PoolConnectionClosed {
+                outbound: Some(&self.tag),
+                protocol: Some(ProtocolKind::Xhttp),
+                carrier: Carrier::Http2,
+                outcome: CloseOutcome::Normal,
+            });
         }
     }
 }

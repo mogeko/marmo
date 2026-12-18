@@ -32,7 +32,7 @@ use crate::config::CongestionControl;
 #[cfg(feature = "http3")]
 use crate::config::{Hysteria2Congestion, Masquerade};
 use crate::inbound::Policy;
-use crate::metrics::Metrics;
+use crate::metrics::{Metrics, ProtocolKind};
 #[cfg(feature = "http3")]
 use crate::provider::masquerade::MasqueradeRuntime;
 use crate::wire::shadowsocks::SaltReplay;
@@ -145,6 +145,24 @@ pub(crate) enum InboundKind {
         #[cfg(feature = "http3")]
         tls: Option<Arc<InboundTlsConfig>>,
     },
+}
+
+impl InboundKind {
+    pub(crate) fn protocol_kind(&self) -> ProtocolKind {
+        match self {
+            Self::Socks5 => ProtocolKind::Socks5,
+            Self::Http => ProtocolKind::Http,
+            Self::Shadowsocks { .. } => ProtocolKind::Shadowsocks,
+            #[cfg(feature = "tls")]
+            Self::Trojan { .. } => ProtocolKind::Trojan,
+            #[cfg(feature = "quic")]
+            Self::Tuic { .. } => ProtocolKind::Tuic,
+            #[cfg(feature = "http3")]
+            Self::Hysteria2 { .. } => ProtocolKind::Hysteria2,
+            Self::Vless { .. } => ProtocolKind::Vless,
+            Self::Vmess { .. } => ProtocolKind::Vmess,
+        }
+    }
 }
 
 pub(crate) struct InboundSpec {

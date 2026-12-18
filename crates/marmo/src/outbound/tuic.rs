@@ -29,7 +29,7 @@ use crate::connection::pool::{
     SessionPoolConfig,
 };
 use crate::instance::QuicSettings;
-use crate::metrics::{MetricEvent, Metrics};
+use crate::metrics::{Carrier, CloseOutcome, MetricEvent, Metrics, ProtocolKind};
 use crate::outbound::Outbound;
 use crate::runtime::{Dialer, OutboundBudget};
 use crate::session::Connected;
@@ -52,6 +52,7 @@ const REASSEMBLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5
 
 /// A TUIC outbound node.
 pub(crate) struct TuicOutbound {
+    pub(crate) tag: Arc<str>,
     pub(crate) server: Endpoint,
     pub(crate) uuid: Arc<Uuid>,
     pub(crate) password: Arc<SecretString>,
@@ -123,6 +124,7 @@ impl Outbound for TuicOutbound {
             return Vec::new();
         };
         let dialer = Arc::new(TuicDialer {
+            tag: Arc::clone(&self.tag),
             endpoint: endpoint.clone(),
             server: self.server.clone(),
             dialer: self.dialer.clone(),
@@ -181,6 +183,7 @@ fn pool_config(connections: usize, shutdown_grace: std::time::Duration) -> Sessi
 }
 
 struct TuicDialer {
+    tag: Arc<str>,
     endpoint: QuicClientEndpoint,
     server: Endpoint,
     dialer: Dialer,
@@ -231,12 +234,15 @@ impl SessionDialer<Arc<TuicConnection>> for TuicDialer {
 
             Ok(TuicConnection::new(
                 connection,
-                self.runtime.clone(),
                 self.mode,
                 self.heartbeat,
-                self.token.child_token(),
-                Arc::clone(&self.metrics),
-                self.memory.clone(),
+                ConnectionShared {
+                    runtime: self.runtime.clone(),
+                    token: self.token.child_token(),
+                    metrics: Arc::clone(&self.metrics),
+                    memory: self.memory.clone(),
+                    outbound: Arc::clone(&self.tag),
+                },
             ))
         })
     }
@@ -252,6 +258,7 @@ pub(crate) struct TuicConnection {
     reassemblies: Mutex<HashMap<(u16, u16), Reassembly>>,
     memory: ByteBudget,
     metrics: Arc<Metrics>,
+    outbound: Arc<str>,
 }
 
 struct QueuedReply {
@@ -260,14 +267,32 @@ struct QueuedReply {
     _lease: BufferLease,
 }
 
+struct ConnectionShared {
+    runtime: Handle,
+    token: CancellationToken,
+    metrics: Arc<Metrics>,
+    memory: ByteBudget,
+    outbound: Arc<str>,
+}
+
 impl TuicConnection {
     fn new(
-        connection: QuicConnection, runtime: Handle, mode: UdpRelayMode,
-        heartbeat: Option<std::time::Duration>, token: CancellationToken, metrics: Arc<Metrics>,
-        memory: ByteBudget,
+        connection: QuicConnection, mode: UdpRelayMode, heartbeat: Option<std::time::Duration>,
+        shared: ConnectionShared,
     ) -> Arc<Self> {
         let (commands, receiver) = mpsc::channel(ASSOCIATION_QUEUE);
-        metrics.record(MetricEvent::TuicConnectionOpened);
+        let ConnectionShared {
+            runtime,
+            token,
+            metrics,
+            memory,
+            outbound,
+        } = shared;
+        metrics.record(MetricEvent::PoolConnectionOpened {
+            outbound: Some(&outbound),
+            protocol: Some(ProtocolKind::Tuic),
+            carrier: Carrier::Quic,
+        });
         let this = Arc::new(Self {
             connection,
             mode,
@@ -278,6 +303,7 @@ impl TuicConnection {
             reassemblies: Mutex::new(HashMap::new()),
             memory,
             metrics,
+            outbound,
         });
         let dispatcher = Arc::clone(&this);
         let _dispatcher = runtime.spawn(async move {
@@ -603,7 +629,12 @@ impl Drop for TuicConnection {
     fn drop(&mut self) {
         self.token.cancel();
         ConnectionLifecycle::abort(&self.connection);
-        self.metrics.record(MetricEvent::TuicConnectionClosed);
+        self.metrics.record(MetricEvent::PoolConnectionClosed {
+            outbound: Some(&self.outbound),
+            protocol: Some(ProtocolKind::Tuic),
+            carrier: Carrier::Quic,
+            outcome: CloseOutcome::Normal,
+        });
     }
 }
 

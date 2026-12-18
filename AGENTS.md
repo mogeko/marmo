@@ -45,8 +45,8 @@ selection.
   depends only on upstream crates.
 - Public paths are the concept facades only: `marmo::{config, instance,
   routing, provider, metrics, protocol, net, dns}`, `marmo_proto::{id,
-  address}` plus one module per codec, and `marmo_transport::{stream, relay}`
-  plus capability-gated adapter modules. Do not add crate-root compatibility
+  address}` plus one module per codec, and `marmo_transport::{stream, relay,
+  observe}` plus capability-gated adapter modules. Do not add crate-root compatibility
   re-exports.
 
 ## Toolchain
@@ -59,9 +59,10 @@ selection.
   `marmo-transport` denies unsafe by default; an unsafe block needs a written
   justification and a safety comment.
 - No feature selects a backend or alternative implementation. Capability
-  features (`tls`, `ws`, `http2`, `quic`, `http3`, `dns`, `session-memory`) gate
-  optional subsystems; transports are on by default and DNS and
-  `session-memory` are opt-in (ADR-0057, ADR-0059 Amendment).
+  features (`tls`, `ws`, `http2`, `quic`, `http3`, `dns`, `session-memory`,
+  `tracing`) gate optional subsystems; transports and `tracing` are on by
+  default, and DNS and `session-memory` are opt-in (ADR-0057, ADR-0059
+  Amendment, ADR-0060).
 
 ## Style
 
@@ -107,9 +108,10 @@ cargo audit
 cargo deny --locked check licenses
 cargo +nightly fuzz build
 
-for feature in dns session-memory tls ws http2 quic http3; do
+for feature in dns session-memory tracing tls ws http2 quic http3; do
   cargo check -p marmo --all-targets --locked --no-default-features --features "$feature"
 done
+cargo check -p marmo-transport --all-targets --locked --no-default-features --features tracing
 ```
 
 Transports are enabled by default and `dns` is opt-in. Run the minimal suite

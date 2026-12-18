@@ -19,6 +19,7 @@ copies over [`BoxStream`].
 | `h3` | Minimal HTTP/3 request adapter for Hysteria2 authentication |
 | `quic` | QUIC endpoint, stream, and datagram adapters on `quinn` |
 | `relay` | Bidirectional copy with byte counters, idle deadline, and half-close grace |
+| `observe` | Small aggregate observation port for transport-internal metrics |
 
 The concrete adapters are `TlsClient`/`TlsServer`, `WsClient`/`WsServer`,
 `H2Client`/`H2Server`, and `QuicClientEndpoint`/`QuicServerEndpoint`. TLS,
@@ -53,6 +54,8 @@ shutdown, idle timeout, or half-close. For counters that outlive the call, use
 - Unsafe is denied by default; a block needs a written justification and a
   safety comment.
 - No feature flag selects a backend or transport implementation.
+- The default-on `tracing` feature emits structured diagnostics through an
+  internal facade; the crate never installs a subscriber.
 - TLS credentials are passed as inline PEM or DER; the crate never reads files.
 
 ## License

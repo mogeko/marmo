@@ -37,7 +37,11 @@ impl Deadline {
         match timeout_at(self.at, future).await {
             Ok(value) => Ok(value),
             Err(_) => {
-                self.metrics.record(MetricEvent::HandshakeTimeout);
+                self.metrics.record(MetricEvent::HandshakeTimeout {
+                    inbound: None,
+                    network: None,
+                    protocol: None,
+                });
                 Err(Elapsed)
             }
         }

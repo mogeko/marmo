@@ -14,6 +14,8 @@ pub mod h2;
 pub mod h3;
 #[cfg(any(feature = "http2", feature = "http3", feature = "quic"))]
 mod lifecycle;
+mod observability;
+pub mod observe;
 #[cfg(feature = "quic")]
 pub mod quic;
 pub mod relay;
